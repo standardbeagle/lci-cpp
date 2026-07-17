@@ -396,14 +396,18 @@ class DiscriminationTest(GateTestBase):
     def test_structured_logger_attrs(self):
         self._discriminate(
             "go-structured-logger-attrs", "core/app.go", GO_LOGGER,
-            pos=[4], neg=[7, 8], ident_pos=["Logger"], ident_neg=["reportLegacy"],
+            # `Logger` only ever occurs dot-qualified, which _word_present
+            # deliberately does not count -- anchor on the enclosing func.
+            pos=[3, 5], neg=[7, 8], ident_pos=["reportFailure"],
+            ident_neg=["reportLegacy"],
             decoy_rel="core/app_dead.go",
         )
 
     def test_wrap_errors_percent_w(self):
         self._discriminate(
             "go-wrap-errors-percent-w", "core/config.go", GO_ERRORF,
-            pos=[5], neg=[10, 12], ident_pos=["Errorf"], ident_neg=["loadLegacy"],
+            pos=[3, 8], neg=[10, 12], ident_pos=["loadConfig"],
+            ident_neg=["loadLegacy"],
             decoy_rel="core/config_dead.go",
         )
 
@@ -671,10 +675,10 @@ class OracleIndependenceTest(GateTestBase):
     _REGEX_ACCEPTS_GATE_REJECTS = [
         ("ts-named-reexport-barrel", "pkg/index.ts", TS_BARREL, [5],
          ["empty"], r"^export \{"),
-        ("go-structured-logger-attrs", "core/app.go", GO_LOGGER, [12],
-         ["Logger"], r"\.Logger\(\)\.(?:Error|Info|Warn|Debug)\("),
-        ("go-wrap-errors-percent-w", "core/config.go", GO_ERRORF, [18],
-         ["Errorf"], r"fmt\.Errorf\([^)]*%w"),
+        ("go-structured-logger-attrs", "core/app.go", GO_LOGGER, [11, 13],
+         ["reportBare"], r"\.Logger\(\)\.(?:Error|Info|Warn|Debug)\("),
+        ("go-wrap-errors-percent-w", "core/config.go", GO_ERRORF, [17, 19],
+         ["loadEscaped"], r"fmt\.Errorf\([^)]*%w"),
         ("py-fit-returns-self", "sklearn/estimator.py", PY_FIT, [10, 12],
          ["transform"], r"^        return self$"),
         ("py-warnings-warn-channel", "sklearn/validation.py", PY_WARN, [16],
