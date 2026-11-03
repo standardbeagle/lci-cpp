@@ -436,13 +436,11 @@ struct UsageAnalysis {
 
 struct AIContext {
     std::string natural_language_summary;
-    std::vector<ObjectReference> similar_objects;
     std::vector<std::string> refactoring_suggestions;
     std::vector<CodeSmell> code_smells;
 
     nlohmann::json to_json() const {
         return {{"natural_language_summary", natural_language_summary},
-                {"similar_objects", ctx_json_array(similar_objects)},
                 {"refactoring_suggestions", refactoring_suggestions},
                 {"code_smells", ctx_json_array(code_smells)}};
     }

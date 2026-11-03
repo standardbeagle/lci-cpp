@@ -3246,6 +3246,7 @@ class AiContextFixture : public ::testing::Test {
         std::filesystem::create_directories(temp_dir_);
         std::ostringstream src;
         src << "package sample\n\nfunc Simple(x int) int {\n\treturn x\n}\n\n"
+               "func Many(a, b, c, d, e, f, g int) int {\n\treturn a\n}\n\n"
                "func ComplexOp(a int) int {\n\tx := 0\n";
         for (int i = 1; i <= 18; ++i) {
             src << "\tif a > " << i << " {\n\t\tx++\n\t}\n";
@@ -3334,17 +3335,19 @@ TEST_F(AiContextFixture, HighCyclomaticComplexitySmellDetected) {
     EXPECT_TRUE(found);
 }
 
-// similar_objects is capped at <=5 (trap 5: Go's finder chain is a stub that
-// always yields empty, so this is trivially satisfied — asserted anyway as
-// the acceptance-criteria cap).
-TEST_F(AiContextFixture, SimilarObjectsCappedAtFive) {
+// More than five parameters is its own smell.
+TEST_F(AiContextFixture, LongParameterListSmellDetected) {
     ContextLookupEngine engine(*indexer_);
     engine.set_include_ai_text(true);
     bool ok = false;
-    auto ctx = engine.get_context(object_id_for("ComplexOp"), ok);
+    auto ctx = engine.get_context(object_id_for("Many"), ok);
     ASSERT_TRUE(ok);
-
-    EXPECT_LE(ctx.ai_context.similar_objects.size(), 5u);
+    ASSERT_EQ(ctx.usage_analysis.complexity_metrics.parameter_count, 7);
+    bool found = false;
+    for (const auto& smell : ctx.ai_context.code_smells) {
+        if (smell.type == "long-parameter-list") found = true;
+    }
+    EXPECT_TRUE(found);
 }
 
 // include_ai_text=false gates the WHOLE section, per task spec — every field
@@ -3359,14 +3362,11 @@ TEST_F(AiContextFixture, IncludeAiTextFalseSkipsWholeSection) {
     EXPECT_TRUE(ctx.ai_context.natural_language_summary.empty());
     EXPECT_TRUE(ctx.ai_context.code_smells.empty());
     EXPECT_TRUE(ctx.ai_context.refactoring_suggestions.empty());
-    EXPECT_TRUE(ctx.ai_context.similar_objects.empty());
 }
 
-// Trap 6a (Go ordering bug, ported bug-for-bug): generateRefactoringSuggestions
-// reads AIContext.CodeSmells BEFORE detectCodeSmells populates it, so the
-// smell-driven suggestion line ("Address <type>: <description>") never
-// fires even when code_smells ends up non-empty.
-TEST_F(AiContextFixture, RefactoringSuggestionsNeverReflectSameRequestSmells) {
+// Smells are detected before the suggestions, so each high/critical smell of
+// this request yields an "Address <type>: ..." suggestion.
+TEST_F(AiContextFixture, RefactoringSuggestionsAddressSameRequestSmells) {
     ContextLookupEngine engine(*indexer_);
     engine.set_include_ai_text(true);
     bool ok = false;
@@ -3374,12 +3374,14 @@ TEST_F(AiContextFixture, RefactoringSuggestionsNeverReflectSameRequestSmells) {
     ASSERT_TRUE(ok);
 
     ASSERT_FALSE(ctx.ai_context.code_smells.empty());
+    bool addressed = false;
     for (const auto& suggestion : ctx.ai_context.refactoring_suggestions) {
-        EXPECT_EQ(suggestion.find("Address "), std::string::npos)
-            << "trap 6a: suggestions must not reflect this request's own "
-               "code_smells (Go reads them before detection runs): "
-            << suggestion;
+        if (suggestion.rfind("Address high-cyclomatic-complexity", 0) == 0) {
+            addressed = true;
+        }
     }
+    EXPECT_TRUE(addressed) << "the high-cyclomatic-complexity smell of this "
+                              "request must be addressed";
 }
 
 // End-to-end through the MCP handler: mode=semantic selects
