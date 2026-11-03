@@ -192,23 +192,25 @@ struct ChangeImpactInfo {
     std::string breaking_change_risk;
     std::vector<std::string> dependent_components;
     int estimated_impact{};
-    bool requires_tests{};
 
     nlohmann::json to_json() const {
         return {{"breaking_change_risk", breaking_change_risk},
                 {"dependent_components", dependent_components},
-                {"estimated_impact", estimated_impact},
-                {"requires_tests", requires_tests}};
+                {"estimated_impact", estimated_impact}};
     }
 };
 
+// Tests that reference the object: symbols in files the path classifier tags
+// `test` (see find_test_references), and the files they live in.
 struct TestCoverageInfo {
     bool has_tests{};
-    std::vector<std::string> test_file_paths;
+    std::vector<std::string> test_file_paths;  // project-relative, sorted
+    std::vector<ObjectReference> test_functions;
 
     nlohmann::json to_json() const {
         return {{"has_tests", has_tests},
-                {"test_file_paths", test_file_paths}};
+                {"test_file_paths", test_file_paths},
+                {"test_functions", ctx_json_array(test_functions)}};
     }
 };
 

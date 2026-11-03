@@ -1,5 +1,7 @@
 #include <lci/mcp/context_manifest_expander.h>
 
+#include <lci/core/context_lookup.h>
+
 #include <algorithm>
 #include <cstdio>
 #include <filesystem>
@@ -1034,43 +1036,14 @@ std::vector<HydratedRef> ExpansionEngine::expand_tests(
     ExpansionTally& tally) {
     if (ref.symbol.empty()) return {};
 
-    auto& tracker = index_.ref_tracker();
-    auto rt_snap = tracker.pin();
-
-    // Strategy 1: find Test{SymbolName}
-    std::string test_name = "Test" + ref.symbol;
-    auto test_symbols = rt_snap->find_symbols_by_name(test_name);
-
-    std::vector<SymbolID> test_ids;
-    for (const auto& ts : test_symbols) {
-        auto path = get_file_path(ts->symbol.file_id);
-        if (path.find("_test.") != std::string::npos ||
-            path.find("_test/") != std::string::npos ||
-            path.find("test_") != std::string::npos) {
-            test_ids.push_back(ts->id);
-        }
-    }
-
-    // Strategy 2: find callers that are test functions
+    // The symbols in test-attributed files that reference the target — the
+    // same definition get_context's test_coverage reads.
     auto rs = resolve_start(resolve_path(ref.file, project_root), ref.symbol);
-    if (rs.status == RefResolution::Resolved) {
-        auto sym = rt_snap->get_enhanced_symbol(rs.id);
-        if (sym) {
-            auto caller_ids = tracker.get_caller_symbols(sym->id);
-            for (auto cid : caller_ids) {
-                auto caller = rt_snap->get_enhanced_symbol(cid);
-                if (!caller) continue;
-                if (caller->symbol.name.substr(0, 4) != "Test") continue;
-                auto path = get_file_path(caller->symbol.file_id);
-                if (path.find("_test.") != std::string::npos ||
-                    path.find("test_") != std::string::npos) {
-                    test_ids.push_back(cid);
-                }
-            }
-        }
-    }
-
-    return hydrate_symbol_ids(*this, test_ids, project_root, format, tally);
+    if (rs.status != RefResolution::Resolved) return {};
+    auto rt_snap = index_.ref_tracker().pin();
+    TestReferences tests = find_test_references(*rt_snap, index_, rs.id);
+    return hydrate_symbol_ids(*this, tests.symbols, project_root, format,
+                              tally);
 }
 
 void ExpansionEngine::extract_documentation(HydratedRef& ref) {

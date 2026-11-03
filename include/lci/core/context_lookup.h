@@ -21,6 +21,21 @@ class SemanticAnnotator;
 // section). fill_basic_info is FATAL on a missing symbol; every other section
 // soft-fails (records a diagnostic and leaves the section empty-but-present).
 // Later slices (S3-S8) populate the remaining sections in place.
+// The references that tie `target` to tests: every incoming reference whose
+// file carries the path classifier's `test` attribute, or whose enclosing
+// symbol is test code written beside the code it tests. `symbols` are the
+// enclosing symbols of those references (0 = file scope is skipped), `files`
+// the test files, both sorted and unique. This is the one definition of "a
+// test exercises this symbol" — get_context's test_coverage and the context
+// manifest's `tests` expansion both read it. Reads `snap` only.
+struct TestReferences {
+    std::vector<SymbolID> symbols;
+    std::vector<FileID> files;
+};
+TestReferences find_test_references(const ReferenceTracker::Snapshot& snap,
+                                    const MasterIndex& indexer,
+                                    SymbolID target);
+
 class ContextLookupEngine {
   public:
     explicit ContextLookupEngine(MasterIndex& indexer) : indexer_(indexer) {}

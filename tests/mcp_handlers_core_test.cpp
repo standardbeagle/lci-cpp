@@ -3068,34 +3068,11 @@ TEST_F(SemanticContextFixture, HandlerNamePurposeHeuristic) {
 }
 
 // =============================================================================
-// CLX S6 — UsageAnalysis (fill_usage_analysis) port parity
+// UsageAnalysis (fill_usage_analysis)
 // =============================================================================
-// Fixture: Target(x int) branches on `if x > 0` (cyclomatic complexity 2 on
-// this extractor) and calls helperA/helperB (fan_out=2). Three callers
-// (callerOne/Two/Three) invoke Target — real callers, visible in
-// direct_relationships.caller_functions — but fan_in is pinned to 0.
-//
-// Trap 10 empirical finding (MANDATORY per task spec, verified BEFORE writing
-// any C++ code): the actual Go binary at /home/beagle/work/core/lci/lci was
-// driven over stdio MCP JSON-RPC (initialize -> tools/call "search" ->
-// tools/call "get_context" mode=full) against a hand-built Go fixture with a
-// `target` function having 3 real callers (callerOne/Two/Three) and 2 real
-// callees (helperA/helperB). Go's own get_context response showed
-// caller_functions correctly populated with all 3 callers (confidence 0.95
-// each) YET usage_analysis.fan_in was 0 and usage_analysis.call_frequency was
-// 0, while fan_out was correctly 2. Root cause read from
-// internal/core/context_lookup_usage.go: calculateFanIn/calculateCallFrequency
-// both route through the LEGACY `cle.symbolIndex.FindReferences` +
-// `findContainingFunction` path (the same tree-sitter-AST-based helper the S3
-// port map already identified as dead under the index-driven live path — see
-// context_lookup_relationships.cpp's file-level comment), which does not
-// populate under this build and yields zero every time. fan_out, by contrast,
-// routes through `getCalledFunctions` (the index-driven live path, already
-// ported in S3), and is correctly non-zero. This port pins fan_in and
-// call_frequency to 0 as constant stubs (same treatment as trap 5's
-// test_coverage/requires_tests) rather than computing them from the call
-// graph, matching OBSERVED Go behavior rather than a plausible-looking
-// derivation from caller_functions.size().
+// Fixture: Target(x int) branches on `if x > 0` and calls helperA/helperB
+// (fan_out=2). Three distinct callers invoke Target; callerThree calls it
+// twice, so fan_in (distinct callers) is 3 and call_frequency (call sites) 4.
 class UsageAnalysisFixture : public ::testing::Test {
   protected:
     void SetUp() override {
@@ -3115,7 +3092,7 @@ func helperB(x int) int { return x - 1 }
 
 func callerOne() int { return Target(1) }
 func callerTwo() int { return Target(2) }
-func callerThree() int { return Target(3) }
+func callerThree() int { return Target(3) + Target(4) }
 )";
         Config config;
         config.project.root = temp_dir_.string();
@@ -3147,10 +3124,9 @@ func callerThree() int { return Target(3) }
     std::unique_ptr<MasterIndex> indexer_;
 };
 
-// trap 10: fan_in stays 0 despite 3 real callers visible in caller_functions
-// (see file-level comment for the empirical Go-binary trace). fan_out is the
-// real, correctly-derived call-graph count (helperA + helperB).
-TEST_F(UsageAnalysisFixture, FanOutCountsCalleesFanInPinnedZeroPerTrap10) {
+// fan_in counts distinct callers and call_frequency counts call sites, both
+// read from the same incoming Call edges caller_functions lists.
+TEST_F(UsageAnalysisFixture, FanInCountsCallersCallFrequencyCountsSites) {
     ContextLookupEngine engine(*indexer_);
     bool ok = false;
     auto ctx = engine.get_context(object_id_for("Target"), ok);
@@ -3159,8 +3135,8 @@ TEST_F(UsageAnalysisFixture, FanOutCountsCalleesFanInPinnedZeroPerTrap10) {
     ASSERT_EQ(ctx.direct_relationships.caller_functions.size(), 3u)
         << "fixture sanity: Target should have 3 real callers";
     EXPECT_EQ(ctx.usage_analysis.fan_out, 2);
-    EXPECT_EQ(ctx.usage_analysis.fan_in, 0);
-    EXPECT_EQ(ctx.usage_analysis.call_frequency, 0);
+    EXPECT_EQ(ctx.usage_analysis.fan_in, 3);
+    EXPECT_EQ(ctx.usage_analysis.call_frequency, 4);
 }
 
 // complexity_metrics mirror EnhancedSymbol fields directly (cyclomatic =
@@ -3212,17 +3188,83 @@ TEST_F(UsageAnalysisFixture, ChangeImpactLowRiskAndDependentComponentsFromCaller
     EXPECT_EQ(impact.dependent_components[0], temp_dir_.filename().string());
 }
 
-// trap 5: requires_tests is always true; test_coverage is always
-// false/empty — both Go stub values, pinned as constants, not computed.
-TEST_F(UsageAnalysisFixture, RequiresTestsAlwaysTrueTestCoverageAlwaysEmpty) {
-    ContextLookupEngine engine(*indexer_);
-    bool ok = false;
-    auto ctx = engine.get_context(object_id_for("Target"), ok);
-    ASSERT_TRUE(ok);
+// test_coverage comes from references the index holds: a symbol is covered
+// when a file the path classifier tags `test` references it, and the
+// enclosing test functions are listed. Name conventions play no part.
+class TestCoverageFixture : public ::testing::Test {
+  protected:
+    void SetUp() override {
+        temp_dir_ = lci::test::unique_temp_dir("lci_testcov_test_");
+        std::filesystem::create_directories(temp_dir_);
+        std::ofstream(temp_dir_ / "calc.go") << R"(package calc
 
-    EXPECT_TRUE(ctx.usage_analysis.change_impact.requires_tests);
-    EXPECT_FALSE(ctx.usage_analysis.test_coverage.has_tests);
-    EXPECT_TRUE(ctx.usage_analysis.test_coverage.test_file_paths.empty());
+func Sum(a, b int) int { return a + b }
+
+func Untested() int { return Sum(1, 1) }
+)";
+        std::ofstream(temp_dir_ / "calc_test.go") << R"(package calc
+
+import "testing"
+
+func checkSum(t *testing.T) {
+	if Sum(1, 2) != 3 {
+		t.Fatal("sum")
+	}
+}
+)";
+        Config config;
+        config.project.root = temp_dir_.string();
+        indexer_ = std::make_unique<MasterIndex>(config);
+        indexer_->index_directory(temp_dir_.string());
+    }
+
+    void TearDown() override {
+        indexer_.reset();
+        std::error_code ec;
+        std::filesystem::remove_all(temp_dir_, ec);
+    }
+
+    CodeObjectContext context_for(const std::string& name) {
+        auto snap = indexer_->ref_tracker().pin();
+        auto syms = snap->find_symbols_by_name(name);
+        EXPECT_FALSE(syms.empty()) << "no symbol named " << name;
+        CodeObjectID oid;
+        if (!syms.empty()) {
+            oid.file_id = syms.front()->symbol.file_id;
+            oid.symbol_id = encode_symbol_id(syms.front()->id);
+            oid.name = name;
+            oid.type = syms.front()->symbol.type;
+        }
+        ContextLookupEngine engine(*indexer_);
+        bool ok = false;
+        auto ctx = engine.get_context(oid, ok);
+        EXPECT_TRUE(ok);
+        return ctx;
+    }
+
+    std::filesystem::path temp_dir_;
+    std::unique_ptr<MasterIndex> indexer_;
+};
+
+// The test helper is not named Test*: coverage follows the reference.
+TEST_F(TestCoverageFixture, ReferenceFromTestFileMarksCoverage) {
+    auto ctx = context_for("Sum");
+    const auto& cov = ctx.usage_analysis.test_coverage;
+    EXPECT_TRUE(cov.has_tests);
+    ASSERT_EQ(cov.test_file_paths.size(), 1u);
+    EXPECT_EQ(cov.test_file_paths[0], "calc_test.go");
+    ASSERT_EQ(cov.test_functions.size(), 1u);
+    EXPECT_EQ(cov.test_functions[0].object_id.name, "checkSum");
+}
+
+// A production caller (Untested -> Sum) is not test coverage, and a symbol
+// nothing in a test file references has none.
+TEST_F(TestCoverageFixture, NoTestFileReferenceMeansNoCoverage) {
+    auto ctx = context_for("Untested");
+    const auto& cov = ctx.usage_analysis.test_coverage;
+    EXPECT_FALSE(cov.has_tests);
+    EXPECT_TRUE(cov.test_file_paths.empty());
+    EXPECT_TRUE(cov.test_functions.empty());
 }
 
 // =============================================================================
@@ -3651,6 +3693,39 @@ TEST(SearchRegexFallbackDedupe, SameLineSurfacesOnce) {
         }
     }
     EXPECT_EQ(line3_hits, 1) << result.text;
+    std::error_code ec;
+    std::filesystem::remove_all(dir, ec);
+}
+
+// Tests written in the same file as the code (Rust #[cfg(test)]) count as test
+// coverage: no path rule can see them.
+TEST(TestCoverageTest, InlineTestModuleCounts) {
+    auto dir = lci::test::unique_temp_dir("lci_inline_tests_");
+    std::filesystem::create_directories(dir);
+    std::ofstream(dir / "lib.rs") << R"(pub fn subject() -> i32 { 1 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn checks_subject() {
+        subject();
+    }
+}
+)";
+    Config config;
+    config.project.root = dir.string();
+    MasterIndex indexer(config);
+    indexer.index_directory(dir.string());
+
+    auto snap = indexer.ref_tracker().pin();
+    auto syms = snap->find_symbols_by_name("subject");
+    ASSERT_FALSE(syms.empty());
+    auto tests = find_test_references(*snap, indexer, syms.front()->id);
+    EXPECT_EQ(tests.symbols.size(), 1u);
+    EXPECT_EQ(tests.files.size(), 1u);
+
     std::error_code ec;
     std::filesystem::remove_all(dir, ec);
 }

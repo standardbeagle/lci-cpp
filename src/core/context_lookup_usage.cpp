@@ -9,43 +9,14 @@
 // are intentionally NOT ported (see the CLX port map, comment
 // 01KXCYNRCFJECKP5EVTZ9A75B7).
 //
-// Trap 10 (MANDATORY empirical verification, done BEFORE writing this file):
-// the port map claims fan_in's underlying Go helper (findContainingFunction)
-// "returns nil" in some case. Rather than trust that secondhand summary, the
-// actual Go binary (/home/beagle/work/core/lci/lci) was driven live over
-// stdio MCP JSON-RPC (initialize -> tools/call "search" -> tools/call
-// "get_context" mode=full) against a hand-built Go fixture:
+// fan_in / call_frequency are read from the pinned snapshot's incoming Call
+// edges of the target: call_frequency counts call SITES, fan_in counts the
+// distinct enclosing symbols those sites sit in. They read the same edges
+// direct_relationships.caller_functions lists; that list keeps only the
+// function/method callers, so fan_in can exceed its length.
 //
-//   func target(x int) int { y := helperA(x); z := helperB(y); return y+z }
-//   func helperA(x int) int { return x + 1 }
-//   func helperB(x int) int { return x * 2 }
-//   func callerOne() int { return target(1) }
-//   func callerTwo() int { return target(2) }
-//   func callerThree() int { return target(3) }
-//
-// Go's own get_context response for `target` showed direct_relationships.
-// caller_functions correctly populated with all 3 real callers (confidence
-// 0.95 each) — yet usage_analysis.fan_in was 0 and usage_analysis.
-// call_frequency was 0, while usage_analysis.fan_out was correctly 2. Reading
-// context_lookup_usage.go confirms why: calculateFanIn and
-// calculateCallFrequency both route through the LEGACY
-// `cle.symbolIndex.FindReferences` + `findContainingFunction` /
-// `isFunctionCall` path — the same tree-sitter-AST-based machinery the S3
-// port map already identified as dead under the index-driven live path (see
-// context_lookup_relationships.cpp's file-level comment) — which never
-// populates under this build and yields zero every time, regardless of real
-// caller count. calculateFanOut, by contrast, routes through
-// `getCalledFunctions` (the index-driven live path, already ported in S3),
-// and is correctly non-zero. This port therefore pins fan_in and
-// call_frequency to 0 as constant stubs (same treatment as trap 5's
-// test_coverage/requires_tests) rather than deriving them from
-// direct_relationships.caller_functions.size(), matching OBSERVED Go
-// behavior rather than a plausible-looking (but wrong) derivation.
-//
-// Trap 5 (stubs, not implemented): requires_tests is always true;
-// test_coverage is always {has_tests:false, test_file_paths:[]} — Go's
-// findTestFiles builds testPatterns but never appends to testFiles
-// (`_ = testPatterns; return testFiles`), so has_tests is always false.
+// test_coverage reads find_test_references (defined here): the references
+// into the target from files the path classifier tags `test`.
 
 #include <lci/core/context_lookup.h>
 
@@ -56,7 +27,10 @@
 
 #include <absl/container/flat_hash_set.h>
 
+#include <lci/path_classifier.h>
+
 #include <lci/core/reference_tracker.h>
+#include <lci/idcodec.h>
 #include <lci/indexing/master_index.h>
 #include <lci/search/search_engine.h>
 #include <lci/symbol.h>
@@ -147,6 +121,30 @@ ComplexityMetrics calculate_complexity_metrics(const Snapshot& snap,
     return metrics;
 }
 
+// Call traffic into `target`: every live Call edge counts as one site, and
+// each distinct non-zero enclosing symbol as one caller. A site at file scope
+// (source 0) is call traffic but has no caller symbol to count.
+struct CallTraffic {
+    int fan_in{};
+    int64_t call_sites{};
+};
+
+CallTraffic count_call_traffic(const Snapshot& snap, SymbolID target) {
+    CallTraffic traffic;
+    auto it = snap.incoming_refs.find(target);
+    if (it == snap.incoming_refs.end()) return traffic;
+    absl::flat_hash_set<SymbolID> callers;
+    callers.reserve(it->second.size());
+    for (uint64_t ref_id : it->second) {
+        const StoredRef* ref = snap.find_ref(ref_id);
+        if (ref == nullptr || ref->type != ReferenceType::Call) continue;
+        ++traffic.call_sites;
+        if (ref->source_symbol != 0) callers.insert(ref->source_symbol);
+    }
+    traffic.fan_in = static_cast<int>(callers.size());
+    return traffic;
+}
+
 // assessBreakingChangeRisk (context_lookup_usage.go:922).
 std::string assess_breaking_change_risk(int fan_in, int fan_out) {
     if (fan_in > 10 || fan_out > 10) return "high";
@@ -202,12 +200,82 @@ ChangeImpactInfo analyze_change_impact(
         ctx.direct_relationships.caller_functions, indexer);
     impact.estimated_impact =
         calculate_impact_score(fan_in, fan_out, cyclomatic, ctx.object_id.name);
-    // trap 5: requiresTestsForChange always returns true.
-    impact.requires_tests = true;
     return impact;
 }
 
+TestCoverageInfo collect_test_coverage(const Snapshot& snap,
+                                       MasterIndex& indexer,
+                                       SymbolID target) {
+    TestCoverageInfo coverage;
+    TestReferences tests = find_test_references(snap, indexer, target);
+    coverage.has_tests = !tests.files.empty();
+    const std::string& root = indexer.config().project.root;
+    coverage.test_file_paths.reserve(tests.files.size());
+    for (FileID fid : tests.files) {
+        coverage.test_file_paths.emplace_back(
+            relative_to_root(indexer.get_file_path(fid), root));
+    }
+    std::sort(coverage.test_file_paths.begin(), coverage.test_file_paths.end());
+    coverage.test_functions.reserve(tests.symbols.size());
+    for (SymbolID id : tests.symbols) {
+        auto sym = snap.get_enhanced_symbol(id);
+        if (sym == nullptr) continue;
+        ObjectReference ref;
+        ref.object_id.file_id = sym->symbol.file_id;
+        ref.object_id.symbol_id = encode_symbol_id(sym->id);
+        ref.object_id.name = std::string(sym->symbol.name);
+        ref.object_id.type = sym->symbol.type;
+        ref.location = {sym->symbol.file_id, sym->symbol.line,
+                        sym->symbol.column};
+        ref.context = "test";
+        ref.confidence = 1.0;
+        coverage.test_functions.push_back(std::move(ref));
+    }
+    return coverage;
+}
+
 }  // namespace
+
+TestReferences find_test_references(const Snapshot& snap,
+                                    const MasterIndex& indexer,
+                                    SymbolID target) {
+    TestReferences out;
+    PathAttrId test_attr{};
+    const bool has_test_attr =
+        indexer.attr_registry().find("test", test_attr);
+    auto it = snap.incoming_refs.find(target);
+    if (it == snap.incoming_refs.end()) return out;
+    absl::flat_hash_set<SymbolID> symbols;
+    absl::flat_hash_set<FileID> files;
+    // A file's attribute is fixed for the snapshot; memoize the last verdict
+    // because a target's incoming refs cluster by file.
+    FileID last_file = 0;
+    bool last_is_test = false;
+    for (uint64_t ref_id : it->second) {
+        const StoredRef* ref = snap.find_ref(ref_id);
+        if (ref == nullptr || ref->source_symbol == target) continue;
+        const auto file = static_cast<FileID>(ref_id >> 32);
+        if (file != last_file) {
+            last_file = file;
+            last_is_test =
+                has_test_attr && indexer.get_file_attr(file) == test_attr;
+        }
+        // Tests written beside the code (Rust #[cfg(test)]) sit in files no
+        // path rule can tell apart: the symbol carries the mark.
+        if (!last_is_test) {
+            const EnhancedSymbol* source =
+                snap.symbols.get(ref->source_symbol);
+            if (source == nullptr || !source->symbol.test_scaffold) continue;
+        }
+        files.insert(file);
+        if (ref->source_symbol != 0) symbols.insert(ref->source_symbol);
+    }
+    out.symbols.assign(symbols.begin(), symbols.end());
+    std::sort(out.symbols.begin(), out.symbols.end());
+    out.files.assign(files.begin(), files.end());
+    std::sort(out.files.begin(), out.files.end());
+    return out;
+}
 
 // Populates ctx.usage_analysis. Mirrors Go's fillUsageAnalysis dispatch,
 // reading ctx.object_id (refreshed by fill_basic_info) and
@@ -217,10 +285,12 @@ void fill_usage_analysis(CodeObjectContext& ctx, const Snapshot& snap,
                          MasterIndex& indexer) {
     UsageAnalysis& usage = ctx.usage_analysis;
 
-    // trap 10: fan_in and call_frequency are pinned-0 stubs — see file-level
-    // comment for the empirical Go-binary trace justifying this.
-    usage.call_frequency = 0;
-    usage.fan_in = 0;
+    if (auto target = decode_symbol_id(ctx.object_id.symbol_id)) {
+        CallTraffic traffic = count_call_traffic(snap, *target);
+        usage.call_frequency = traffic.call_sites;
+        usage.fan_in = traffic.fan_in;
+        usage.test_coverage = collect_test_coverage(snap, indexer, *target);
+    }
     usage.fan_out =
         static_cast<int>(ctx.direct_relationships.called_functions.size());
 
@@ -229,9 +299,6 @@ void fill_usage_analysis(CodeObjectContext& ctx, const Snapshot& snap,
         analyze_change_impact(ctx, usage.fan_in, usage.fan_out,
                               usage.complexity_metrics.cyclomatic_complexity,
                               indexer);
-
-    // trap 5: test_coverage is always {has_tests:false, test_file_paths:[]}
-    // (Go's findTestFiles never appends to its result). Leave default.
 }
 
 }  // namespace lci

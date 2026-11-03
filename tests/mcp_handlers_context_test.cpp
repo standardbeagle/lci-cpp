@@ -3345,9 +3345,9 @@ TEST_F(ContextTraceFixture, SideEffectsUnderOutlineIsUnavailableWithReason) {
         << "an unavailable purity block must name why: " << r->dump();
 }
 
-// The `tests` expansion reuses the existing heuristic (Test<Name> naming and
-// test-file path patterns); it is a heuristic match, NOT a claim of complete
-// test coverage. This pins the supported pattern and that absence is empty.
+// The `tests` expansion lists the symbols in test-attributed files (the path
+// classifier's `test` attribute) that reference the target. It follows
+// references, not naming conventions, so it works the same in every language.
 class ContextTraceTestsFixture : public ::testing::Test {
   protected:
     void SetUp() override {
@@ -3358,6 +3358,12 @@ class ContextTraceTestsFixture : public ::testing::Test {
                    "func Solitary() int { return 2 }\n");
         write_file(temp_dir_ / "subject_test.go",
                    "package p\n\nfunc TestCompute() { Compute() }\n");
+        write_file(temp_dir_ / "calc.py",
+                   "def compute_total(xs):\n    return sum(xs)\n");
+        write_file(temp_dir_ / "tests" / "test_calc.py",
+                   "from calc import compute_total\n\n"
+                   "def test_compute_total():\n"
+                   "    assert compute_total([1, 2]) == 3\n");
         Config config;
         config.project.root = temp_dir_.string();
         indexer_ = std::make_unique<MasterIndex>(config);
@@ -3387,19 +3393,28 @@ class ContextTraceTestsFixture : public ::testing::Test {
     std::unique_ptr<MasterIndex> indexer_;
 };
 
-TEST_F(ContextTraceTestsFixture, TestsExpansionFindsRelatedTestHeuristically) {
+TEST_F(ContextTraceTestsFixture, TestsExpansionFindsGoTestByReference) {
     auto j = load({{"r", {ref_of("subject.go", "Compute", {"tests"})}}});
     ASSERT_FALSE(j.contains("__error__")) << j.dump();
     const nlohmann::json* t = find_ref(j, "subject_test.go", "TestCompute");
     ASSERT_TRUE(t != nullptr)
-        << "the Test<Name> naming rule must locate a related test: " << j.dump();
+        << "a test-file caller must be found by reference: " << j.dump();
     EXPECT_NE((*t)["source"].get<std::string>().find("Compute()"),
               std::string::npos)
         << t->dump();
 }
 
+// A pytest function is not named Test<Name>; the reference finds it anyway.
+TEST_F(ContextTraceTestsFixture, TestsExpansionFindsPythonTestByReference) {
+    auto j = load({{"r", {ref_of("calc.py", "compute_total", {"tests"})}}});
+    ASSERT_FALSE(j.contains("__error__")) << j.dump();
+    EXPECT_TRUE(find_ref(j, "tests/test_calc.py", "test_compute_total") !=
+                nullptr)
+        << "a test-file caller must be found by reference: " << j.dump();
+}
+
 TEST_F(ContextTraceTestsFixture, TestsExpansionNoMatchIsEmptyNotFabricated) {
-    // Solitary has no Test<Name>: the expansion is legitimately empty, is not
+    // Nothing in a test file references Solitary: the expansion is empty, is not
     // an error, and must not fabricate a match.
     auto j = load({{"r", {ref_of("subject.go", "Solitary", {"tests"})}}});
     ASSERT_FALSE(j.contains("__error__")) << j.dump();
