@@ -132,17 +132,17 @@ struct EntryPointRef {
     }
 };
 
+// An outgoing call whose callee name carries a service keyword. The
+// operation_type is the keyword that matched (connect/dial/query/execute).
 struct ServiceRef {
     std::string service_name;
     std::string operation_type;
     std::string dependency_type;
-    double confidence{};
 
     nlohmann::json to_json() const {
         return {{"service_name", service_name},
                 {"operation_type", operation_type},
-                {"dependency_type", dependency_type},
-                {"confidence", confidence}};
+                {"dependency_type", dependency_type}};
     }
 };
 
@@ -389,17 +389,13 @@ struct SemanticContext {
     std::vector<ServiceRef> service_dependencies;
     std::vector<PropagationInfo> propagation_labels;
     CriticalityInfo criticality_analysis;
-    std::string purpose;
-    double confidence{};
 
     nlohmann::json to_json() const {
         return {{"entry_point_dependencies",
                  ctx_json_array(entry_point_dependencies)},
                 {"service_dependencies", ctx_json_array(service_dependencies)},
                 {"propagation_labels", ctx_json_array(propagation_labels)},
-                {"criticality_analysis", criticality_analysis.to_json()},
-                {"purpose", purpose},
-                {"confidence", confidence}};
+                {"criticality_analysis", criticality_analysis.to_json()}};
     }
 };
 

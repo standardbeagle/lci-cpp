@@ -62,9 +62,6 @@ std::string generate_natural_language_summary(const CodeObjectContext& ctx) {
     out << "This " << to_string(ctx.object_id.type) << " `"
         << ctx.object_id.name << "`";
 
-    if (!ctx.semantic_context.purpose.empty()) {
-        out << " is a " << ctx.semantic_context.purpose;
-    }
     if (!ctx.structure_context.file_path.empty()) {
         out << " located in " << ctx.structure_context.file_path;
     }

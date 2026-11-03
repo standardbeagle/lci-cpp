@@ -2861,8 +2861,6 @@ TEST_F(StructureContextFixture, ImportsEmptyOnGoCorpusNoStubData) {
 //     strength 1.0, direction "bidirectional" (no GraphPropagator wired —
 //     it is an OPTIONAL collaborator and this fixture pins its absence).
 //   - criticality_analysis: the "critical" label maps to is_critical=true.
-//   - purpose heuristic: RequestHandler (name contains "handler",
-//     case-insensitively) -> "API handler", confidence 0.9.
 class SemanticContextFixture : public ::testing::Test {
   protected:
     void SetUp() override {
@@ -2938,10 +2936,8 @@ TEST_F(SemanticContextFixture, EntryPointDependenciesFindsMainViaBFS) {
     EXPECT_TRUE(found_main);
 }
 
-// trap 6b: bug-for-bug — the service matcher reports servicePatterns[0]'s
-// operation ("api_call") for every hit, never "database"/"query" even though
-// the callee is literally named "query".
-TEST_F(SemanticContextFixture, ServiceDependenciesReportsFirstPatternOperation) {
+// operation_type names the keyword that matched the callee ("query").
+TEST_F(SemanticContextFixture, ServiceDependenciesReportMatchedKeyword) {
     ContextLookupEngine engine(*indexer_);
     engine.set_semantic_annotator(annotator_.get());
     bool ok = false;
@@ -2954,9 +2950,8 @@ TEST_F(SemanticContextFixture, ServiceDependenciesReportsFirstPatternOperation) 
     for (const auto& svc : services) {
         if (svc.service_name != "query") continue;
         found_query = true;
-        EXPECT_EQ(svc.operation_type, "api_call");  // trap 6b, not "query"
+        EXPECT_EQ(svc.operation_type, "query");
         EXPECT_EQ(svc.dependency_type, "direct");
-        EXPECT_DOUBLE_EQ(svc.confidence, 0.6);
     }
     EXPECT_TRUE(found_query);
 }
@@ -2990,15 +2985,18 @@ TEST_F(SemanticContextFixture, CriticalLabelMarksCriticalityAnalysis) {
     EXPECT_TRUE(ctx.semantic_context.criticality_analysis.is_critical);
 }
 
-TEST_F(SemanticContextFixture, HandlerNamePurposeHeuristic) {
+// purpose/confidence were a name-substring guess with fixed confidences;
+// the section no longer carries them.
+TEST_F(SemanticContextFixture, SemanticSectionCarriesNoNameGuessedPurpose) {
     ContextLookupEngine engine(*indexer_);
     engine.set_semantic_annotator(annotator_.get());
     bool ok = false;
     auto ctx = engine.get_context(object_id_for("RequestHandler"), ok);
     ASSERT_TRUE(ok);
 
-    EXPECT_EQ(ctx.semantic_context.purpose, "API handler");
-    EXPECT_DOUBLE_EQ(ctx.semantic_context.confidence, 0.9);
+    auto j = ctx.semantic_context.to_json();
+    EXPECT_FALSE(j.contains("purpose")) << j.dump();
+    EXPECT_FALSE(j.contains("confidence")) << j.dump();
 }
 
 // =============================================================================
