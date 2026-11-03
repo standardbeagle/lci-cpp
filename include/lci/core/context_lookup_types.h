@@ -379,14 +379,12 @@ struct AIContext {
     std::vector<ObjectReference> similar_objects;
     std::vector<std::string> refactoring_suggestions;
     std::vector<CodeSmell> code_smells;
-    std::vector<std::string> best_practices;
 
     nlohmann::json to_json() const {
         return {{"natural_language_summary", natural_language_summary},
                 {"similar_objects", ctx_json_array(similar_objects)},
                 {"refactoring_suggestions", refactoring_suggestions},
-                {"code_smells", ctx_json_array(code_smells)},
-                {"best_practices", best_practices}};
+                {"code_smells", ctx_json_array(code_smells)}};
     }
 };
 

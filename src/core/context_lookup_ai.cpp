@@ -36,14 +36,6 @@ namespace lci {
 
 namespace {
 
-std::string lower(const std::string& s) {
-    std::string out(s);
-    std::transform(out.begin(), out.end(), out.begin(), [](unsigned char c) {
-        return static_cast<char>(std::tolower(c));
-    });
-    return out;
-}
-
 // Go's determineSeverity(value, mediumThreshold, highThreshold).
 std::string determine_severity(int value, int medium_threshold,
                                int high_threshold) {
@@ -250,86 +242,6 @@ std::vector<std::string> generate_refactoring_suggestions(
     return suggestions;
 }
 
-// Go's suggestBestPractices. The first two lines are unconditional, so the
-// result is never empty once ai text is included.
-std::vector<std::string> suggest_best_practices(const CodeObjectContext& ctx) {
-    std::vector<std::string> practices;
-    practices.push_back(
-        "Follow consistent naming conventions across the codebase");
-    practices.push_back(
-        "Write self-documenting code that minimizes the need for comments");
-
-    switch (ctx.object_id.type) {
-        case SymbolType::Function:
-        case SymbolType::Method:
-            practices.push_back(
-                "Keep functions small and focused on a single "
-                "responsibility");
-            practices.push_back(
-                "Use pure functions when possible to improve testability");
-            practices.push_back(
-                "Validate input parameters at the beginning of functions");
-            break;
-        case SymbolType::Class:
-            practices.push_back(
-                "Design classes with high cohesion and low coupling");
-            practices.push_back(
-                "Prefer composition over inheritance when possible");
-            practices.push_back(
-                "Implement meaningful equals and hashCode methods");
-            break;
-        default:
-            break;
-    }
-
-    if (ctx.semantic_context.criticality_analysis.is_critical) {
-        practices.push_back(
-            "Add comprehensive error handling and logging for critical "
-            "code");
-        practices.push_back(
-            "Consider adding circuit breakers for external service calls");
-    }
-    if (!ctx.semantic_context.service_dependencies.empty()) {
-        practices.push_back(
-            "Implement proper error handling for external service calls");
-        practices.push_back(
-            "Add timeouts and retry logic for network operations");
-    }
-    if (!ctx.usage_analysis.test_coverage.has_tests) {
-        practices.push_back(
-            "Write tests before fixing bugs to ensure the fix works");
-        practices.push_back(
-            "Use test-driven development for new features");
-    }
-    if (ctx.usage_analysis.call_frequency > 100) {
-        practices.push_back(
-            "Consider performance optimizations for frequently called "
-            "code");
-        practices.push_back(
-            "Add metrics and monitoring for high-traffic functions");
-    }
-    if (ctx.usage_analysis.complexity_metrics.cyclomatic_complexity > 5) {
-        practices.push_back(
-            "Consider extracting complex conditions into well-named "
-            "boolean functions");
-    }
-
-    std::string lname = lower(ctx.object_id.name);
-    if (lname.find("auth") != std::string::npos ||
-        lname.find("password") != std::string::npos ||
-        lname.find("token") != std::string::npos) {
-        practices.push_back(
-            "Follow security best practices for authentication/"
-            "authorization code");
-        practices.push_back(
-            "Never log sensitive information like passwords or tokens");
-        practices.push_back(
-            "Use secure coding practices and validate all inputs");
-    }
-
-    return practices;
-}
-
 }  // namespace
 
 // fill_ai_context — C++ port of internal/core/context_lookup_ai.go
@@ -337,7 +249,7 @@ std::vector<std::string> suggest_best_practices(const CodeObjectContext& ctx) {
 // skips/empties the entire section). Order preserved from Go bug-for-bug
 // (trap 6a): summary -> similar_objects (constant empty, trap 5) ->
 // refactoring_suggestions (reads EMPTY code_smells) -> code_smells (detected
-// here, too late for the suggestions step above) -> best_practices.
+// here, too late for the suggestions step above).
 void fill_ai_context(CodeObjectContext& ctx, bool include_ai_text) {
     if (!include_ai_text) return;
 
@@ -353,8 +265,6 @@ void fill_ai_context(CodeObjectContext& ctx, bool include_ai_text) {
         generate_refactoring_suggestions(ctx, ctx.ai_context.code_smells);
 
     ctx.ai_context.code_smells = detect_code_smells(ctx);
-
-    ctx.ai_context.best_practices = suggest_best_practices(ctx);
 }
 
 }  // namespace lci

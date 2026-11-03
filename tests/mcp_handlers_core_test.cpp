@@ -3371,18 +3371,6 @@ TEST_F(AiContextFixture, HighCyclomaticComplexitySmellDetected) {
     EXPECT_TRUE(found);
 }
 
-// best_practices is never empty once ai text is included (Go always appends
-// two baseline naming/self-documentation practices unconditionally).
-TEST_F(AiContextFixture, BestPracticesNonEmpty) {
-    ContextLookupEngine engine(*indexer_);
-    engine.set_include_ai_text(true);
-    bool ok = false;
-    auto ctx = engine.get_context(object_id_for("Simple"), ok);
-    ASSERT_TRUE(ok);
-
-    EXPECT_FALSE(ctx.ai_context.best_practices.empty());
-}
-
 // similar_objects is capped at <=5 (trap 5: Go's finder chain is a stub that
 // always yields empty, so this is trivially satisfied — asserted anyway as
 // the acceptance-criteria cap).
@@ -3407,7 +3395,6 @@ TEST_F(AiContextFixture, IncludeAiTextFalseSkipsWholeSection) {
 
     EXPECT_TRUE(ctx.ai_context.natural_language_summary.empty());
     EXPECT_TRUE(ctx.ai_context.code_smells.empty());
-    EXPECT_TRUE(ctx.ai_context.best_practices.empty());
     EXPECT_TRUE(ctx.ai_context.refactoring_suggestions.empty());
     EXPECT_TRUE(ctx.ai_context.similar_objects.empty());
 }
@@ -3446,7 +3433,8 @@ TEST_F(AiContextFixture, HandlerModeSemanticPopulatesAiSection) {
     EXPECT_NE(ai["natural_language_summary"].get<std::string>().find("ComplexOp"),
              std::string::npos);
     EXPECT_FALSE(ai["code_smells"].empty());
-    EXPECT_FALSE(ai["best_practices"].empty());
+    EXPECT_FALSE(ai.contains("best_practices"))
+        << "best_practices was per-symbol-type boilerplate, not analysis";
 }
 
 // The rich (mode/sections) get_context path wraps the context in a
