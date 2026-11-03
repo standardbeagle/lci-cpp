@@ -1,6 +1,8 @@
 #pragma once
 
+#include <cstdint>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include <nlohmann/json.hpp>
@@ -268,6 +270,74 @@ struct CodeSmell {
     }
 };
 
+// -- Section selection -------------------------------------------------------
+
+// The six optional sections of a CodeObjectContext. basic_info (identity,
+// signature, location, documentation) is always filled.
+enum class ContextSection : uint8_t {
+    Relationships = 0,
+    Variables,
+    Semantic,
+    Structure,
+    Usage,
+    Ai,
+};
+inline constexpr int kContextSectionCount = 6;
+
+// Wire names, indexed by ContextSection.
+inline constexpr std::string_view kContextSectionNames[kContextSectionCount] = {
+    "relationships", "variables", "semantic", "structure", "usage", "ai"};
+
+// A set of ContextSection values (bitmask).
+class ContextSections {
+  public:
+    static constexpr ContextSections all() {
+        return ContextSections((1u << kContextSectionCount) - 1);
+    }
+    static constexpr ContextSections none() { return ContextSections(0); }
+
+    constexpr bool has(ContextSection s) const {
+        return (bits_ & bit(s)) != 0;
+    }
+    constexpr void add(ContextSection s) {
+        bits_ = static_cast<uint8_t>(bits_ | bit(s));
+    }
+    constexpr void remove(ContextSection s) {
+        bits_ = static_cast<uint8_t>(bits_ & ~bit(s));
+    }
+    constexpr bool operator==(const ContextSections&) const = default;
+
+  private:
+    constexpr explicit ContextSections(uint8_t bits) : bits_(bits) {}
+    static constexpr uint8_t bit(ContextSection s) {
+        return static_cast<uint8_t>(1u << static_cast<uint8_t>(s));
+    }
+    uint8_t bits_;
+};
+
+// Wall-clock microseconds spent filling each section, measured with
+// steady_clock around each fill. to_json reports them in milliseconds (the
+// unit of total_time_ms) with fractions. A section that was not filled is
+// absent, never reported as 0.
+struct SectionTimings {
+    int64_t basic_info_us{};
+    int64_t section_us[kContextSectionCount]{};
+    ContextSections filled = ContextSections::none();
+
+    nlohmann::json to_json() const {
+        const auto ms = [](int64_t us) {
+            return static_cast<double>(us) / 1000.0;
+        };
+        nlohmann::json out = {{"basic_info_time", ms(basic_info_us)}};
+        for (int i = 0; i < kContextSectionCount; ++i) {
+            if (!filled.has(static_cast<ContextSection>(i))) continue;
+            out[std::string(kContextSectionNames[i]) + "_time"] =
+                ms(section_us[i]);
+        }
+        return out;
+    }
+};
+
 // -- Section structs ---------------------------------------------------------
 
 struct DirectRelationships {
@@ -459,20 +529,33 @@ struct CodeObjectContext {
     std::string context_version;
     LookupDiagnostics diagnostics;
 
+    // The sections the caller asked for; to_json emits only these. A section
+    // filled only because a requested one reads it (ai reads relationships,
+    // semantic, structure and usage) stays out of the output.
+    ContextSections sections = ContextSections::all();
+    SectionTimings timings;
+
     nlohmann::json to_json() const {
-        return {{"object_id", object_id.to_json()},
-                {"signature", signature},
-                {"documentation", documentation},
-                {"location", location.to_json()},
-                {"direct_relationships", direct_relationships.to_json()},
-                {"variable_context", variable_context.to_json()},
-                {"semantic_context", semantic_context.to_json()},
-                {"structure_context", structure_context.to_json()},
-                {"usage_analysis", usage_analysis.to_json()},
-                {"ai_context", ai_context.to_json()},
-                {"generated_at", generated_at},
-                {"context_version", context_version},
-                {"diagnostics", diagnostics.to_json()}};
+        nlohmann::json out = {{"object_id", object_id.to_json()},
+                              {"signature", signature},
+                              {"documentation", documentation},
+                              {"location", location.to_json()},
+                              {"generated_at", generated_at},
+                              {"context_version", context_version},
+                              {"diagnostics", diagnostics.to_json()}};
+        if (sections.has(ContextSection::Relationships))
+            out["direct_relationships"] = direct_relationships.to_json();
+        if (sections.has(ContextSection::Variables))
+            out["variable_context"] = variable_context.to_json();
+        if (sections.has(ContextSection::Semantic))
+            out["semantic_context"] = semantic_context.to_json();
+        if (sections.has(ContextSection::Structure))
+            out["structure_context"] = structure_context.to_json();
+        if (sections.has(ContextSection::Usage))
+            out["usage_analysis"] = usage_analysis.to_json();
+        if (sections.has(ContextSection::Ai))
+            out["ai_context"] = ai_context.to_json();
+        return out;
     }
 };
 

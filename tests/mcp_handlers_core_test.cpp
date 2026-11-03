@@ -1235,85 +1235,48 @@ TEST_F(HandlersFixture, GetContextMultipleIdsMixed) {
 // from a kept one — the real discrimination the handler-level tests below can
 // only assert as key-presence.
 
-// Builds a CodeObjectContext with a sentinel in every one of the six
-// filterable sections.
-CodeObjectContext make_sentinel_context() {
-    CodeObjectContext ctx;
-    ObjectReference ref;
-    ref.object_id.name = "caller";
-    ref.object_id.file_id = 1;
-    ctx.direct_relationships.caller_functions.push_back(ref);
-    VariableInfo var;
-    var.name = "p";
-    ctx.variable_context.parameters.push_back(var);
-    ctx.semantic_context.purpose = "handler";
-    ctx.structure_context.file_path = "svc.go";
-    ctx.usage_analysis.fan_in = 7;
-    ctx.ai_context.natural_language_summary = "summary";
-    return ctx;
+TEST(ParseContextSections, IncludeSelectsOnlyNamedSections) {
+    ContextSections out = ContextSections::all();
+    EXPECT_TRUE(ContextLookupEngine::parse_sections({"usage"}, {}, out).empty());
+    EXPECT_TRUE(out.has(ContextSection::Usage));
+    EXPECT_FALSE(out.has(ContextSection::Relationships));
+    EXPECT_FALSE(out.has(ContextSection::Ai));
 }
 
-// True when to_json emits all six section keys (present, regardless of value).
-bool all_section_keys_present(const CodeObjectContext& ctx) {
-    auto j = ctx.to_json();
-    return j.contains("direct_relationships") &&
-           j.contains("variable_context") && j.contains("semantic_context") &&
-           j.contains("structure_context") && j.contains("usage_analysis") &&
-           j.contains("ai_context");
+TEST(ParseContextSections, ExcludeRemovesFromAll) {
+    ContextSections out = ContextSections::none();
+    EXPECT_TRUE(ContextLookupEngine::parse_sections({}, {"ai"}, out).empty());
+    EXPECT_FALSE(out.has(ContextSection::Ai));
+    EXPECT_TRUE(out.has(ContextSection::Relationships));
+    EXPECT_TRUE(out.has(ContextSection::Usage));
 }
 
-TEST(FilterContextSections, IncludeUsageZeroesOtherFivePresent) {
-    auto ctx = make_sentinel_context();
-    ContextLookupEngine::filter_context_sections(ctx, {"usage"}, {});
-    // usage kept...
-    EXPECT_EQ(ctx.usage_analysis.fan_in, 7);
-    // ...the other five zeroed.
-    EXPECT_TRUE(ctx.direct_relationships.caller_functions.empty());
-    EXPECT_TRUE(ctx.variable_context.parameters.empty());
-    EXPECT_TRUE(ctx.semantic_context.purpose.empty());
-    EXPECT_TRUE(ctx.structure_context.file_path.empty());
-    EXPECT_TRUE(ctx.ai_context.natural_language_summary.empty());
-    // Zeroed sections remain PRESENT keys (discrimination: not absence).
-    EXPECT_TRUE(all_section_keys_present(ctx));
+TEST(ParseContextSections, UnknownNameIsAnErrorNamingValidSections) {
+    ContextSections out = ContextSections::all();
+    auto err = ContextLookupEngine::parse_sections({"usage", "bogus"}, {}, out);
+    EXPECT_NE(err.find("bogus"), std::string::npos) << err;
+    EXPECT_NE(err.find("relationships"), std::string::npos) << err;
+    EXPECT_TRUE(out == ContextSections::all()) << "out must stay unchanged";
 }
 
-TEST(FilterContextSections, ExcludeAiZeroesAiOnly) {
-    auto ctx = make_sentinel_context();
-    ContextLookupEngine::filter_context_sections(ctx, {}, {"ai"});
-    EXPECT_TRUE(ctx.ai_context.natural_language_summary.empty());
-    // Every other section retained.
-    EXPECT_FALSE(ctx.direct_relationships.caller_functions.empty());
-    EXPECT_FALSE(ctx.variable_context.parameters.empty());
-    EXPECT_EQ(ctx.semantic_context.purpose, "handler");
-    EXPECT_EQ(ctx.structure_context.file_path, "svc.go");
-    EXPECT_EQ(ctx.usage_analysis.fan_in, 7);
-    EXPECT_TRUE(all_section_keys_present(ctx));
+// "callers"/"callees" name the call hierarchy of the relationships section and
+// were accepted before unknown names became errors.
+TEST(ParseContextSections, HierarchyNamesStayAccepted) {
+    ContextSections out = ContextSections::all();
+    EXPECT_TRUE(
+        ContextLookupEngine::parse_sections({"callers"}, {}, out).empty());
+    EXPECT_TRUE(out.has(ContextSection::Relationships));
+    EXPECT_FALSE(out.has(ContextSection::Usage));
+    out = ContextSections::none();
+    EXPECT_TRUE(
+        ContextLookupEngine::parse_sections({}, {"callees"}, out).empty());
+    EXPECT_TRUE(out == ContextSections::all());
 }
 
-TEST(FilterContextSections, UnknownTokenSilentlyIgnored) {
-    // Unknown exclude token: nothing is zeroed.
-    auto ctx = make_sentinel_context();
-    ContextLookupEngine::filter_context_sections(ctx, {}, {"bogus"});
-    EXPECT_FALSE(ctx.direct_relationships.caller_functions.empty());
-    EXPECT_EQ(ctx.usage_analysis.fan_in, 7);
-    EXPECT_EQ(ctx.ai_context.natural_language_summary, "summary");
-
-    // Unknown include token alongside a real one: the real token is honored,
-    // the unknown whitelists nothing (Go bug-for-bug: requestedSections holds
-    // it but no section is keyed on it).
-    auto ctx2 = make_sentinel_context();
-    ContextLookupEngine::filter_context_sections(ctx2, {"usage", "bogus"}, {});
-    EXPECT_EQ(ctx2.usage_analysis.fan_in, 7);
-    EXPECT_TRUE(ctx2.semantic_context.purpose.empty());
-    EXPECT_TRUE(ctx2.ai_context.natural_language_summary.empty());
-}
-
-TEST(FilterContextSections, NoSectionsIsNoOp) {
-    auto ctx = make_sentinel_context();
-    ContextLookupEngine::filter_context_sections(ctx, {}, {});
-    EXPECT_FALSE(ctx.direct_relationships.caller_functions.empty());
-    EXPECT_EQ(ctx.usage_analysis.fan_in, 7);
-    EXPECT_EQ(ctx.ai_context.natural_language_summary, "summary");
+TEST(ParseContextSections, NoListsMeansEverySection) {
+    ContextSections out = ContextSections::none();
+    EXPECT_TRUE(ContextLookupEngine::parse_sections({}, {}, out).empty());
+    EXPECT_TRUE(out == ContextSections::all());
 }
 
 // -- get_context section filtering + mode presets (end-to-end) ----------------
@@ -1321,56 +1284,27 @@ TEST(FilterContextSections, NoSectionsIsNoOp) {
 // exclude_sections and the mode presets that funnel through them. Filtered
 // sections stay PRESENT-but-empty in the JSON; keys are never dropped.
 
-// Pins the equal-distribution placeholder that Go's get_context uses for its
-// component_breakdown timing (internal/mcp/handlers.go:2297-2299:
-// perComponentTime := totalTime / componentCount). Deterministic pure-function
-// input, so no wall-clock flakiness. Guards two regressions: (1) changing the
-// component count away from Go's 7, and (2) replacing the truncating integer
-// division with something else. Reverting to real independent per-section
-// timing would make per_component_time_ms meaningless and this test red.
-TEST(ContextComponentTiming, EqualDistributionMatchesGoPlaceholder) {
-    EXPECT_EQ(ContextLookupEngine::kContextComponentCount, 7);
-    // 70 / 7 == 10, exact.
-    EXPECT_EQ(ContextLookupEngine::per_component_time_ms(70), 10);
-    // 14 / 7 == 2, exact.
-    EXPECT_EQ(ContextLookupEngine::per_component_time_ms(14), 2);
-    // 6 / 7 truncates to 0 — matches Go int64/int division.
-    EXPECT_EQ(ContextLookupEngine::per_component_time_ms(6), 0);
-    // Sub-millisecond lookups measure 0ms total -> 0 per component.
-    EXPECT_EQ(ContextLookupEngine::per_component_time_ms(0), 0);
-}
-
-// End-to-end guard for the get_context performance envelope: all seven
-// component_breakdown fields are the equal-distribution placeholder
-// (total_time_ms / 7), matching what the Go reference binary emits. Locks
-// both the exact Go field names and the equal-distribution invariant, so a
-// future "fix" that injects independent per-section timing (diverging from
-// the reference and its parity golden) turns this red.
-TEST_F(HandlersFixture, GetContextPerfBreakdownIsGoEqualDistribution) {
+// component_breakdown is measured per filled section, in microseconds; a
+// section that was not filled has no entry rather than a fabricated 0.
+TEST_F(HandlersFixture, GetContextPerfBreakdownMeasuresFilledSections) {
     nlohmann::json params;
     params["name"] = "main";
-    params["mode"] = "full";
+    params["include_sections"] = {"variables"};
     auto result = handle_get_context(params, *indexer_);
     ASSERT_FALSE(result.is_error) << result.text;
     auto json = nlohmann::json::parse(result.text);
     ASSERT_TRUE(json.contains("performance")) << result.text;
-    const auto& perf = json["performance"];
-    ASSERT_TRUE(perf.contains("total_time_ms"));
-    ASSERT_TRUE(perf.contains("component_breakdown"));
-    const auto& cb = perf["component_breakdown"];
-    const int64_t total = perf["total_time_ms"].get<int64_t>();
-    const int64_t expected = total / 7;  // Go's perComponentTime.
-    // Exactly the seven Go-named fields, every one the placeholder value.
-    for (const char* key :
-         {"basic_info_time", "relationships_time", "variables_time",
-          "semantic_time", "structure_time", "usage_time", "ai_time"}) {
-        ASSERT_TRUE(cb.contains(key)) << key;
-        EXPECT_EQ(cb[key].get<int64_t>(), expected) << key;
-    }
-    EXPECT_EQ(cb.size(), 7u);
+    const auto& cb = json["performance"]["component_breakdown"];
+    EXPECT_TRUE(cb.contains("basic_info_time")) << cb.dump();
+    EXPECT_TRUE(cb.contains("variables_time")) << cb.dump();
+    EXPECT_TRUE(cb["variables_time"].is_number_float()) << cb.dump();
+    EXPECT_FALSE(cb.contains("ai_time")) << cb.dump();
+    EXPECT_FALSE(cb.contains("usage_time")) << cb.dump();
 }
 
-TEST_F(HandlersFixture, GetContextIncludeSectionsKeepsAllSectionKeys) {
+// Only requested sections are emitted. An unrequested section is not
+// computed, so emitting it empty would claim "no callers / no tests" falsely.
+TEST_F(HandlersFixture, GetContextIncludeSectionsEmitsOnlyRequested) {
     nlohmann::json params;
     params["name"] = "main";
     params["include_sections"] = {"usage"};
@@ -1379,15 +1313,15 @@ TEST_F(HandlersFixture, GetContextIncludeSectionsKeepsAllSectionKeys) {
     auto json = nlohmann::json::parse(result.text);
     ASSERT_TRUE(json.contains("context")) << result.text;
     const auto& c = json["context"];
-    // Discrimination: present-with-empty-value, NOT key absence.
+    EXPECT_TRUE(c.contains("usage_analysis"));
     for (const char* key :
          {"direct_relationships", "variable_context", "semantic_context",
-          "structure_context", "usage_analysis", "ai_context"}) {
-        EXPECT_TRUE(c.contains(key)) << key;
+          "structure_context", "ai_context"}) {
+        EXPECT_FALSE(c.contains(key)) << key;
     }
 }
 
-TEST_F(HandlersFixture, GetContextExcludeAiKeepsAiKeyPresent) {
+TEST_F(HandlersFixture, GetContextExcludeAiDropsAiOnly) {
     nlohmann::json params;
     params["name"] = "main";
     params["exclude_sections"] = {"ai"};
@@ -1395,24 +1329,18 @@ TEST_F(HandlersFixture, GetContextExcludeAiKeepsAiKeyPresent) {
     ASSERT_FALSE(result.is_error) << result.text;
     auto json = nlohmann::json::parse(result.text);
     ASSERT_TRUE(json.contains("context")) << result.text;
-    EXPECT_TRUE(json["context"].contains("ai_context"));
+    EXPECT_FALSE(json["context"].contains("ai_context"));
+    EXPECT_TRUE(json["context"].contains("usage_analysis"));
 }
 
-TEST_F(HandlersFixture, GetContextUnknownSectionTokenIgnoredNoError) {
+TEST_F(HandlersFixture, GetContextUnknownSectionTokenIsAnError) {
     nlohmann::json params;
     params["name"] = "main";
     params["include_sections"] = {"totally_bogus"};
     auto result = handle_get_context(params, *indexer_);
-    EXPECT_FALSE(result.is_error) << result.text;
-    auto json = nlohmann::json::parse(result.text);
-    ASSERT_TRUE(json.contains("context")) << result.text;
-    // All six keys still present (bogus whitelisted nothing, but keys are
-    // never omitted).
-    for (const char* key :
-         {"direct_relationships", "variable_context", "semantic_context",
-          "structure_context", "usage_analysis", "ai_context"}) {
-        EXPECT_TRUE(json["context"].contains(key)) << key;
-    }
+    ASSERT_TRUE(result.is_error) << result.text;
+    EXPECT_NE(result.text.find("totally_bogus"), std::string::npos)
+        << result.text;
 }
 
 TEST_F(HandlersFixture, GetContextModeSemanticSelectsSemanticAndAi) {
@@ -1426,11 +1354,11 @@ TEST_F(HandlersFixture, GetContextModeSemanticSelectsSemanticAndAi) {
     const auto& c = json["context"];
     EXPECT_TRUE(c.contains("semantic_context"));
     EXPECT_TRUE(c.contains("ai_context"));
-    // The four non-selected sections remain present-but-empty.
+    // ai reads the other sections, but only the selected ones are emitted.
     for (const char* key :
          {"direct_relationships", "variable_context", "structure_context",
           "usage_analysis"}) {
-        EXPECT_TRUE(c.contains(key)) << key;
+        EXPECT_FALSE(c.contains(key)) << key;
     }
 }
 
@@ -2099,9 +2027,8 @@ TEST_F(HandlersFixture, GetContextAutoSearchReturnsWorkflow) {
 // (`context`) built by the ported ContextLookupEngine, with all six section
 // keys present. This test was updated (not deleted) to pin both halves.
 TEST_F(HandlersFixture, GetContextSectionTokensAccepted) {
-    const char* sections[] = {"variables",    "structure",       "semantic",
-                              "usage",         "ai",              "dependencies",
-                              "file_context",  "quality_metrics"};
+    const char* sections[] = {"variables", "structure", "semantic",
+                              "usage",     "ai",        "relationships"};
     for (const char* s : sections) {
         // id path: section token accepted, never a hard error.
         nlohmann::json params;
@@ -2123,11 +2050,8 @@ TEST_F(HandlersFixture, GetContextSectionTokensAccepted) {
     auto name_json = nlohmann::json::parse(name_result.text);
     ASSERT_TRUE(name_json.contains("context")) << name_result.text;
     EXPECT_EQ(name_json["context"]["object_id"]["name"], "Add");
-    for (const char* key :
-         {"direct_relationships", "variable_context", "semantic_context",
-          "structure_context", "usage_analysis", "ai_context"}) {
-        EXPECT_TRUE(name_json["context"].contains(key)) << key;
-    }
+    EXPECT_TRUE(name_json["context"].contains("structure_context"));
+    EXPECT_FALSE(name_json["context"].contains("usage_analysis"));
 }
 
 // CLX S1 RED->GREEN: a full-mode name lookup returns the ported
@@ -3458,11 +3382,13 @@ TEST_F(AiContextFixture, HandlerRichRequestCarriesPerformanceMetadataEnvelope) {
     EXPECT_TRUE(json["performance"].contains("total_time_ms"));
     ASSERT_TRUE(json["performance"].contains("component_breakdown"));
     const auto& breakdown = json["performance"]["component_breakdown"];
-    for (const char* key : {"basic_info_time", "relationships_time",
-                            "variables_time", "semantic_time",
+    // mode=semantic selects semantic+ai; ai's inputs are filled (and timed)
+    // too, variables is not.
+    for (const char* key : {"basic_info_time", "relationships_time", "semantic_time",
                             "structure_time", "usage_time", "ai_time"}) {
         EXPECT_TRUE(breakdown.contains(key)) << key;
     }
+    EXPECT_FALSE(breakdown.contains("variables_time"));
 }
 
 // =============================================================================

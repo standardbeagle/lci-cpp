@@ -103,16 +103,18 @@ bool ContextLookupEngine::fill_basic_info(CodeObjectContext& ctx,
 }
 
 CodeObjectContext ContextLookupEngine::get_context(
-    const CodeObjectID& object_id, bool& ok) const {
-    return get_context(object_id, ok, indexer_.ref_tracker().pin());
+    const CodeObjectID& object_id, bool& ok, ContextSections sections) const {
+    return get_context(object_id, ok, indexer_.ref_tracker().pin(), sections);
 }
 
 CodeObjectContext ContextLookupEngine::get_context(
     const CodeObjectID& object_id, bool& ok,
-    std::shared_ptr<const ReferenceTracker::Snapshot> pinned) const {
+    std::shared_ptr<const ReferenceTracker::Snapshot> pinned,
+    ContextSections sections) const {
     ok = false;
     CodeObjectContext ctx;
     ctx.object_id = object_id;
+    ctx.sections = sections;
     ctx.generated_at = now_rfc3339_utc();
     ctx.context_version = "1.1.0";
 
@@ -153,18 +155,50 @@ CodeObjectContext ContextLookupEngine::get_context(
         return ctx;  // ok stays false — fatal.
     }
 
+    using Clock = std::chrono::steady_clock;
+    auto micros_since = [](Clock::time_point start) {
+        return std::chrono::duration_cast<std::chrono::microseconds>(
+                   Clock::now() - start)
+            .count();
+    };
+    auto start = Clock::now();
     fill_basic_info(ctx, *sym);
+    ctx.timings.basic_info_us = micros_since(start);
 
-    // Section fills run in order basic_info -> relationships -> variables ->
-    // semantic -> structure -> ... Relationships (S3) lands independently;
-    // the variables/semantic/structure sections do not depend on it.
-    fill_direct_relationships(ctx, *snap, confidence_threshold());
-    fill_variable_context(ctx, *snap);
-    fill_semantic_context(ctx, *snap, indexer_, graph_propagator_,
-                          semantic_annotator_);
-    fill_structure_context(ctx, *snap, indexer_);
-    fill_usage_analysis(ctx, *snap, indexer_);
-    fill_ai_context(ctx, include_ai_text());
+    // Fill closure: a section is filled when requested or when a requested
+    // section reads it. ai reads relationships/semantic/structure/usage;
+    // usage reads relationships (dependent components from the callers).
+    ContextSections fill = sections;
+    if (fill.has(ContextSection::Ai)) {
+        fill.add(ContextSection::Relationships);
+        fill.add(ContextSection::Semantic);
+        fill.add(ContextSection::Structure);
+        fill.add(ContextSection::Usage);
+    }
+    if (fill.has(ContextSection::Usage)) fill.add(ContextSection::Relationships);
+    ctx.timings.filled = fill;
+
+    auto timed = [&](ContextSection section, auto&& fill_fn) {
+        if (!fill.has(section)) return;
+        auto t0 = Clock::now();
+        fill_fn();
+        ctx.timings.section_us[static_cast<int>(section)] = micros_since(t0);
+    };
+    // Order matters: usage reads relationships, ai reads everything before it.
+    timed(ContextSection::Relationships, [&] {
+        fill_direct_relationships(ctx, *snap, confidence_threshold());
+    });
+    timed(ContextSection::Variables, [&] { fill_variable_context(ctx, *snap); });
+    timed(ContextSection::Semantic, [&] {
+        fill_semantic_context(ctx, *snap, indexer_, graph_propagator_,
+                              semantic_annotator_);
+    });
+    timed(ContextSection::Structure,
+          [&] { fill_structure_context(ctx, *snap, indexer_); });
+    timed(ContextSection::Usage,
+          [&] { fill_usage_analysis(ctx, *snap, indexer_); });
+    timed(ContextSection::Ai,
+          [&] { fill_ai_context(ctx, include_ai_text()); });
 
     ok = true;
     return ctx;
@@ -188,52 +222,51 @@ std::vector<ObjectReference> ContextLookupEngine::filter_high_confidence(
     return out;
 }
 
-void ContextLookupEngine::filter_context_sections(
-    CodeObjectContext& ctx,
+std::string ContextLookupEngine::parse_sections(
     const std::vector<std::string>& include_sections,
-    const std::vector<std::string>& exclude_sections) {
-    // No section constraints → full context untouched (Go early return).
-    if (include_sections.empty() && exclude_sections.empty()) return;
-
-    // Exclude pass: zero each NAMED section. Unknown tokens match nothing and
-    // fall through (Go's switch has no default).
-    for (const auto& section : exclude_sections) {
-        if (section == "relationships") {
-            ctx.direct_relationships = DirectRelationships{};
-        } else if (section == "variables") {
-            ctx.variable_context = VariableContext{};
-        } else if (section == "semantic") {
-            ctx.semantic_context = SemanticContext{};
-        } else if (section == "structure") {
-            ctx.structure_context = StructureContext{};
-        } else if (section == "usage") {
-            ctx.usage_analysis = UsageAnalysis{};
-        } else if (section == "ai") {
-            ctx.ai_context = AIContext{};
-        }
-    }
-
-    // Include pass: whitelist — zero every section NOT requested. Only runs
-    // when include_sections is non-empty (Go gates on len > 0). An unknown
-    // include token whitelists nothing (bug-for-bug parity): it sits in the
-    // request set but no section is keyed on it, so listing only unknown
-    // tokens zeroes all six.
-    if (!include_sections.empty()) {
-        auto requested = [&](const char* name) {
-            for (const auto& s : include_sections) {
-                if (s == name) return true;
+    const std::vector<std::string>& exclude_sections, ContextSections& out) {
+    auto lookup = [](const std::string& name, ContextSection& section) {
+        for (int i = 0; i < kContextSectionCount; ++i) {
+            if (kContextSectionNames[i] == name) {
+                section = static_cast<ContextSection>(i);
+                return true;
             }
-            return false;
-        };
-        if (!requested("relationships")) {
-            ctx.direct_relationships = DirectRelationships{};
         }
-        if (!requested("variables")) ctx.variable_context = VariableContext{};
-        if (!requested("semantic")) ctx.semantic_context = SemanticContext{};
-        if (!requested("structure")) ctx.structure_context = StructureContext{};
-        if (!requested("usage")) ctx.usage_analysis = UsageAnalysis{};
-        if (!requested("ai")) ctx.ai_context = AIContext{};
+        return false;
+    };
+    auto unknown = [](const std::string& name) {
+        std::string msg = "unknown section '" + name + "'; valid sections:";
+        for (int i = 0; i < kContextSectionCount; ++i) {
+            msg += i == 0 ? " " : ", ";
+            msg += kContextSectionNames[i];
+        }
+        return msg;
+    };
+    // "callers" and "callees" name the call hierarchy, which the
+    // relationships section holds: asking for one asks for that section.
+    // Excluding one only hides the hierarchy (the MCP handler's part).
+    const auto is_hierarchy = [](const std::string& name) {
+        return name == "callers" || name == "callees";
+    };
+    ContextSections result = include_sections.empty()
+                                 ? ContextSections::all()
+                                 : ContextSections::none();
+    ContextSection section{};
+    for (const auto& name : include_sections) {
+        if (is_hierarchy(name)) {
+            result.add(ContextSection::Relationships);
+            continue;
+        }
+        if (!lookup(name, section)) return unknown(name);
+        result.add(section);
     }
+    for (const auto& name : exclude_sections) {
+        if (is_hierarchy(name)) continue;
+        if (!lookup(name, section)) return unknown(name);
+        result.remove(section);
+    }
+    out = result;
+    return {};
 }
 
 void ContextLookupEngine::dedup_references(std::vector<ObjectReference>& refs) {
@@ -246,14 +279,6 @@ void ContextLookupEngine::dedup_references(std::vector<ObjectReference>& refs) {
         if (seen.insert(std::move(key)).second) out.push_back(std::move(ref));
     }
     refs = std::move(out);
-}
-
-int64_t ContextLookupEngine::per_component_time_ms(int64_t total_ms) {
-    // Equal-distribution placeholder, bug-for-bug with Go
-    // handleGetObjectContextWithMode (internal/mcp/handlers.go:2297-2299).
-    // Truncating integer division matches Go's int64/int arithmetic. See the
-    // header for why this stays a placeholder rather than real measurement.
-    return total_ms / kContextComponentCount;
 }
 
 }  // namespace lci

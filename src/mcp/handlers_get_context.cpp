@@ -383,6 +383,29 @@ ToolResult handle_get_context(const nlohmann::json& params,
         }
     }
 
+    // Section selection: include_sections / exclude_sections (mode presets
+    // write include_sections). An unknown section name is a caller mistake
+    // and fails fast with the valid names.
+    ContextSections sections = ContextSections::all();
+    {
+        auto read_names = [](const nlohmann::json* list) {
+            std::vector<std::string> names;
+            if (list != nullptr && list->is_array()) {
+                for (const auto& v : *list) {
+                    if (v.is_string()) names.push_back(v.get<std::string>());
+                }
+            }
+            return names;
+        };
+        std::string err = ContextLookupEngine::parse_sections(
+            read_names(p.contains("include_sections") ? &p["include_sections"]
+                                                      : nullptr),
+            read_names(p.contains("exclude_sections") ? &p["exclude_sections"]
+                                                      : nullptr),
+            sections);
+        if (!err.empty()) return make_error_response("get_context", err);
+    }
+
     // Section filtering. Go accepts include_sections in both paths and never
     // errors on them (handlers.go: the compact path ignores sections it can't
     // render — the MCP ObjectContext has no variables/structure/etc. field —
@@ -544,35 +567,12 @@ ToolResult handle_get_context(const nlohmann::json& params,
                 oid.type = target->symbol.type;
                 bool ok = false;
                 auto lookup_start = std::chrono::steady_clock::now();
-                CodeObjectContext obj_ctx = engine.get_context(oid, ok);
+                CodeObjectContext obj_ctx =
+                    engine.get_context(oid, ok, rt_snap, sections);
                 auto lookup_elapsed_ms =
                     std::chrono::duration_cast<std::chrono::milliseconds>(
                         std::chrono::steady_clock::now() - lookup_start)
                         .count();
-                // Honor include_sections / exclude_sections (mode presets
-                // funnel through include_sections too): zero the filtered-out
-                // sections. Filtered sections stay present-but-empty in the
-                // JSON — keys are never dropped. Go parity:
-                // Server.filterContextSections.
-                std::vector<std::string> include_sections, exclude_sections;
-                if (p.contains("include_sections") &&
-                    p["include_sections"].is_array()) {
-                    for (const auto& v : p["include_sections"]) {
-                        if (v.is_string()) {
-                            include_sections.push_back(v.get<std::string>());
-                        }
-                    }
-                }
-                if (p.contains("exclude_sections") &&
-                    p["exclude_sections"].is_array()) {
-                    for (const auto& v : p["exclude_sections"]) {
-                        if (v.is_string()) {
-                            exclude_sections.push_back(v.get<std::string>());
-                        }
-                    }
-                }
-                ContextLookupEngine::filter_context_sections(
-                    obj_ctx, include_sections, exclude_sections);
                 response["context"] = obj_ctx.to_json();
 
                 // Performance/metadata envelope — C++ port of Go's
@@ -589,29 +589,11 @@ ToolResult handle_get_context(const nlohmann::json& params,
                     {"index_size", stats.total_symbols},
                     {"server_version", std::string(kVersion)},
                 };
-                // component_breakdown is an equal-distribution PLACEHOLDER,
-                // bug-for-bug with Go's handleGetObjectContextWithMode
-                // (internal/mcp/handlers.go:2297-2299) — the reference divides
-                // the single wall-clock total by the component count and emits
-                // that same value for all seven fields; it does NO real
-                // per-section measurement. per_component_time_ms centralizes
-                // and documents that fabrication (reference-port rule 5) so it
-                // is a recorded divergence-from-correct, not stray synthesized
-                // data. Do not replace with independent timing without an
-                // upstream Go change — it would break the parity golden.
-                auto per_component =
-                    ContextLookupEngine::per_component_time_ms(
-                        lookup_elapsed_ms);
+                // component_breakdown: measured time of each filled section
+                // (steady_clock around each fill in the engine).
                 response["performance"] = {
                     {"total_time_ms", lookup_elapsed_ms},
-                    {"component_breakdown",
-                     {{"basic_info_time", per_component},
-                      {"relationships_time", per_component},
-                      {"variables_time", per_component},
-                      {"semantic_time", per_component},
-                      {"structure_time", per_component},
-                      {"usage_time", per_component},
-                      {"ai_time", per_component}}},
+                    {"component_breakdown", obj_ctx.timings.to_json()},
                 };
             }
         }
