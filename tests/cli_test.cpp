@@ -3873,6 +3873,115 @@ TEST(CliStatusTest, ThreadsAndRssMatchServerStatusJson) {
     fs::remove_all(root, ec);
 }
 
+// -- Endpoint discovery (docs/INTEGRATION.md "Discovery") ----------------------
+//
+// Third-party clients find a root's server with `lci status --json` and make
+// sure one runs with `lci server -d --json`; both print the same endpoint
+// record, and the address must be the one the server actually answers on.
+
+TEST(CliDiscoveryTest, StatusJsonWithoutServerNamesTheAddress) {
+    namespace fs = std::filesystem;
+    const auto lci_bin = lci::test::lci_binary_path();
+    ASSERT_TRUE(fs::exists(lci_bin)) << lci_bin;
+    const auto root = lci::test::unique_temp_dir("lci_disc_nosrv_");
+    fs::create_directories(root);
+    const std::string address =
+        lci::get_socket_path_for_root(fs::absolute(root).string());
+    std::error_code ec;
+    fs::remove(address, ec);
+
+    std::string out;
+    ASSERT_TRUE(run_lci_search(lci_bin, root,
+                               {lci_bin.string(), "status", "--json"}, out))
+        << out;
+    auto j = nlohmann::json::parse(out);
+    EXPECT_EQ(j["running"], false) << out;
+    EXPECT_EQ(j["ready"], false);
+    EXPECT_EQ(j["status"], "not running");
+    EXPECT_EQ(j["address"], address) << out;
+#ifdef _WIN32
+    EXPECT_EQ(j["transport"], "tcp");
+#else
+    EXPECT_EQ(j["transport"], "unix");
+#endif
+    EXPECT_TRUE(j["root"].is_string());
+    EXPECT_FALSE(fs::exists(address)) << "status --json spawned a server";
+    fs::remove_all(root, ec);
+}
+
+TEST(CliDiscoveryTest, ServerDaemonJsonStartsOnceAndReportsEndpoint) {
+    namespace fs = std::filesystem;
+    const auto lci_bin = lci::test::lci_binary_path();
+    ASSERT_TRUE(fs::exists(lci_bin)) << lci_bin;
+    const auto root = lci::test::unique_temp_dir("lci_disc_srv_");
+    fs::create_directories(root);
+    write_corpus_file(root, "main.go",
+                      "package main\n\nfunc main() {}\n");
+    const std::string address =
+        lci::get_socket_path_for_root(fs::absolute(root).string());
+
+    std::string out;
+    ASSERT_TRUE(run_lci_search(
+        lci_bin, root, {lci_bin.string(), "server", "-d", "--json"}, out))
+        << out;
+    auto started = nlohmann::json::parse(out);
+    EXPECT_EQ(started["running"], true) << out;
+    EXPECT_EQ(started["started"], true) << out;
+    EXPECT_EQ(started["address"], address) << out;
+    EXPECT_EQ(started["api_version"], lci::kHttpApiVersion) << out;
+    EXPECT_EQ(started["stale"], false) << out;
+    EXPECT_TRUE(started["build_id"].is_string());
+
+    // The advertised address answers, and serves this root.
+    lci::Client client(started["address"].get<std::string>());
+    std::string err;
+    auto ping = client.ping(err);
+    ASSERT_TRUE(ping.has_value()) << err;
+    EXPECT_EQ(ping->api_version, lci::kHttpApiVersion);
+
+    // Idempotent: a second call reports the running server, spawns nothing.
+    std::string again_out;
+    ASSERT_TRUE(run_lci_search(lci_bin, root,
+                               {lci_bin.string(), "server", "-d", "--json"},
+                               again_out))
+        << again_out;
+    auto again = nlohmann::json::parse(again_out);
+    EXPECT_EQ(again["started"], false) << again_out;
+    EXPECT_EQ(again["address"], address);
+
+    // status --json carries the same endpoint record plus index numbers.
+    std::string status_out;
+    ASSERT_TRUE(run_lci_search(lci_bin, root,
+                               {lci_bin.string(), "status", "--json"},
+                               status_out))
+        << status_out;
+    auto status = nlohmann::json::parse(status_out);
+    EXPECT_EQ(status["running"], true) << status_out;
+    EXPECT_EQ(status["status"], "running");
+    EXPECT_EQ(status["address"], address);
+    EXPECT_EQ(status["transport"], started["transport"]);
+    EXPECT_EQ(status["api_version"], lci::kHttpApiVersion);
+    EXPECT_TRUE(status.contains("file_count")) << status_out;
+
+    // servers --json lists it with the same address and a transport.
+    std::string servers_out;
+    ASSERT_TRUE(subprocess::run_capture(
+        {lci_bin.string(), "servers", "--json"}, "", servers_out))
+        << servers_out;
+    bool listed = false;
+    for (const auto& s : nlohmann::json::parse(servers_out)) {
+        if (s.value("address", "") == address) {
+            listed = true;
+            EXPECT_EQ(s["transport"], started["transport"]);
+        }
+    }
+    EXPECT_TRUE(listed) << servers_out;
+
+    shutdown_lci_server(lci_bin, root);
+    std::error_code ec;
+    fs::remove_all(root, ec);
+}
+
 // -- Context CLI (save/load through the real Unix-socket bridge) -------------
 //
 // These drive the built `lci` binary against a fresh randomized root. The

@@ -68,6 +68,27 @@ std::unique_ptr<Client> ensure_server_running(
     const Config& cfg, const GlobalFlags& flags, std::string& error,
     ServerWait wait = ServerWait::IndexReady);
 
+/// Finds the running server for cfg.project.root WITHOUT starting one: the
+/// hashed address, with the wrong-root guard and its instance-registry
+/// fallback. nullptr + empty `error` = none running; nullptr + `error` =
+/// the address answers for another root and none of ours is registered.
+/// `via_registry` (optional) reports that the registry supplied the answer.
+std::unique_ptr<Client> find_running_server(const Config& cfg,
+                                            std::string& error,
+                                            bool* via_registry = nullptr);
+
+/// "unix" (AF_UNIX socket path) or "tcp" (127.0.0.1:<port>, Windows): how a
+/// server address from this build is reached.
+const char* server_transport();
+
+/// The discovery record for a server that answers at `client`: running,
+/// address, transport, root, pid (when registered), version, build_id,
+/// stale (build differs from this binary), api_version, ready. Shared by
+/// `lci status --json` and `lci server -d --json` so both print one shape
+/// (docs/INTEGRATION.md, "Discovery").
+nlohmann::json describe_server_endpoint(Client& client,
+                                        const std::string& fallback_root);
+
 /// Overload for callers that carry no global flags (spawn gets none).
 std::unique_ptr<Client> ensure_server_running(const Config& cfg,
                                               std::string& error);
@@ -183,7 +204,8 @@ int run_status(const GlobalFlags& flags, bool json_output, bool verbose);
 /// `--foreground` default true). When both flags are set, `foreground` wins
 /// and a warning is emitted — explicit foreground always overrides daemon
 /// for the debug path.
-int run_server(const GlobalFlags& flags, bool daemon, bool foreground);
+int run_server(const GlobalFlags& flags, bool daemon, bool foreground,
+               bool json_output = false);
 
 /// shutdown subcommand. Returns 0 on success, non-zero on error.
 int run_shutdown(const GlobalFlags& flags, bool force);

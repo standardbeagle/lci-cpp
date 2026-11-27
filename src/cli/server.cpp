@@ -120,6 +120,90 @@ bool unlink_socket_if_identity(const std::string& path,
 }
 #endif
 
+std::unique_ptr<Client> find_running_server(const Config& cfg,
+                                            std::string& error,
+                                            bool* via_registry) {
+    if (via_registry) *via_registry = false;
+    std::string socket_path = get_socket_path_for_root(cfg.project.root);
+    auto client = std::make_unique<Client>(socket_path);
+    if (!client->is_server_running()) return nullptr;
+
+    std::string ping_err;
+    auto ping = client->ping(ping_err);
+
+    // Wrong-root guard: the socket name is a 31-hash of the project
+    // root (a 1000-slot port window on Windows), so two roots can
+    // collide on one address. A collision used to be silent — every
+    // command searched the OTHER project. /ping now reports the root
+    // the server actually serves; on mismatch, find OUR server through
+    // the instance registry (each server records its real address
+    // there), and fail loudly if it has none. Old binaries omit the
+    // field (empty root) and keep the previous trust-the-address
+    // behaviour.
+    if (ping && !ping->root.empty()) {
+        std::error_code ec_want, ec_got;
+        auto wanted =
+            std::filesystem::weakly_canonical(cfg.project.root, ec_want);
+        auto got = std::filesystem::weakly_canonical(ping->root, ec_got);
+        if (!ec_want && !ec_got && wanted != got) {
+            for (const auto& inst :
+                 list_server_instances(instance_registry_dir())) {
+                if (inst.root.empty()) continue;
+                std::error_code ec_inst;
+                if (std::filesystem::weakly_canonical(inst.root, ec_inst) !=
+                    wanted)
+                    continue;
+                auto candidate = std::make_unique<Client>(inst.address);
+                if (candidate->is_server_running()) {
+                    if (via_registry) *via_registry = true;
+                    return candidate;
+                }
+            }
+            error = "socket address collision: the server at " +
+                    socket_path + " serves root '" + ping->root + "', not '" +
+                    cfg.project.root +
+                    "', and no registered server for this root is running";
+            return nullptr;
+        }
+    }
+    return client;
+}
+
+const char* server_transport() {
+#ifdef _WIN32
+    return "tcp";
+#else
+    return "unix";
+#endif
+}
+
+nlohmann::json describe_server_endpoint(Client& client,
+                                        const std::string& fallback_root) {
+    nlohmann::json j;
+    j["running"] = true;
+    j["address"] = client.address();
+    j["transport"] = server_transport();
+    std::string err;
+    auto ping = client.ping(err);
+    j["root"] = ping && !ping->root.empty() ? ping->root : fallback_root;
+    for (const auto& inst : list_server_instances(instance_registry_dir())) {
+        if (inst.address == client.address()) {
+            j["pid"] = inst.pid;
+            break;
+        }
+    }
+    if (ping) {
+        j["version"] = ping->version;
+        j["build_id"] = ping->build_id_value;
+        j["stale"] = !ping->build_id_value.empty() &&
+                     ping->build_id_value != build_id();
+        j["api_version"] = ping->api_version;
+    }
+    auto status = client.get_status(err);
+    j["ready"] = status ? status->ready : false;
+    return j;
+}
+
 std::unique_ptr<Client> ensure_server_running(const Config& cfg,
                                               const GlobalFlags& flags,
                                               std::string& error,
@@ -127,46 +211,14 @@ std::unique_ptr<Client> ensure_server_running(const Config& cfg,
     std::string socket_path = get_socket_path_for_root(cfg.project.root);
     auto client = std::make_unique<Client>(socket_path);
 
-    if (client->is_server_running()) {
+    bool via_registry = false;
+    std::string find_err;
+    if (auto found = find_running_server(cfg, find_err, &via_registry)) {
+        // A server found through the registry (address collision) is ours
+        // but not at the hashed address: use it as is.
+        if (via_registry) return found;
         std::string ping_err;
         auto ping = client->ping(ping_err);
-
-        // Wrong-root guard: the socket name is a 31-hash of the project
-        // root (a 1000-slot port window on Windows), so two roots can
-        // collide on one address. A collision used to be silent — every
-        // command searched the OTHER project. /ping now reports the root
-        // the server actually serves; on mismatch, find OUR server through
-        // the instance registry (each server records its real address
-        // there), and fail loudly if it has none. Old binaries omit the
-        // field (empty root) and keep the previous trust-the-address
-        // behaviour.
-        if (ping && !ping->root.empty()) {
-            std::error_code ec_want, ec_got;
-            auto wanted = std::filesystem::weakly_canonical(cfg.project.root,
-                                                            ec_want);
-            auto got =
-                std::filesystem::weakly_canonical(ping->root, ec_got);
-            if (!ec_want && !ec_got && wanted != got) {
-                for (const auto& inst :
-                     list_server_instances(instance_registry_dir())) {
-                    if (inst.root.empty()) continue;
-                    std::error_code ec_inst;
-                    if (std::filesystem::weakly_canonical(inst.root,
-                                                          ec_inst) != wanted)
-                        continue;
-                    auto candidate = std::make_unique<Client>(inst.address);
-                    if (candidate->is_server_running()) {
-                        return candidate;
-                    }
-                }
-                error = "socket address collision: the server at " +
-                        socket_path + " serves root '" + ping->root +
-                        "', not '" + cfg.project.root +
-                        "', and no registered server for this root is "
-                        "running";
-                return nullptr;
-            }
-        }
 
         if (ping && !ping->build_id_value.empty() &&
             ping->build_id_value != build_id()) {
@@ -208,6 +260,9 @@ std::unique_ptr<Client> ensure_server_running(const Config& cfg,
         } else {
             return client;
         }
+    } else if (!find_err.empty()) {
+        error = std::move(find_err);  // address collision, none of ours
+        return nullptr;
     }
 
     std::fprintf(stderr,
@@ -284,7 +339,8 @@ std::unique_ptr<Client> ensure_server_running(const Config& cfg,
 
 // -- Server start -------------------------------------------------------------
 
-int run_server(const GlobalFlags& flags, bool daemon, bool foreground) {
+int run_server(const GlobalFlags& flags, bool daemon, bool foreground,
+               bool json_output) {
     Config cfg;
     if (std::string err = load_config_with_overrides(flags, cfg); !err.empty()) {
         std::cerr << "Error: " << err << "\n";
@@ -306,6 +362,31 @@ int run_server(const GlobalFlags& flags, bool daemon, bool foreground) {
     }
 
     if (daemon) {
+        // Idempotent: a server already serving this root is reported, not
+        // duplicated — `lci server -d` is the supported "make sure one is
+        // running" call for third-party clients (docs/INTEGRATION.md).
+        std::string find_err;
+        if (auto running = find_running_server(cfg, find_err)) {
+            if (json_output) {
+                auto j = describe_server_endpoint(*running, cfg.project.root);
+                j["started"] = false;
+                std::printf("%s\n", j.dump(2).c_str());
+            } else {
+                std::printf("Index server already running at %s\n",
+                            running->address().c_str());
+            }
+            return 0;
+        }
+        if (!find_err.empty()) {
+            if (json_output) {
+                nlohmann::json j{{"running", false}, {"error", find_err}};
+                std::printf("%s\n", j.dump(2).c_str());
+            } else {
+                std::cerr << "Error: " << find_err << "\n";
+            }
+            return 1;
+        }
+
         // Daemonize: spawn a fully detached copy of ourselves running the
         // server loop in the foreground (--foreground short-circuits any
         // config default that might re-enable daemon mode), then return so
@@ -323,18 +404,48 @@ int run_server(const GlobalFlags& flags, bool daemon, bool foreground) {
             build_server_spawn_argv(exe.string(), cfg, flags);
         argv.push_back("--foreground");
 
-        const std::string log_path = daemon_log_path(
-            get_socket_path_for_root(cfg.project.root));
+        const std::string address = get_socket_path_for_root(cfg.project.root);
+        const std::string log_path = daemon_log_path(address);
         if (!subprocess::spawn_detached(argv, log_path)) {
             std::cerr << "Error: failed to spawn background server process\n";
             return 1;
         }
-        if (log_path.empty()) {
-            std::printf("Index server starting in background\n");
-        } else {
-            std::printf("Index server starting in background (log: %s)\n",
-                        log_path.c_str());
+        if (!json_output) {
+            if (log_path.empty()) {
+                std::printf("Index server starting in background at %s\n",
+                            address.c_str());
+            } else {
+                std::printf(
+                    "Index server starting in background at %s (log: %s)\n",
+                    address.c_str(), log_path.c_str());
+            }
+            return 0;
         }
+        // --json: a machine caller wants a usable endpoint, so wait for the
+        // socket to answer (corpus-independent; the index keeps building —
+        // poll /status `ready` for that).
+        Client client(address);
+        const auto deadline =
+            std::chrono::steady_clock::now() + std::chrono::seconds(30);
+        while (std::chrono::steady_clock::now() < deadline &&
+               !client.is_server_running()) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        }
+        if (!client.is_server_running()) {
+            nlohmann::json j{
+                {"running", false},
+                {"address", address},
+                {"transport", server_transport()},
+                {"root", cfg.project.root},
+                {"error", "server process did not start listening within 30s"}};
+            if (!log_path.empty()) j["log"] = log_path;
+            std::printf("%s\n", j.dump(2).c_str());
+            return 1;
+        }
+        auto j = describe_server_endpoint(client, cfg.project.root);
+        j["started"] = true;
+        if (!log_path.empty()) j["log"] = log_path;
+        std::printf("%s\n", j.dump(2).c_str());
         return 0;
     }
 
@@ -495,6 +606,7 @@ int run_servers(bool json_output) {
         for (const auto& inst : live) {
             out.push_back({{"pid", inst.pid},
                            {"address", inst.address},
+                           {"transport", server_transport()},
                            {"root", inst.root},
                            {"root_exists", inst.root_exists},
                            {"idle_seconds", idle_seconds(inst)}});

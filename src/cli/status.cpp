@@ -68,19 +68,32 @@ int run_status(const GlobalFlags& flags, bool json_output, bool verbose) {
     std::filesystem::path root = cfg.project.root.empty()
                                      ? std::filesystem::path(".")
                                      : std::filesystem::path(cfg.project.root);
-    Client client(get_socket_path_for_root(root.string()));
-    if (!client.is_server_running()) {
-        // Query, not supervisor: report and exit 0 without spawning.
+    // Discovery goes through the same lookup every command uses (hashed
+    // address + wrong-root guard + registry fallback), so the endpoint this
+    // prints is the one a client should actually talk to.
+    std::string find_err;
+    auto found = find_running_server(cfg, find_err);
+    if (!found) {
+        // Query, not supervisor: report and exit 0 without spawning. The
+        // JSON names the address a server for this root would bind, so a
+        // client can tell "not running" from "running elsewhere".
         if (json_output) {
             nlohmann::json report;
             report["status"] = "not running";
+            report["running"] = false;
             report["ready"] = false;
+            report["root"] = root.string();
+            report["address"] = get_socket_path_for_root(root.string());
+            report["transport"] = server_transport();
+            if (!find_err.empty()) report["error"] = find_err;
             std::cout << report.dump(2) << "\n";
         } else {
             std::printf("Status: not running\n");
+            if (!find_err.empty()) std::printf("Note: %s\n", find_err.c_str());
         }
         return 0;
     }
+    Client& client = *found;
 
     std::string stats_err;
     auto stats = client.get_stats(stats_err);
@@ -99,7 +112,10 @@ int run_status(const GlobalFlags& flags, bool json_output, bool verbose) {
     }
 
     if (json_output) {
-        nlohmann::json report;
+        // Discovery fields first (running, address, transport, root, pid,
+        // version, build_id, stale, api_version), then the index numbers.
+        nlohmann::json report = describe_server_endpoint(client, root.string());
+        report["status"] = "running";
         report["ready"] = status->ready;
         report["file_count"] = stats->file_count;
         report["symbol_count"] = stats->symbol_count;
