@@ -204,162 +204,10 @@ using namespace insight;
 
 namespace {
 
-// Gather FileSymbolData from the live index, segmented by file attribute
-// (PathClassifier tags stored per file at index time). code_insight's
-// sections analyze the files whose attribute activates the Analysis
-// capability — production by default, plus whatever a project opts in via
-// `.lci.kdl`. Everything else is counted per attribute, WITH the directories
-// it came from, and surfaced in == SUMMARY == so the exclusion is labeled,
-// never silent. Skips files with no symbols.
-struct GatheredCorpus {
-    std::vector<FileSymbolData> analyzed;
-    // Files WITH symbols excluded from analysis, indexed by PathAttrId.
-    std::vector<ExcludedAttr> excluded;
-    int excluded_total() const {
-        int n = 0;
-        for (const auto& e : excluded) n += e.files;
-        return n;
-    }
-};
-
-// First path segment of a repo-relative path — the directory a reader would
-// name ("benchmarks", "tests"). Root-level files report "." so they are never
-// silently dropped from the enumeration.
-std::string top_dir_of(std::string_view path, std::string_view root) {
-    std::string_view rel = path;
-    if (!root.empty() && rel.rfind(root, 0) == 0) {
-        rel.remove_prefix(root.size());
-        while (!rel.empty() && rel.front() == '/') rel.remove_prefix(1);
-    }
-    auto slash = rel.find('/');
-    if (slash == std::string_view::npos) return ".";
-    return std::string(rel.substr(0, slash));
-}
-
-// Which attributes an analysis run covers. The default is the shipping
-// answer: every attribute that activates Analysis. The `attributes` parameter
-// overrides it — "all" for the whole corpus, or an explicit list of attribute
-// names when a question really is about the tests or the benchmark harness.
-// (Not "scope": git_analyze already owns that parameter name for
-// staged/unstaged, and one word must mean one thing.)
-struct AnalysisScope {
-    std::string label;        // echoed in the LCF header
-    std::vector<bool> allowed;  // indexed by PathAttrId
-
-    bool allows(PathAttrId id) const {
-        size_t i = static_cast<size_t>(id);
-        return i < allowed.size() && allowed[i];
-    }
-};
-
-// Parses the `attributes` parameter. Returns false and fills `error` when a named
-// attribute does not exist in this project's registry — silently analyzing a
-// different set than the caller asked for is worse than refusing.
-bool parse_analysis_scope(const nlohmann::json& params,
-                          const PathAttrRegistry& registry,
-                          AnalysisScope& out, std::string& error) {
-    out.allowed.assign(static_cast<size_t>(registry.size()), false);
-
-    auto allow_named = [&](const std::string& name) {
-        PathAttrId id{};
-        if (!registry.find(name, id)) {
-            std::string known;
-            for (int i = 0; i < registry.size(); ++i) {
-                if (!known.empty()) known += ", ";
-                known += std::string(registry.name(static_cast<PathAttrId>(i)));
-            }
-            error = "unknown attribute '" + name + "' (this project has: " +
-                    known + ")";
-            return false;
-        }
-        out.allowed[static_cast<size_t>(id)] = true;
-        return true;
-    };
-
-    auto it = params.find("attributes");
-    if (it == params.end() || it->is_null()) {
-        for (PathAttrId id : registry.with_capability(Capability::Analysis)) {
-            out.allowed[static_cast<size_t>(id)] = true;
-        }
-        out.label = "shipping";
-        return true;
-    }
-    if (it->is_string()) {
-        std::string value = it->get<std::string>();
-        if (value == "shipping") {
-            for (PathAttrId id :
-                 registry.with_capability(Capability::Analysis)) {
-                out.allowed[static_cast<size_t>(id)] = true;
-            }
-            out.label = "shipping";
-            return true;
-        }
-        if (value == "all") {
-            out.allowed.assign(out.allowed.size(), true);
-            out.label = "all";
-            return true;
-        }
-        if (!allow_named(value)) return false;
-        out.label = value;
-        return true;
-    }
-    if (it->is_array()) {
-        std::vector<std::string> names;
-        for (const auto& entry : *it) {
-            if (!entry.is_string()) {
-                error = "attributes list entries must be attribute names";
-                return false;
-            }
-            names.push_back(entry.get<std::string>());
-        }
-        if (names.empty()) {
-            error = "attributes list is empty; omit it for shipping code";
-            return false;
-        }
-        for (const auto& n : names) {
-            if (!allow_named(n)) return false;
-        }
-        out.label.clear();
-        for (const auto& n : names) {
-            if (!out.label.empty()) out.label += ",";
-            out.label += n;
-        }
-        return true;
-    }
-    error = "attributes must be \"shipping\", \"all\", an attribute name, or "
-            "a list of attribute names";
-    return false;
-}
-
-GatheredCorpus gather_file_symbol_data(MasterIndex& indexer,
-                                       const AnalysisScope& scope) {
-    GatheredCorpus corpus;
-    const auto& registry = indexer.attr_registry();
-    corpus.excluded.resize(static_cast<size_t>(registry.size()));
-    const std::string& root = indexer.config().project.root;
-    auto& ref = indexer.ref_tracker();
-    auto rt_snap = ref.pin();
-    auto file_snap = indexer.load_snapshot();
-    for (auto fid : indexer.get_all_file_ids()) {
-        auto syms = rt_snap->get_file_enhanced_symbols(fid);
-        if (syms.empty()) continue;
-        PathAttrId attr = file_snap->attr_of(fid);
-        std::string path = indexer.get_file_path(fid);
-        if (!scope.allows(attr)) {
-            auto& bucket = corpus.excluded[static_cast<size_t>(attr)];
-            ++bucket.files;
-            ++bucket.dirs[top_dir_of(path, root)];
-            continue;
-        }
-        FileSymbolData fsd;
-        fsd.path = std::move(path);
-        fsd.owner = rt_snap;
-        fsd.symbols.reserve(syms.size());
-        for (const auto& sym : syms) fsd.symbols.push_back(sym.get());
-        corpus.analyzed.push_back(std::move(fsd));
-    }
-    return corpus;
-}
+// Attribute scoping and corpus gathering (AttributeScope,
+// parse_attribute_scope, gather_file_symbol_data) live in insight_model.h so
+// the index server's JSON routes analyze exactly the population this report
+// does.
 
 // Render a double with two/one decimals (matches Go's "%.2f"/"%.1f" output).
 // Tally a purity summary from the live SideEffectAnalyzer. Go-parity: the
@@ -460,9 +308,9 @@ ToolResult handle_code_insight(const nlohmann::json& raw_params,
         }
     }
 
-    AnalysisScope scope;
+    AttributeScope scope;
     std::string scope_error;
-    if (!parse_analysis_scope(params, indexer.attr_registry(), scope,
+    if (!parse_attribute_scope(params, indexer.attr_registry(), scope,
                               scope_error)) {
         return make_error_response("code_insight", scope_error);
     }
