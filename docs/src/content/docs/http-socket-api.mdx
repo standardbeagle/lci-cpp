@@ -69,10 +69,19 @@ additionally accept `GET` with no body. Responses are `application/json`.
 | `POST /inspect-symbol` | Deep inspect one symbol |
 | `POST /browse-file` | Symbol outline for a file |
 | `POST /callers` | Resolved call sites for a symbol |
+| `POST /summary` | Project or subtree summary as JSON: size, languages, entry points, modules, prose (see `docs/INTEGRATION.md`) |
+| `POST /modules` | Module dependency graph as JSON: directory nodes, weighted import and call edges (see `docs/INTEGRATION.md`) |
 | `POST /mcp` | Generic MCP JSON-RPC bridge (`lci mcp` forwards stdio frames here so bridged clients share this server's warmed index); `501` if this server has no MCP hosting enabled |
 | `GET /ping` | Liveness check, no body |
 | `GET /status` | Server status, no body |
 | `GET /stats` | Runtime metrics, no body |
+
+`/ping` and `/status` report `api_version` (the HTTP API version, `1` since
+`/summary` and `/modules`), and `/status` lists every registered route under
+`routes`, so a client can feature-detect instead of parsing `version`.
+Third-party clients should start from
+[`docs/INTEGRATION.md`](https://github.com/standardbeagle/lci-cpp/blob/main/docs/INTEGRATION.md),
+which pins the shapes of the client routes and the discovery commands.
 
 `/definition` and `/references` are text searches (`search_definitions` /
 the equivalent reference scan) resolved after the fact against the symbol
@@ -99,9 +108,14 @@ On Windows, the same request goes over the loopback TCP port instead of
 ## Lifecycle
 
 - `lci server` / `lci server --daemon` starts the daemon; `--foreground`
-  forces it to stay attached to the terminal (for debugging).
+  forces it to stay attached to the terminal (for debugging). `--daemon` is
+  idempotent: when a server already serves the root it reports that one
+  instead of starting another. `lci server -d --json` waits until the
+  server listens and prints its endpoint (`address`, `transport`, `root`,
+  `pid`, `api_version`, `started`).
 - `lci status` queries a running server without going through the CLI's own
-  indexing path.
+  indexing path. `lci status --json` always names the endpoint (`running`,
+  `address`, `transport`, `root`), even when no server is running.
 - `lci shutdown [--force]` stops the server for the current project root;
   `lci shutdown --all` stops every server this user is running. `/shutdown`
   does the equivalent for a single server over HTTP.
