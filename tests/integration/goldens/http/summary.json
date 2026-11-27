@@ -1,0 +1,72 @@
+{
+  "attributes": "shipping",
+  "available": true,
+  "entryPointConfidence": "heuristic",
+  "entryPoints": [
+    {
+      "kind": "api",
+      "line": 1,
+      "name": "add",
+      "path": "b.py"
+    },
+    {
+      "kind": "api",
+      "line": 3,
+      "name": "Add",
+      "path": "a.go"
+    },
+    {
+      "kind": "api",
+      "line": 1,
+      "name": "add",
+      "path": "c.cpp"
+    },
+    {
+      "kind": "api",
+      "line": 1,
+      "name": "add",
+      "path": "d.rs"
+    }
+  ],
+  "excluded": [],
+  "files": 4,
+  "indexedFiles": 4,
+  "languages": [
+    {
+      "files": 1,
+      "loc": 1,
+      "name": "cpp"
+    },
+    {
+      "files": 1,
+      "loc": 3,
+      "name": "go"
+    },
+    {
+      "files": 1,
+      "loc": 2,
+      "name": "python"
+    },
+    {
+      "files": 1,
+      "loc": 1,
+      "name": "rust"
+    }
+  ],
+  "loc": 7,
+  "moduleCount": 1,
+  "modules": [
+    {
+      "files": 4,
+      "language": "cpp",
+      "loc": 7,
+      "name": "(root)",
+      "path": ".",
+      "summary": "4 files (cpp, go, python, rust), 6 symbols; key: add, Add",
+      "symbols": 6
+    }
+  ],
+  "path": ".",
+  "symbols": 6,
+  "text": "multi-lang: 4 files, 6 symbols, 7 lines. Languages: cpp (1 file), go (1 file), python (1 file), rust (1 file). Entry points (heuristic): add, Add."
+}

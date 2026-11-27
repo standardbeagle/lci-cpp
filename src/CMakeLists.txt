@@ -76,6 +76,8 @@ add_library(lci_lib STATIC
     server/server_endpoints.cpp
     server/server_endpoints_symbols.cpp
     server/handlers_search.cpp
+    server/insight_api.cpp
+    server/server_endpoints_insight.cpp
     server/client.cpp
     mcp/server.cpp
     mcp/runtime.cpp

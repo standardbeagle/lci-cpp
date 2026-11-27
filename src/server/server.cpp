@@ -1356,6 +1356,14 @@ void IndexServer::register_handlers() {
               [this](const httplib::Request& r, httplib::Response& s) {
                   handle_git_analyze(r, s);
               });
+    svr_.Post("/summary",
+              [this](const httplib::Request& r, httplib::Response& s) {
+                  handle_summary(r, s);
+              });
+    svr_.Post("/modules",
+              [this](const httplib::Request& r, httplib::Response& s) {
+                  handle_modules(r, s);
+              });
     svr_.Post("/list-symbols",
               [this](const httplib::Request& r, httplib::Response& s) {
                   handle_list_symbols(r, s);

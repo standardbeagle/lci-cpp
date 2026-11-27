@@ -1,5 +1,6 @@
 #pragma once
 
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
@@ -11,6 +12,7 @@
 #include <optional>
 #include <shared_mutex>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <vector>
 
@@ -83,6 +85,26 @@ struct ServerInstance {
 std::vector<ServerInstance> list_server_instances(
     const std::string& dir, const std::string& exclude_entry = {});
 
+// -- HTTP API version -----------------------------------------------------------
+
+/// Version of the per-root HTTP API, reported as `api_version` by /ping and
+/// /status so third-party clients can feature-detect routes instead of
+/// parsing `version`. Bump it when a route is ADDED or a response field
+/// changes meaning; additive fields on an existing route do not bump it.
+/// docs/INTEGRATION.md records what each version introduced.
+///   1 — /summary and /modules; api_version and routes on /status.
+inline constexpr int kHttpApiVersion = 1;
+
+/// Every POST route the index server registers (GET aliases exist for
+/// /ping, /status and /stats). /status echoes it as `routes`;
+/// ServerTest.StatusRoutesAreAllRegistered holds it to register_handlers.
+inline constexpr std::array<std::string_view, 19> kHttpRoutes = {
+    "/browse-file", "/callers",    "/definition",     "/fileinfo",
+    "/git-analyze", "/inspect-symbol", "/list-symbols", "/mcp",
+    "/modules",     "/ping",       "/references",     "/reindex",
+    "/search",      "/shutdown",   "/stats",          "/status",
+    "/summary",     "/symbol",     "/tree"};
+
 // -- JSON request/response types ----------------------------------------------
 
 struct PingResponse {
@@ -92,6 +114,9 @@ struct PingResponse {
     // Project root the answering server serves. Empty when talking to an
     // older binary that predates the field.
     std::string root;
+    // kHttpApiVersion of the answering server; 0 from a binary that
+    // predates the field (no /summary, /modules).
+    int api_version{};
 };
 
 struct IndexStatus {
@@ -438,6 +463,10 @@ class IndexServer {
     void handle_callers(const httplib::Request& req, httplib::Response& res);
     void handle_tree(const httplib::Request& req, httplib::Response& res);
     void handle_git_analyze(const httplib::Request& req, httplib::Response& res);
+    // Integration routes (server_endpoints_insight.cpp, shapes in
+    // docs/INTEGRATION.md).
+    void handle_summary(const httplib::Request& req, httplib::Response& res);
+    void handle_modules(const httplib::Request& req, httplib::Response& res);
     void handle_list_symbols(const httplib::Request& req,
                              httplib::Response& res);
     void handle_inspect_symbol(const httplib::Request& req,

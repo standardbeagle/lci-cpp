@@ -134,6 +134,7 @@ void IndexServer::handle_ping(const httplib::Request& /*req*/,
     // reached "a" server had no way to notice it was someone else's, and
     // silently searched the wrong project.
     j["root"] = config_.project.root;
+    j["api_version"] = kHttpApiVersion;
     json_response(res, j);
 }
 
@@ -185,6 +186,11 @@ void IndexServer::handle_status(const httplib::Request& /*req*/,
     j["indexing_active"] = active;
     j["progress"] = ready ? 1.0 : 0.0;
     j["indexing_progress"] = std::move(indexing_progress);
+    // Feature detection for third-party clients (docs/INTEGRATION.md).
+    j["api_version"] = kHttpApiVersion;
+    nlohmann::json routes = nlohmann::json::array();
+    for (auto r : kHttpRoutes) routes.push_back(std::string(r));
+    j["routes"] = std::move(routes);
     json_response(res, j);
 }
 

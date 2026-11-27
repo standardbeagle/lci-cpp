@@ -1,0 +1,22 @@
+{
+  "id": "http/modules",
+  "golden": "goldens/http/modules.json",
+  "mode": "http",
+  "corpus": "multi-lang",
+  "go_binary": "${LCI_GO}",
+  "cpp_binary": "${LCI_CPP}",
+  "invocation": {
+    "args": ["/modules"],
+    "stdin": "{}",
+    "cwd": "${CORPUS}"
+  },
+  "capture": ["stdout", "exit"],
+  "parse": "json",
+  "tiers": {
+    "stable": [],
+    "ignore": ["root"]
+  },
+  "_rationale_ignore_root": "root echoes the absolute corpus path of the checkout running the suite; everything else in the reply is root-relative and pinned (docs/INTEGRATION.md).",
+  "tolerances": {"score_abs": 0.0, "timed_max_ms": 60000},
+  "expect_exit": 200
+}
