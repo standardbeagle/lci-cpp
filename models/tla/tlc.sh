@@ -38,11 +38,15 @@ cp "$here"/*.tla "$work/"
 cp "$here/$name.cfg" "$work/"
 
 set +e
+# As the calling user, so what TLC leaves in <out-dir> (its states directory survives a
+# violation) stays removable without root.
 docker run --rm --network none --label "tman.run=${TMAN_RUN_ID:-}" \
+    --user "$(id -u):$(id -g)" -e HOME=/tmp \
     -v "$work:/spec" -v "$jar:/opt/tla2tools.jar:ro" -w /spec \
     "$IMAGE" java -XX:+UseParallelGC -Xmx"${TLC_HEAP:-2g}" -cp /opt/tla2tools.jar tlc2.TLC \
     -workers auto -cleanup -config "$name.cfg" MC.tla >"$out/$name.out" 2>&1
 status=$?
 set -e
+rm -rf "$work/states"
 cat "$out/$name.out"
 exit $status
