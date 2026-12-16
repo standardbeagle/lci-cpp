@@ -139,10 +139,13 @@ class FileWatcher {
 ///   - Write/Rename of an indexed path: debounced per FileID, then applied
 ///     via update_file with content read from disk.
 ///
-/// Mutual exclusion with a bulk reindex is structural, not checked here:
-/// MasterIndex's single-file writers acquire bulk_mu_ and wait out the
-/// bulk clear->publish window (see the INVARIANT in master_index.cpp), so
-/// rebuilds are applied, never rescheduled or dropped.
+/// Mutual exclusion with a bulk reindex is structural: on_rebuild waits out
+/// a running bulk window before it plans (MasterIndex::
+/// run_exclusive_of_index_writes), and the batch write itself acquires
+/// bulk_mu_ (see the INVARIANT in master_index.cpp), so rebuilds are
+/// applied, never rescheduled or dropped. The server starts the pipeline
+/// before its startup build, so events during that build are queued and
+/// applied once it has published.
 ///
 /// Exclude/gitignore rules from the Config (.lci.kdl) are enforced by the
 /// FileWatcher itself before any event reaches this pipeline.

@@ -354,11 +354,12 @@ IndexServer::~IndexServer() {
 
 // -- Watch pipeline ------------------------------------------------------------
 
-/// Starts the watch path once the index is built and live (search engine
-/// published). No-op when watch_mode is off or a pipeline is already
-/// running. Never starts while a bulk index run is in flight — the
-/// WatchPipeline itself defers rebuilds during a bulk window, but starting
-/// one mid-run would serve no purpose.
+/// Starts the watch path. No-op when watch_mode is off or a pipeline is
+/// already running. It starts BEFORE the startup build reads its first file:
+/// a file changed after the scan read it would otherwise have no event left
+/// to correct the index (models/README.md F1). Events that arrive while a
+/// bulk run holds the index are queued; the pipeline plans and applies them
+/// once the run has published (WatchPipeline::on_rebuild).
 void IndexServer::start_watch_pipeline() {
     if (!config_.index.watch_mode) return;
     if (watch_pipeline_) return;
@@ -618,6 +619,10 @@ bool IndexServer::start() {
         !engine_published()) {
         indexing_active_.store(true, std::memory_order_release);
         swap_indexing_thread([this] {
+            // Watch first, then scan: an edit made while the build runs is
+            // queued now and applied once the build has published.
+            start_watch_pipeline();
+
             // Manual-testing hook: hold the initial build back so the
             // "listening, index not ready" window can be observed on demand.
             // Waits in short steps so shutdown and cancellation stay prompt.
@@ -640,19 +645,15 @@ bool IndexServer::start() {
 
             publish_engine(std::make_shared<SearchEngine>(*indexer_));
             indexing_active_.store(false, std::memory_order_release);
-
-            // Initial bulk build is live: start the watch path so later
-            // file changes are served without a manual /reindex. The
-            // pipeline defers its own rebuilds while any bulk run (a
-            // /reindex) is in flight.
-            start_watch_pipeline();
         });
     } else if (!engine_published()) {
         // Externally-owned index with no engine yet: the owner is building
         // the index and will publish via set_search_engine(). Report the
         // build as active so /status is truthful and the idle reaper does
-        // not count the build as idleness.
+        // not count the build as idleness. The watch path starts now, before
+        // that build reads its files (see start_watch_pipeline).
         indexing_active_.store(true, std::memory_order_release);
+        start_watch_pipeline();
     } else {
         // Externally-managed index, already built: the watch path can
         // start immediately.

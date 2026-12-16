@@ -440,6 +440,15 @@ void WatchPipeline::plan_directories(const DirectoryPlan& dirs,
 }
 
 void WatchPipeline::on_rebuild(const std::vector<FileID>& file_ids) {
+    // Plan against the index a bulk run publishes, not the one it replaces.
+    // The pipeline starts before the startup build (IndexServer::
+    // start_watch_pipeline), so a batch can fire mid-build: planned then, a
+    // file deleted after the scan read it is not yet in the file map and
+    // reads as a vanished directory, and its removal would be lost. Waiting
+    // out the run here (bulk_mu_) plans every queued path against the
+    // generation it just committed.
+    index_.run_exclusive_of_index_writes([] {});
+
     FileChangeBatch batch;
     DirectoryPlan dirs;
     for (FileID fid : file_ids) {
