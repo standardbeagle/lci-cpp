@@ -127,7 +127,8 @@ if want repro; then
         [[ "$n" == repro_common ]] && continue
         python3 "$r" >"$out/repro-$n.log" 2>&1
         rc=$?
-        case $rc in 0) res=not-reproduced ;; 1) res=reproduced ;; *) res="exit$rc" ;; esac
+        # A repro that no longer reproduces passes: its finding is fixed.
+        case $rc in 0) res=pass ;; 1) res=reproduced ;; *) res="exit$rc" ;; esac
         record repro "$n" "$res" "$(tail -1 "$out/repro-$n.log")"
     done
 fi
