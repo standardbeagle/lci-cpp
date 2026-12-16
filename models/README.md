@@ -162,9 +162,9 @@ bracketed by a sequence number, and a query that overlapped one runs again) and
 
 | configuration | design | invariants | result |
 |---|---|---|---|
-| `as-built-reads.cfg` | as built: `RetryReads` | `TokenNeverVanishes` | holds |
-| `as-built-strict.cfg` | as built: `RetryReads` | `QueryReadsOneGeneration` | holds |
-| `as-built-updates.cfg` | as built: `RetryReads` | `IndexMatchesDiskWhenQuiescent` | violated (F1, see `expected.tsv`) |
+| `as-built-reads.cfg` | as built: `RetryReads`, `WatchBeforeScan` | `TokenNeverVanishes` | holds |
+| `as-built-strict.cfg` | as built: `RetryReads`, `WatchBeforeScan` | `QueryReadsOneGeneration` | holds |
+| `as-built-updates.cfg` | as built: `RetryReads`, `WatchBeforeScan` | `IndexMatchesDiskWhenQuiescent` | holds |
 | `pre-fix-reads.cfg` | before the fixes | `TokenNeverVanishes` | violated |
 | `pre-fix-strict.cfg` | before the fixes | `QueryReadsOneGeneration` | violated |
 | `pre-fix-updates.cfg` | before the fixes | `IndexMatchesDiskWhenQuiescent` | violated |
@@ -205,6 +205,9 @@ Fixed:
   million distinct states). Tests: `MasterIndexTest.TokenThatMovedIsFoundWhileTheReindexRuns`,
   `MasterIndexTest.SearchesAcrossCommitsSeeOneGenerationEach`,
   `FileContentStoreTest.UpdatedContentGetsANewIdAndTheOldIdKeepsItsBytes`.
+- F1: the server starts the watch pipeline before the startup build reads the tree, and a watch
+  batch waits out a running bulk build before it plans (`WatchPipeline::on_rebuild`).
+  `as-built-updates.cfg` holds. Test: `ServerLifecycleTest.EditDuringStartupBuildReachesTheIndex`.
 - F3: the server holds its search engine in an RCU slot (`AtomicSharedPtr`); a search keeps the
   engine it loaded alive for the whole call. Test:
   `ServerLifecycleTest.SearchesSurviveReindexReplacingTheEngine` (an overlap is a use after free
