@@ -142,8 +142,7 @@ void IndexServer::handle_ping(const httplib::Request& /*req*/,
 void IndexServer::handle_status(const httplib::Request& /*req*/,
                                  httplib::Response& res) {
     bool active = indexing_active_.load(std::memory_order_acquire);
-    const bool ready =
-        search_engine_.load(std::memory_order_acquire) != nullptr;
+    const bool ready = engine_published();
 
     int fc = 0;
     int sc = 0;
@@ -416,8 +415,8 @@ void IndexServer::handle_reindex(const httplib::Request& req,
     swap_indexing_thread(std::thread([this, root_path] {
         // The previously published engine stays published for the whole
         // run. `search_engine_` is the readiness flag `require_ready` tests
-        // (no handler dereferences it), and index_directory() keeps the old
-        // generation readable, so nulling it here made every read route
+        // and the engine /search runs on, and index_directory() keeps the
+        // old generation readable, so nulling it here made every read route
         // answer 503 until the run committed.
         //
         // No indexer_->clear() here: index_directory() opens its own bulk
@@ -470,13 +469,9 @@ void IndexServer::handle_reindex(const httplib::Request& req,
             return;
         }
 
-        auto engine = std::make_unique<SearchEngine>(*indexer_);
-        {
-            std::unique_lock engine_lock(mu_);
-            owned_search_engine_ = std::move(engine);
-            search_engine_.store(owned_search_engine_.get(),
-                                 std::memory_order_release);
-        }
+        // A search may still hold the engine this replaces; the shared_ptr
+        // slot frees it when that search returns.
+        publish_engine(std::make_shared<SearchEngine>(*indexer_));
         indexing_active_.store(false, std::memory_order_release);
     }));
 

@@ -18,6 +18,7 @@
 #include <nlohmann/json.hpp>
 
 #include <lci/config.h>
+#include <lci/core/atomic_shared_ptr.h>
 #include <lci/types.h>
 
 namespace lci {
@@ -404,7 +405,7 @@ class IndexServer {
     /// True once the index is built and the search engine is published
     /// (the same condition /status reports as ready).
     bool is_ready() const {
-        return search_engine_.load(std::memory_order_acquire) != nullptr &&
+        return engine_published() &&
                !indexing_active_.load(std::memory_order_acquire);
     }
 
@@ -456,14 +457,20 @@ class IndexServer {
     Config config_;
     std::unique_ptr<MasterIndex> owned_indexer_;
     MasterIndex* indexer_{};
-    // The published search engine doubles as the readiness flag: handlers
-    // load it atomically (never under mu_) so the read path stays
-    // lock-free — index data itself is read through MasterIndex's RCU
-    // snapshots, exactly like /callers. Writers publish with release
-    // stores; mu_ below now guards only the owned_search_engine_ handoff
-    // between writer threads, never a reader.
-    std::atomic<SearchEngine*> search_engine_{nullptr};
-    std::unique_ptr<SearchEngine> owned_search_engine_;
+    // The published search engine, and the readiness flag. It is an RCU
+    // slot: a handler that uses the engine loads a shared_ptr and holds it
+    // for the whole call, so a reindex that publishes a new engine frees the
+    // old one only when the last search holding it returns. It held a raw
+    // pointer into a unique_ptr the reindex thread replaced, and a search
+    // running across the swap used freed memory (SIGSEGV, models/README.md
+    // F3). An engine installed by set_search_engine is the caller's and is
+    // held without ownership.
+    AtomicSharedPtr<SearchEngine> search_engine_;
+
+    bool engine_published() const {
+        return search_engine_.load(std::memory_order_acquire) != nullptr;
+    }
+    void publish_engine(std::shared_ptr<SearchEngine> engine);
 
     httplib::Server svr_;
     std::string socket_path_;
@@ -484,8 +491,8 @@ class IndexServer {
     // a slow one, and a slow-but-successful bind is never given up on.
     std::atomic<bool> listener_bind_failed_{false};
     std::atomic<bool> indexing_active_{false};
-    // Write-side only: serialises the owned_search_engine_ handoff between
-    // the indexing thread and set_search_engine. Readers never take it.
+    // Write-side only: serialises engine publication between the indexing
+    // thread and set_search_engine. Readers never take it.
     mutable std::shared_mutex mu_;
     std::mutex lifecycle_mu_;
     bool handlers_registered_{false};

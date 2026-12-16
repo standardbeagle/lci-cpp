@@ -338,8 +338,13 @@ IndexServer::IndexServer(const Config& config,
                          MasterIndex& indexer,
                          SearchEngine* search_engine)
     : config_(config),
-      indexer_(&indexer),
-      search_engine_(search_engine) {
+      indexer_(&indexer) {
+    if (search_engine != nullptr) {
+        // The caller owns the engine: hold it without ownership.
+        search_engine_.store(std::shared_ptr<SearchEngine>(
+                                 search_engine, [](SearchEngine*) {}),
+                             std::memory_order_release);
+    }
     portable::prime_ctype_narrow_cache();
 }
 
@@ -388,8 +393,17 @@ void IndexServer::enable_instance_registry(const std::string& dir) {
     registry_dir_ = dir;
 }
 
+void IndexServer::publish_engine(std::shared_ptr<SearchEngine> engine) {
+    std::unique_lock engine_lock(mu_);
+    search_engine_.store(std::move(engine), std::memory_order_release);
+}
+
 void IndexServer::set_search_engine(SearchEngine* engine) {
-    search_engine_.store(engine, std::memory_order_release);
+    // The caller owns the engine: hold it without ownership.
+    publish_engine(engine == nullptr
+                       ? nullptr
+                       : std::shared_ptr<SearchEngine>(engine,
+                                                       [](SearchEngine*) {}));
     // Publishing a live engine means the external index build finished;
     // clearing one means a rebuild is in flight again.
     indexing_active_.store(engine == nullptr, std::memory_order_release);
@@ -601,7 +615,7 @@ bool IndexServer::start() {
     // /reindex thread is responsible for clearing it; a clean shutdown
     // clears the flag so /status reports accurately.
     if (owned_indexer_ &&
-        search_engine_.load(std::memory_order_acquire) == nullptr) {
+        !engine_published()) {
         indexing_active_.store(true, std::memory_order_release);
         swap_indexing_thread(std::thread([this] {
             // Manual-testing hook: hold the initial build back so the
@@ -624,13 +638,7 @@ bool IndexServer::start() {
                 return;
             }
 
-            auto engine = std::make_unique<SearchEngine>(*indexer_);
-            {
-                std::unique_lock engine_lock(mu_);
-                owned_search_engine_ = std::move(engine);
-                search_engine_.store(owned_search_engine_.get(),
-                                     std::memory_order_release);
-            }
+            publish_engine(std::make_shared<SearchEngine>(*indexer_));
             indexing_active_.store(false, std::memory_order_release);
 
             // Initial bulk build is live: start the watch path so later
@@ -639,7 +647,7 @@ bool IndexServer::start() {
             // /reindex) is in flight.
             start_watch_pipeline();
         }));
-    } else if (search_engine_.load(std::memory_order_acquire) == nullptr) {
+    } else if (!engine_published()) {
         // Externally-owned index with no engine yet: the owner is building
         // the index and will publish via set_search_engine(). Report the
         // build as active so /status is truthful and the idle reaper does
@@ -1425,7 +1433,7 @@ bool IndexServer::require_ready(httplib::Response& res) {
     // Lock-free readiness gate: the engine pointer is an atomic
     // publication flag; index reads below it go through MasterIndex's RCU
     // snapshots (see /callers), so no handler on the read path takes mu_.
-    if (search_engine_.load(std::memory_order_acquire) == nullptr) {
+    if (!engine_published()) {
         error_response(res, 503, "index not ready - still indexing");
         return false;
     }
