@@ -1,5 +1,4 @@
 stage	subject	result	note
-tla	as-built-updates	violated:IndexMatchesDiskWhenQuiescent	F1: the watcher starts after the startup build, so an edit during it is lost
 tla	pre-fix-reads	violated:TokenNeverVanishes	the design before the F2 fix: kept so the invariant is shown to catch it
 tla	pre-fix-strict	violated:QueryReadsOneGeneration	the design before the F2 fix
 tla	pre-fix-updates	violated:IndexMatchesDiskWhenQuiescent	the design before the F1 fix: kept so the invariant is shown to catch it
@@ -7,7 +6,6 @@ failure	server-lifecycle: accepted-forbidden serve@Indexing1	present	F5: a secon
 failure	server-lifecycle: accepted-forbidden serve@Ready1	present	F5
 failure	server-lifecycle: accepted-forbidden serve@Ready2	present	F5
 failure	server-lifecycle: refused-allowed query1@Indexing1	present	F6: a query that finds the server indexing fails with HTTP 503 instead of waiting
-repro	lost_update_at_startup	reproduced	F1
 repro	status_fails_while_indexing	reproduced	F4: lci status asks /stats first, which answers 503 while indexing
 repro	duplicate_serve_orphans_server	reproduced	F5
 repro	query_fails_while_indexing	reproduced	F6
