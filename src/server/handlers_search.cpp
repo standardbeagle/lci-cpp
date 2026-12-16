@@ -94,7 +94,10 @@ void IndexServer::handle_search(const httplib::Request& req,
     // (Client::search always sends false) and `/definition` is the supported
     // declaration surface, so declaration_only keeps the execute_search path.
     std::vector<SearchResult> results;
-    SearchEngine* engine = search_engine_.load(std::memory_order_acquire);
+    // Held for the whole search: a reindex may publish a new engine
+    // meanwhile, and this one must outlive the call.
+    const std::shared_ptr<SearchEngine> engine =
+        search_engine_.load(std::memory_order_acquire);
     if (engine != nullptr && !opts.declaration_only) {
         results = engine->search(request->pattern, opts);
     } else {

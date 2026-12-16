@@ -2200,6 +2200,66 @@ TEST(ServerLifecycleTest, ReadRoutesStayServedDuringBulkReindex) {
     indexer.set_post_parse_hook(nullptr);
 }
 
+// Searches running while /reindex replaces the search engine. handle_search
+// used the engine through a raw pointer while the reindex thread freed it,
+// and the server died (SIGSEGV; models/README.md F3). Under ASan
+// (the `sanitizer` preset) an overlap is reported as a use after free; in
+// any build every search must answer 200 and the server must keep serving.
+TEST(ServerLifecycleTest, SearchesSurviveReindexReplacingTheEngine) {
+    TempDir tmp;
+    for (int i = 0; i < 300; ++i) {
+        tmp.write_file("f" + std::to_string(i) + ".go",
+                       "package main\n// ENGINETOKEN " + std::to_string(i) +
+                           "\nfunc F" + std::to_string(i) + "() {}\n");
+    }
+    Config config;
+    config.project.root = tmp.path().string();
+    MasterIndex indexer(config);
+    ASSERT_TRUE(indexer.index_directory(config.project.root));
+    SearchEngine engine(indexer);
+    IndexServer server(config, indexer, &engine);
+    server.set_socket_path(test::next_test_server_address());
+    ASSERT_TRUE(server.start());
+
+    std::atomic<bool> stop{false};
+    std::atomic<int> ok{0};
+    std::atomic<int> failed{0};
+    std::vector<std::thread> searchers;
+    for (int t = 0; t < 4; ++t) {
+        searchers.emplace_back([&] {
+            auto cli = test::make_test_http_client(server.socket_path());
+            while (!stop.load(std::memory_order_acquire)) {
+                auto res = cli.Post("/search",
+                                    R"({"pattern":"ENGINETOKEN","max_results":500})",
+                                    "application/json");
+                if (res && res->status == 200) {
+                    ok.fetch_add(1, std::memory_order_relaxed);
+                } else {
+                    failed.fetch_add(1, std::memory_order_relaxed);
+                }
+            }
+        });
+    }
+
+    auto cli = test::make_test_http_client(server.socket_path());
+    for (int round = 0; round < 12; ++round) {
+        auto res = cli.Post("/reindex",
+                            nlohmann::json{{"path", config.project.root}}.dump(),
+                            "application/json");
+        ASSERT_TRUE(res);
+        ASSERT_EQ(res->status, 200);
+        EXPECT_TRUE(wait_until([&] { return server.is_ready(); },
+                               std::chrono::milliseconds(20000)));
+    }
+    stop.store(true, std::memory_order_release);
+    for (auto& t : searchers) t.join();
+
+    EXPECT_GT(ok.load(), 0);
+    EXPECT_EQ(failed.load(), 0);
+    EXPECT_TRUE(server.is_running());
+    EXPECT_TRUE(server.shutdown());
+}
+
 // -- /reindex validation (S4) ---------------------------------------------------
 //
 // The reindex path is client-controlled; an unvalidated path yielded an
