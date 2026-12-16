@@ -2265,6 +2265,48 @@ TEST(ServerLifecycleTest, SearchesSurviveReindexReplacingTheEngine) {
     EXPECT_TRUE(server.shutdown());
 }
 
+// An edit made while the startup build runs, after the scan has read the
+// file, must reach the index. The watch pipeline started only after the
+// build published, so the edit had no event left to apply it, and the
+// server served the old text for good (models/README.md F1).
+TEST(ServerLifecycleTest, EditDuringStartupBuildReachesTheIndex) {
+    TempDir tmp;
+    tmp.write_file("a.go", "package main\n// OLDTOKEN\n");
+    Config config;
+    config.project.root = tmp.path().string();
+    config.index.watch_mode = true;
+    config.index.watch_debounce_ms = 50;
+    IndexServer server(config);
+    server.set_socket_path(test::next_test_server_address());
+
+    // The scan has read a.go; the build has not published yet.
+    std::atomic<bool> edited{false};
+    server.index().set_post_parse_hook([&] {
+        if (edited.exchange(true)) return;
+        tmp.write_file("a.go", "package main\n// NEWTOKEN\n");
+        // Long enough for the watcher to deliver the event and the debounce
+        // to fire, while the build still holds the index.
+        std::this_thread::sleep_for(std::chrono::milliseconds(500));
+    });
+    ASSERT_TRUE(server.start());
+    ASSERT_TRUE(wait_until([&] { return server.is_ready(); },
+                           std::chrono::milliseconds(20000)));
+    ASSERT_TRUE(edited.load());
+
+    auto cli = test::make_test_http_client(server.socket_path());
+    const bool found = wait_until(
+        [&] {
+            auto res = cli.Post("/search", R"({"pattern":"NEWTOKEN"})",
+                                "application/json");
+            return res && res->status == 200 &&
+                   res->body.find("a.go") != std::string::npos;
+        },
+        std::chrono::milliseconds(5000));
+    EXPECT_TRUE(found) << "the edit made during the startup build was lost";
+    server.index().set_post_parse_hook(nullptr);
+    EXPECT_TRUE(server.shutdown());
+}
+
 // -- /reindex validation (S4) ---------------------------------------------------
 //
 // The reindex path is client-controlled; an unvalidated path yielded an
