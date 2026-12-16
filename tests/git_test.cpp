@@ -868,9 +868,15 @@ TEST(GitAnalysis, RangeScopeIgnoresRepoTextconv) {
     fs::create_directories(repo / ".git" / "info");
     std::ofstream(repo / ".git" / "info" / "attributes") << "*.go diff=dbl\n";
     std::string raw;
-    ASSERT_TRUE(lci::subprocess::run_capture(
-        {"git", "-C", repo.string(), "diff", "-U0", "HEAD~1..HEAD", "--"}, "",
-        raw));
+    if (!lci::subprocess::run_capture(
+            {"git", "-C", repo.string(), "diff", "-U0", "HEAD~1..HEAD", "--"},
+            "", raw)) {
+        // git could not run the filter here (no `sed` on the PATH git's
+        // shell sees, as on the Windows runner's service account): the
+        // precondition this test needs cannot be built.
+        fs::remove_all(repo);
+        GTEST_SKIP() << "git cannot run the 'sed p' textconv filter here";
+    }
     ASSERT_NE(raw.find("@@ -3,2 +3,2 @@"), std::string::npos)
         << "textconv must shift the porcelain hunk for this to bite: " << raw;
     EXPECT_EQ(range_symbols_modified(repo), 1);
