@@ -1,0 +1,36 @@
+// The same file states as freshness-unwatched.kdl, in a root with watch mode on (no .lci.kdl).
+// The watcher applies every change after the debounce ("watch mode serves fresh results without
+// /reindex": lci-indexing-pipeline skill), so the index must reach the disk's state. The driver
+// waits for that with a deadline; Stale, Ghost and Unseen are named only so that observing one
+// reads as a failure with its path.
+//
+//   statewalk check models/statewalk/freshness-watched.kdl
+model "lci-freshness-watched"
+fixture "root-ready"
+
+actor "dev" role="user"
+
+machine "Watched" {
+    state "Absent" initial=#true description="not on disk, not in the index" observe="no file; a search for its marker finds nothing"
+    state "Current" description="the index holds what is on disk" observe="a search for its marker finds the version on disk, only"
+    state "Stale" description="never reached with watch on: the index holds an older version" observe="a search for its marker finds an older version, only"
+    state "Ghost" description="never reached with watch on: deleted, still indexed" observe="no file; a search for its marker still finds it"
+    state "Unseen" description="never reached with watch on: on disk, not indexed" observe="a search for its marker finds nothing"
+    instance "w1"
+
+    action "create" { move from="Absent" to="Current"; roles "user"; }
+    action "edit" { move from="Current" to="Current"; roles "user"; }
+    action "delete" { move from="Current" to="Absent"; roles "user"; }
+    action "reindex" {
+        move from="Absent" to="Absent"
+        move from="Current" to="Current"
+        roles "user"
+    }
+    action "restart" {
+        move from="Absent" to="Absent"
+        move from="Current" to="Current"
+        roles "user"
+    }
+}
+
+invariant "watched-is-never-stale" "w1 in (Absent, Current)"

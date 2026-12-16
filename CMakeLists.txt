@@ -499,6 +499,21 @@ add_subdirectory(src)
 enable_testing()
 add_subdirectory(tests)
 
+# The models tier (models/README.md): statewalk lifecycle models and the hand-written TLA+,
+# checked with TLC and driven against this build. Not part of `ctest`: it needs statewalk and
+# docker. `cmake --build <dir> --target models` runs it; LCI_MODELS_NEXT_BIN names a build with
+# another version for the upgrade transitions.
+set(LCI_MODELS_NEXT_BIN "" CACHE FILEPATH "A second lci build, for the models tier's upgrade steps")
+set(_lci_models_args --lci $<TARGET_FILE:lci> --out ${CMAKE_BINARY_DIR}/models)
+if(LCI_MODELS_NEXT_BIN)
+    list(APPEND _lci_models_args --lci-next ${LCI_MODELS_NEXT_BIN})
+endif()
+add_custom_target(models
+    COMMAND ${CMAKE_SOURCE_DIR}/models/run.sh ${_lci_models_args}
+    DEPENDS lci
+    USES_TERMINAL
+    COMMENT "Checking lifecycle models and driving lci through them (models/run.sh)")
+
 # ---------------------------------------------------------------------------
 # CPack packaging (DEB, RPM, TGZ)
 # ---------------------------------------------------------------------------

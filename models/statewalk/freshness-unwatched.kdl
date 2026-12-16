@@ -1,0 +1,54 @@
+// What a running server's index says about one file, against what is on disk, in a root whose
+// .lci.kdl sets `watch_mode false` (the default whenever a .lci.kdl exists: lci-indexing-pipeline
+// skill). The index changes only on POST /reindex or a restart, so every disk change leaves an
+// observable stale state until then: a search finds the old text (Stale), a deleted file is still
+// found (Ghost), a new file is not found yet (Unseen).
+//
+//   statewalk check models/statewalk/freshness-unwatched.kdl
+model "lci-freshness-unwatched"
+fixture "root-ready"
+
+actor "dev" role="user"
+
+machine "Unwatched" {
+    state "Absent" initial=#true description="not on disk, not in the index" observe="no file; a search for its marker finds nothing"
+    state "Current" description="the index holds what is on disk" observe="a search for its marker finds the version on disk, only"
+    state "Stale" description="the index holds an older version" observe="a search for its marker finds an older version, only"
+    state "Ghost" description="deleted on disk, still in the index" observe="no file; a search for its marker still finds it"
+    state "Unseen" description="on disk, not in the index yet" observe="a search for its marker finds nothing"
+    instance "u1"
+
+    action "create" description="write the file" {
+        move from="Absent" to="Unseen"
+        move from="Ghost" to="Stale"
+        roles "user"
+    }
+    action "edit" description="rewrite the file with a new version" {
+        move from="Current" to="Stale"
+        move from="Stale" to="Stale"
+        move from="Unseen" to="Unseen"
+        roles "user"
+    }
+    action "delete" description="remove the file" {
+        move from="Current" to="Ghost"
+        move from="Stale" to="Ghost"
+        move from="Unseen" to="Absent"
+        roles "user"
+    }
+    action "reindex" description="POST /reindex rebuilds the index from the disk (http-socket-api.mdx)" {
+        move from="Absent" to="Absent"
+        move from="Current" to="Current"
+        move from="Stale" to="Current"
+        move from="Ghost" to="Absent"
+        move from="Unseen" to="Current"
+        roles "user"
+    }
+    action "restart" description="`lci shutdown`, then a query: the new server indexes the disk (no persistence)" {
+        move from="Absent" to="Absent"
+        move from="Current" to="Current"
+        move from="Stale" to="Current"
+        move from="Ghost" to="Absent"
+        move from="Unseen" to="Current"
+        roles "user"
+    }
+}
