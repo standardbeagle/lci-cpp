@@ -120,6 +120,42 @@ bool unlink_socket_if_identity(const std::string& path,
 }
 #endif
 
+namespace {
+
+int index_stall_timeout_sec(const Config& cfg) {
+    return cfg.performance.indexing_timeout_sec > 0
+               ? cfg.performance.indexing_timeout_sec
+               : 30;
+}
+
+// A live server can still be building its index: another command started it
+// a moment ago, or `lci server --daemon` did. A caller that needs the index
+// waits for it the way a caller that starts the server does, instead of
+// sending a query that answers 503 (models/README.md F6). A server whose
+// /status cannot be read is returned as it is.
+std::unique_ptr<Client> await_index(std::unique_ptr<Client> client,
+                                    const Config& cfg, ServerWait wait,
+                                    std::string& error) {
+    if (wait != ServerWait::IndexReady) return client;
+    std::string status_err;
+    auto status = client->get_status(status_err);
+    if (!status || status->ready) return client;
+    std::fprintf(stderr,
+                 "Index server is still indexing; waiting for it to be "
+                 "ready...\n");
+    std::string wait_err;
+    if (!client->wait_for_ready(
+            std::chrono::seconds(index_stall_timeout_sec(cfg)), wait_err)) {
+        error = "the index server is running, but its index is not ready: " +
+                wait_err;
+        return nullptr;
+    }
+    std::fprintf(stderr, "Index server ready\n");
+    return client;
+}
+
+}  // namespace
+
 std::unique_ptr<Client> ensure_server_running(const Config& cfg,
                                               const GlobalFlags& flags,
                                               std::string& error,
@@ -156,7 +192,8 @@ std::unique_ptr<Client> ensure_server_running(const Config& cfg,
                         continue;
                     auto candidate = std::make_unique<Client>(inst.address);
                     if (candidate->is_server_running()) {
-                        return candidate;
+                        return await_index(std::move(candidate), cfg, wait,
+                                           error);
                     }
                 }
                 error = "socket address collision: the server at " +
@@ -200,13 +237,13 @@ std::unique_ptr<Client> ensure_server_running(const Config& cfg,
                              "Stale server did not exit within 5s; "
                              "continuing with the running (older-build) "
                              "server instead of orphaning it\n");
-                return client;
+                return await_index(std::move(client), cfg, wait, error);
             }
 #ifndef _WIN32
             unlink_socket_if_identity(socket_path, pre_kill_socket);
 #endif
         } else {
-            return client;
+            return await_index(std::move(client), cfg, wait, error);
         }
     }
 
@@ -262,9 +299,7 @@ std::unique_ptr<Client> ensure_server_running(const Config& cfg,
     // Phase 2 — index-ready: wait_for_ready's timeout bounds STALL, not
     // wall clock, so a big corpus that keeps making progress is fine; only
     // a genuinely stuck index trips it.
-    int index_timeout_sec = cfg.performance.indexing_timeout_sec > 0
-                                ? cfg.performance.indexing_timeout_sec
-                                : 30;
+    int index_timeout_sec = index_stall_timeout_sec(cfg);
 
     std::string wait_err;
     if (!client->wait_for_ready(std::chrono::seconds(index_timeout_sec),
@@ -303,6 +338,26 @@ int run_server(const GlobalFlags& flags, bool daemon, bool foreground) {
                      "Note: --foreground overrides --daemon; running in "
                      "foreground for debug.\n");
         daemon = false;
+    }
+
+    // One server per root. A second start used to report success (the
+    // daemon child's refusal went only to its log) and its failed start
+    // removed the live server's socket, orphaning it (models/README.md F5).
+    // Refuse here, where the person can see it.
+    {
+        const std::string socket_path =
+            get_socket_path_for_root(cfg.project.root);
+        Client existing(socket_path);
+        if (existing.is_server_running()) {
+            std::string ping_err;
+            auto ping = existing.ping(ping_err);
+            const std::string served =
+                ping && !ping->root.empty() ? ping->root : cfg.project.root;
+            std::cerr << "Error: an index server is already serving "
+                      << served << " (socket " << socket_path
+                      << "); use 'lci shutdown' to stop it first\n";
+            return 1;
+        }
     }
 
     if (daemon) {
