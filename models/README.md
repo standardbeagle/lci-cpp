@@ -1,0 +1,200 @@
+# Model-based tests
+
+Small models of the lifecycles lci exposes, checked for soundness, model-checked with TLC, and
+driven against a built `lci` through its public surface, with statewalk (a model checker and
+scenario runner for KDL lifecycle models, installed as the `statewalk` .NET tool). A model names
+the states a caller can tell apart, the actions between them and who may take them; statewalk
+generates a scenario per transition, per pair of transitions and per refused attempt, and after
+every step compares what lci shows with what the model says. A disagreement is reported with
+the shortest path that reproduces it.
+
+Concurrency is outside what a statewalk model can say (it runs one step at a time), so the
+index's consistency under a file watcher and concurrent queries is a hand-written TLA+ module.
+
+## Layout
+
+| path | what |
+|---|---|
+| `statewalk/server-lifecycle.kdl` | one root's index server: start, index, serve, shutdown, crash, idle exit, replacement by another build |
+| `statewalk/freshness-unwatched.kdl` | what the index says about a file, against the disk, with watch mode off: the stale states a person sees |
+| `statewalk/freshness-watched.kdl` | the same with watch mode on, where the index must follow the disk |
+| `tla/IndexConsistency.tla` | the index under a file watcher, reindexing, crashes and several concurrent clients |
+| `tla/MC.tla`, `tla/*.cfg` | the finite instance TLC checks, one configuration per question |
+| `tla/tlc.sh` | runs TLC on one configuration in a container |
+| `driver/lci_driver.py` | the statewalk driver: JSON lines on stdin/stdout, bindings for every model |
+| `repro/*.py` | reproductions of every finding (see Findings) against a real server |
+| `expected.tsv` | known results, one line per open finding; anything not listed must pass |
+| `run.sh`, `summarize.py` | the whole tier; `cmake --build build/release --target models` runs it too |
+
+## Running it
+
+```sh
+models/run.sh --lci build/release/src/lci --lci-next /path/to/other-version/lci
+```
+
+Needs `statewalk` 1.1 or newer, docker (TLC runs in `eclipse-temurin:21-jre` with `--rm` and no
+network) and python3. Run it under `tman run --` where tman is used, so TLC's containers carry
+the run's label. `--lci-next` is a build with a different version (for example the same source
+configured with `-DLCI_VERSION=99.0.0`); without it the upgrade steps are reported not checked.
+`--only check|tlc|tla|run|repro` runs one stage. Results land in `build/models/` and
+`summary.tsv` there; the script exits 1 on any result that `expected.tsv` does not list.
+
+Each stage on its own:
+
+```sh
+statewalk check models/statewalk/server-lifecycle.kdl       # soundness: invariants, deadlocks
+statewalk tlc   models/statewalk/server-lifecycle.kdl       # the same model, through TLC
+models/tla/tlc.sh models/tla/fixed.cfg                      # the hand-written module
+statewalk gen models/statewalk/server-lifecycle.kdl --out /tmp/sl
+LCI_BIN=build/release/src/lci statewalk run models/statewalk/server-lifecycle.kdl /tmp/sl \
+    --driver "python3 models/driver/lci_driver.py" --refusals
+```
+
+## The public contract
+
+The driver may only use what a person or a client of lci can use. Every binding below goes
+through the CLI or the documented HTTP API over the root's socket (`docs/src/content/docs/http-socket-api.mdx`);
+the socket address is the one `lci servers --json` reports.
+
+**Isolation.** The driver gives every lci process it starts a private `XDG_RUNTIME_DIR`, so its
+sockets and instance registry are its own. `lci servers` and `lci shutdown --all` inside the
+driver see only the servers it started; it never touches another user's or another session's
+servers. Roots are temporary directories.
+
+### Server lifecycle (`server-lifecycle.kdl`)
+
+| state | how a caller tells it apart |
+|---|---|
+| Stopped | `lci servers --json` does not list the root, and no socket in the runtime dir answers `/ping` for it |
+| Indexing1 | listed; the root's socket answers; `GET /status` has `ready: false`; `/ping` `version` is build 1's |
+| Ready1 | listed; the root's socket answers; `GET /status` has `ready: true`; `/ping` `version` is build 1's |
+| Ready2 | as Ready1, with build 2's `version` |
+
+The root's socket is found the way the HTTP API docs say: list the runtime dir and ask each
+socket's `/ping` which root it serves. The listing and the socket disagreeing is no state of
+the model; the driver reports it as its own (`Inconsistent(...)`), or as `Orphaned(pids=...)`
+when an lci server for the root is still running with neither. Naming an orphan reads
+`/proc` for the driver's own processes, because no public surface can show one; it only names
+a state the model does not have, so it can fail a step and never make one pass.
+
+`lci status --json` would be the natural observation, but it fails while the server indexes
+(F4 below), so the state comes from the HTTP API and `lci status` has its own reproduction.
+
+| action | performed by | refused with |
+|---|---|---|
+| `query1`, `query2` | `lci search Hello1 -r <root>` with build 1 or 2; done when it exits 0 and prints the match | never refused in the model |
+| `serve` | `lci server --daemon -r <root>` (with `LCI_DEBUG_INDEX_DELAY_MS=3000`, so Indexing lasts long enough to observe); exit 0 is taken at its word | `already_serving`: a server already serves the root |
+| `shutdown` | `lci shutdown -r <root>` | `no_server`: "no server is running for root" |
+| `indexed` (environment) | the startup build finishing; the driver waits for `ready: true` | |
+| `crash` (environment) | SIGKILL to the pid `lci servers --json` lists | |
+| `idle` (environment) | time passing: the root's `.lci.kdl` sets `idle_timeout_sec 4`, the driver waits 7 s | |
+
+Refusal codes are read from the command's message (`classify` in the driver): lci's CLI has no
+machine-readable error codes.
+
+Fixture `stopped`: no server for the root; the root holds eight small Go files and a `.lci.kdl`
+with the idle timeout.
+
+### Index freshness (`freshness-unwatched.kdl`, `freshness-watched.kdl`)
+
+The file each model follows is `<instance>.go` in its own root. Every write gives it a new marker,
+`MARK<instance>v<n>`, so a `/search` for `MARK<instance>v` says which versions the index holds.
+
+| state | disk | what `/search` for the marker returns |
+|---|---|---|
+| Absent | no file | nothing |
+| Current | version n | version n only |
+| Stale | version n | one older version only |
+| Ghost | no file | some version |
+| Unseen | version n | nothing |
+
+Two versions at once (`Torn`) is no state of the model.
+
+| action | performed by |
+|---|---|
+| `create`, `edit`, `delete` | writing or removing the file: the person's own action on their tree |
+| `reindex` | `POST /reindex`, then waiting until `/status` says ready and not indexing |
+| `restart` | `lci shutdown -r <root>`, then `lci search Hello1 -r <root>` (which starts a new server) |
+
+In the watched root the driver waits up to 10 s after each action for the index to reach the
+disk's state. lci exposes no change event, so this re-reads the index until it agrees or the
+deadline passes; the observation after it is what is compared.
+
+Fixture `root-ready`: a server per root, ready, and no file for the instance. The unwatched root
+has a `.lci.kdl` with `watch_mode false`; the watched root has none (watch mode defaults on).
+
+The freshness models are run without `--refusals`: their actions are file operations, which lci
+has no way to refuse.
+
+## The TLA+ module
+
+`tla/IndexConsistency.tla` models what the code does, citing the function each step comes from:
+the content store, trigram/postings/reference/symbol stores and file snapshot, each an RCU store
+published on its own; the single writer (every write path takes `MasterIndex::bulk_mu_`) running
+either a bulk `index_directory` (server start, `POST /reindex`) or a watcher batch
+(`WatchPipeline::on_rebuild` → `apply_file_changes`); the watcher, started after the startup
+build; lock-free queries from several clients, each loading the file snapshot, then the trigram
+narrowing, then the content check; and a crash at any step, after which a fresh server re-indexes
+the disk (nothing is persisted).
+
+What it abstracts away, as the module's header lists: file content is three values (absent,
+without the token, with it) and one token stands for any pattern; trigram narrowing is exact;
+FileIDs, directories, renames as such, gitignore, size caps and content-store eviction are left
+out; the watcher queues an edit at once (no debounce delay, no lost OS event); a second reindex
+waits for the first rather than cancelling it.
+
+The invariants:
+
+- `QueryReadsOneGeneration`: a query's answer is what one whole generation, current at some
+  instant of the query, answers. `TokenNeverVanishes` is the symptom a person sees when it fails:
+  a token on disk for the whole query, and in every generation the query overlapped, comes back
+  from no file.
+- `IndexMatchesDiskWhenQuiescent`: once the writer has nothing left to do, every store agrees
+  with the disk. This is both "an update is never lost" and "a server stopped mid-update leaves a
+  state the next one recovers".
+
+Two constants switch on a proposed design, so the same invariants check the code as built and
+the fix: `OneGeneration` (every store staged and published by one pointer swap, and a query pins
+that one generation) and `WatchBeforeScan` (the watcher queues events from before the startup
+scan reads its first file).
+
+| configuration | design | invariants | result |
+|---|---|---|---|
+| `as-built-reads.cfg` | as built | `TokenNeverVanishes` | violated (see `expected.tsv`) |
+| `as-built-strict.cfg` | as built | `QueryReadsOneGeneration` | violated |
+| `as-built-updates.cfg` | as built | `IndexMatchesDiskWhenQuiescent` | violated |
+| `fix-one-generation.cfg` | `OneGeneration` only | the two read invariants | holds |
+| `fix-watch-before-scan.cfg` | `WatchBeforeScan` only | `IndexMatchesDiskWhenQuiescent` | holds |
+| `fixed.cfg` | both fixes | all three | holds |
+
+Each violation has a reproduction in `repro/` that runs a real server through the trace TLC
+printed (see Findings).
+
+## Findings
+
+What the first runs found against `main` (0.10.5), each with the model result that found it and
+a reproduction that drives a real server through the public surface. `expected.tsv` lists each
+one, so the tier stays green while they are open and fails (as `UNEXPECTED`) once a fix lands,
+until the line is removed.
+
+| id | defect | found by | reproduction |
+|---|---|---|---|
+| F1 | With watch mode on, an edit made while the startup index builds is never applied: the watcher starts only after `index_directory` returns. | TLA+ `as-built-updates.cfg`, `IndexMatchesDiskWhenQuiescent` | `repro/lost_update_at_startup.py` |
+| F2 | During `POST /reindex` a search can find text in no file: the scan publishes new bytes to the content store at once while the trigram/postings/symbol stores stay staged, so text that moved between files matches neither. The watch batch (`apply_file_changes`) writes the content store the same way; that path is in the model but was not reproduced separately. | TLA+ `as-built-reads.cfg` and `as-built-strict.cfg` | `repro/token_vanishes_during_reindex.py` |
+| F3 | Searches concurrent with a reindex commit crash the server (SIGSEGV): `handle_search` calls the raw `SearchEngine*` from `search_engine_` while the reindex thread replaces `owned_search_engine_`, freeing it. | driving F2's trace against a real server | `repro/server_crashes_on_search_during_reindex.py` |
+| F4 | `lci status` exits 1 (HTTP 503 from `/stats`) while the server indexes, instead of reporting it. | `server-lifecycle.kdl`, observing Indexing1 | `repro/status_fails_while_indexing.py` |
+| F5 | A second `lci server --daemon` for a served root prints "starting" and exits 0; its failed start then unlinks the live server's socket (`shutdown_locked` removes the socket when it never bound one), leaving the live server running but unreachable and unlisted. | `server-lifecycle.kdl`, refusal probes `serve@Ready1/Ready2/Indexing1` | `repro/duplicate_serve_orphans_server.py` |
+| F6 | A query that finds the root's server still indexing fails with HTTP 503 instead of waiting; only a query that starts the server waits for its index. | `server-lifecycle.kdl`, `query1` from Indexing1 | `repro/query_fails_while_indexing.py` |
+
+Each of F1 and F2 has a configuration showing its proposed fix holds over every reachable state:
+`fix-watch-before-scan.cfg` and `fix-one-generation.cfg` (`fixed.cfg` checks both together).
+
+One lead is not yet a finding: in about 2 of 40 runs of `serve` from a fresh reset, the started
+server indexed and later idled out normally but never appeared in `lci servers` nor answered on
+its socket within 5 s. It did not reproduce in isolation, so its cause is not established;
+`expected.tsv` lists its signature (`state-mismatch serve@Stopped`) so it neither fails the tier
+nor goes unrecorded.
+
+The freshness models found nothing: with watch mode off every stale state (Stale, Ghost,
+Unseen) is reached and cleared by `/reindex` and by a restart exactly as modelled, and with
+watch mode on the index followed every create, edit and delete.

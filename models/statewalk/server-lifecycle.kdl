@@ -1,0 +1,74 @@
+// The lifecycle of one project root's index server, as a person or an agent sees it through the
+// CLI. Written from README.md "Server lifecycle", docs http-socket-api.mdx "Lifecycle" and the
+// lci-server-lifecycle skill; the contract (models/README.md) names the command for every action
+// and the output that tells every state apart.
+//
+// Two builds take part: "1" is the build under test and "2" a newer one (the same source built
+// with another version). A query with either build starts the server it needs; a server of the
+// other build is replaced (src/cli/server.cpp ensure_server_running, the build-id check).
+//
+//   statewalk check models/statewalk/server-lifecycle.kdl
+//   statewalk tlc   models/statewalk/server-lifecycle.kdl
+model "lci-server-lifecycle"
+fixture "stopped"                    // no server for the root; the root holds a small corpus
+
+actor "dev" role="user"              // runs lci commands in the root
+actor "host" role="host"             // the machine the server runs on: a kill, time passing
+
+machine "Server" {
+    state "Stopped" initial=#true description="no server serves the root" observe="`lci status --json` says not running and `lci servers --json` does not list the root"
+    state "Indexing1" description="build 1 listens, its index is not built yet" observe="`lci status --json` ready=false; /ping version is build 1's; listed by `lci servers`"
+    state "Ready1" description="build 1 serves a built index" observe="`lci status --json` ready=true; /ping version is build 1's; listed by `lci servers`"
+    state "Ready2" description="build 2 serves a built index" observe="`lci status --json` ready=true; /ping version is build 2's; listed by `lci servers`"
+    instance "s1"
+
+    action "query1" description="README: any command that needs an index starts a server and leaves it running; it answers once the index is built" {
+        move from="Stopped" to="Ready1"
+        move from="Indexing1" to="Ready1"
+        move from="Ready1" to="Ready1"
+        move from="Ready2" to="Ready1"   // a server of another build is stale and replaced
+        roles "user"
+        no-route "host"
+        control "lci search <pattern> -r <root>" adapter="cli"
+    }
+    action "query2" description="the same command with the newer build: the upgrade replaces the running server" {
+        move from="Stopped" to="Ready2"
+        move from="Indexing1" to="Ready2"
+        move from="Ready1" to="Ready2"
+        move from="Ready2" to="Ready2"
+        roles "user"
+        no-route "host"
+        control "lci search <pattern> -r <root>" adapter="cli"
+    }
+    action "serve" description="`lci server --daemon` starts the root's server; a second one for the same root is refused (IndexServer::start refuses to steal a live listener)" {
+        move from="Stopped" to="Indexing1"
+        roles "user"
+        no-route "host"
+        refusal "already_serving" from="Indexing1,Ready1,Ready2" reason="state" text="another index server is already serving the root"
+        control "lci server --daemon -r <root>" adapter="cli"
+    }
+    action "shutdown" description="`lci shutdown` stops the server for the current root" {
+        move from="Indexing1" to="Stopped"
+        move from="Ready1" to="Stopped"
+        move from="Ready2" to="Stopped"
+        roles "user"
+        no-route "host"
+        refusal "no_server" from="Stopped" reason="state" text="no server is running for root"
+        control "lci shutdown -r <root>" adapter="cli"
+    }
+    action "indexed" environment=#true description="the startup index build finishes" {
+        move from="Indexing1" to="Ready1"
+        roles "host"
+    }
+    action "crash" environment=#true description="the server process is killed (SIGKILL) with nothing persisted; the next command must start a fresh one" {
+        move from="Indexing1" to="Stopped"
+        move from="Ready1" to="Stopped"
+        move from="Ready2" to="Stopped"
+        roles "host"
+    }
+    action "idle" environment=#true description="README: the server exits after idle_timeout_sec with no real request" {
+        move from="Ready1" to="Stopped"
+        move from="Ready2" to="Stopped"
+        roles "host"
+    }
+}

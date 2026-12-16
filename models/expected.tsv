@@ -1,0 +1,15 @@
+stage	subject	result	note
+tla	as-built-reads	violated:TokenNeverVanishes	F2: a search during a bulk run reads the published content store against staged trigrams
+tla	as-built-strict	violated:QueryReadsOneGeneration	F2
+tla	as-built-updates	violated:IndexMatchesDiskWhenQuiescent	F1: the watcher starts after the startup build, so an edit during it is lost
+failure	server-lifecycle: accepted-forbidden serve@Indexing1	present	F5: a second lci server --daemon reports success and unlinks the live server's socket
+failure	server-lifecycle: accepted-forbidden serve@Ready1	present	F5
+failure	server-lifecycle: accepted-forbidden serve@Ready2	present	F5
+failure	server-lifecycle: refused-allowed query1@Indexing1	present	F6: a query that finds the server indexing fails with HTTP 503 instead of waiting
+repro	lost_update_at_startup	reproduced	F1
+repro	token_vanishes_during_reindex	reproduced	F2
+repro	server_crashes_on_search_during_reindex	reproduced	F3: handle_search uses a SearchEngine the reindex commit frees (SIGSEGV)
+repro	status_fails_while_indexing	reproduced	F4: lci status asks /stats first, which answers 503 while indexing
+repro	duplicate_serve_orphans_server	reproduced	F5
+repro	query_fails_while_indexing	reproduced	F6
+failure	server-lifecycle: state-mismatch serve@Stopped	present	intermittent (about 2 in 40): a served server never became reachable; cause not established, see README
