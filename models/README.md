@@ -153,29 +153,36 @@ The invariants:
   with the disk. This is both "an update is never lost" and "a server stopped mid-update leaves a
   state the next one recovers".
 
-Two constants switch on a proposed design, so the same invariants check the code as built and
-the fix: `OneGeneration` (every store staged and published by one pointer swap, and a query pins
-that one generation) and `WatchBeforeScan` (the watcher queues events from before the startup
-scan reads its first file).
+Three constants switch on a design, so the same invariants check the code before its fixes, as
+built, and alternatives: `OneGeneration` (every store staged and published by one pointer swap,
+and a query pins that one generation), `RetryReads` (the F2 fix as shipped: new bytes get a new
+FileID, so what a scan loads is invisible to the published generation; a commit's publishes are
+bracketed by a sequence number, and a query that overlapped one runs again) and
+`WatchBeforeScan` (the watcher queues events from before the startup scan reads its first file).
 
 | configuration | design | invariants | result |
 |---|---|---|---|
-| `as-built-reads.cfg` | as built | `TokenNeverVanishes` | violated (see `expected.tsv`) |
-| `as-built-strict.cfg` | as built | `QueryReadsOneGeneration` | violated |
-| `as-built-updates.cfg` | as built | `IndexMatchesDiskWhenQuiescent` | violated |
+| `as-built-reads.cfg` | as built: `RetryReads` | `TokenNeverVanishes` | holds |
+| `as-built-strict.cfg` | as built: `RetryReads` | `QueryReadsOneGeneration` | holds |
+| `as-built-updates.cfg` | as built: `RetryReads` | `IndexMatchesDiskWhenQuiescent` | violated (F1, see `expected.tsv`) |
+| `pre-fix-reads.cfg` | before the fixes | `TokenNeverVanishes` | violated |
+| `pre-fix-strict.cfg` | before the fixes | `QueryReadsOneGeneration` | violated |
+| `pre-fix-updates.cfg` | before the fixes | `IndexMatchesDiskWhenQuiescent` | violated |
 | `fix-one-generation.cfg` | `OneGeneration` only | the two read invariants | holds |
 | `fix-watch-before-scan.cfg` | `WatchBeforeScan` only | `IndexMatchesDiskWhenQuiescent` | holds |
 | `fixed.cfg` | both fixes | all three | holds |
 
 Each violation has a reproduction in `repro/` that runs a real server through the trace TLC
-printed (see Findings).
+printed (see Findings). The `pre-fix-*` configurations stay in the tier, listed in
+`expected.tsv`, to show the invariants still catch the defects the fixes removed.
 
 ## Findings
 
 What the first runs found against `main` (0.10.5), each with the model result that found it and
 a reproduction that drives a real server through the public surface. `expected.tsv` lists each
 one, so the tier stays green while they are open and fails (as `UNEXPECTED`) once a fix lands,
-until the line is removed.
+until the line is removed. A fixed finding has no line: its model result and its reproduction
+must pass.
 
 | id | defect | found by | reproduction |
 |---|---|---|---|
@@ -188,6 +195,20 @@ until the line is removed.
 
 Each of F1 and F2 has a configuration showing its proposed fix holds over every reachable state:
 `fix-watch-before-scan.cfg` and `fix-one-generation.cfg` (`fixed.cfg` checks both together).
+
+Fixed:
+
+- F2: new bytes for a known path come in under a new FileID and the old id keeps its bytes until
+  the commit that drops it has published (`FileContentStore::add_file`, `MasterIndex::
+  prune_retired_content`); every commit is bracketed by `publish_seq_` and a search runs in
+  `MasterIndex::read_one_generation`. `as-built-reads.cfg` and `as-built-strict.cfg` hold (5.2
+  million distinct states). Tests: `MasterIndexTest.TokenThatMovedIsFoundWhileTheReindexRuns`,
+  `MasterIndexTest.SearchesAcrossCommitsSeeOneGenerationEach`,
+  `FileContentStoreTest.UpdatedContentGetsANewIdAndTheOldIdKeepsItsBytes`.
+- F3: the server holds its search engine in an RCU slot (`AtomicSharedPtr`); a search keeps the
+  engine it loaded alive for the whole call. Test:
+  `ServerLifecycleTest.SearchesSurviveReindexReplacingTheEngine` (an overlap is a use after free
+  under the `sanitizer` preset).
 
 One lead is not yet a finding: in about 2 of 40 runs of `serve` from a fresh reset, the started
 server indexed and later idled out normally but never appeared in `lci servers` nor answered on

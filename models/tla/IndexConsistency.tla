@@ -50,17 +50,34 @@
 (*  - Server lifecycle (sockets, registry, idle exit): see the statewalk   *)
 (*    model server-lifecycle.kdl. Here the server is up or crashed.        *)
 (*                                                                         *)
-(* Two constants switch on the proposed designs, so the same invariants    *)
-(* can be checked against the code as built and against the fix:           *)
+(* Three constants switch on designs, so the same invariants can be        *)
+(* checked against the code before its fixes and against each fix:         *)
 (*   OneGeneration       every store is staged and published by one        *)
 (*                       pointer swap; a query pins that one generation.   *)
+(*   RetryReads          the fix as shipped for F2: new bytes get a new    *)
+(*                       FileID (FileContentStore::add_file), so content   *)
+(*                       the scan loads is invisible to the published      *)
+(*                       generation, as if staged; a commit's publishes    *)
+(*                       stay separate steps but are bracketed by a        *)
+(*                       sequence number (MasterIndex::publish_seq_, odd   *)
+(*                       while publishing); a query waits out an odd one   *)
+(*                       and runs again when it moved during the query     *)
+(*                       (MasterIndex::read_one_generation). With fresh    *)
+(*                       ids a reader reaches bytes through the file map   *)
+(*                       it pinned, so the content switch is modelled at   *)
+(*                       the file-map publish; the prune of the old ids    *)
+(*                       after the commit is a further change no query     *)
+(*                       that completes can overlap.                       *)
 (*   WatchBeforeScan     the watcher starts (queueing events) before the   *)
 (*                       startup scan reads the first file.                *)
 (***************************************************************************)
 EXTENDS Naturals, FiniteSets
 
 CONSTANTS Files, Readers, InitDisk, MaxEdits, MaxCrashes, MaxReindex,
-          OneGeneration, WatchBeforeScan
+          OneGeneration, RetryReads, WatchBeforeScan
+
+\* The scan's and a batch's content writes are invisible to readers.
+StagedContent == OneGeneration \/ RetryReads
 
 Absent == 0
 Plain  == 1      \* present, without the token
@@ -93,15 +110,19 @@ VARIABLES
     applied,     \* a Batch's resulting generation
     committed,   \* the last whole generation published (history)
     prev,        \* the generation before it (history)
-    rpc, rsnap, rcand, rres, rseen, rtok,   \* readers
+    seq,         \* the commit sequence number (RetryReads): odd while publishing
+    rpc, rsnap, rcand, rres, rseen, rtok, rseq,   \* readers
     edits, crashes, reindexes
 
 vars == <<disk, cstore, cstoreS, tri, triS, fmap, fmapS, ready, watching,
           pending, reindexReq, wpc, boot, todo, parsed, applied, committed,
-          prev, rpc, rsnap, rcand, rres, rseen, rtok, edits, crashes,
-          reindexes>>
+          prev, seq, rpc, rsnap, rcand, rres, rseen, rtok, rseq, edits,
+          crashes, reindexes>>
 
-readerVars == <<rpc, rsnap, rcand, rres, rseen, rtok>>
+readerVars == <<rpc, rsnap, rcand, rres, rseen, rtok, rseq>>
+
+\* A writer step that publishes nothing leaves the sequence number alone.
+NoSeq == UNCHANGED <<seq, rseq>>
 
 Publishing == {"bulkPubFmap", "bulkRetain", "bulkPubTri", "batchPubFmap"}
 
@@ -116,6 +137,8 @@ Init ==
     /\ wpc = "start" /\ boot = TRUE /\ todo = {}
     /\ parsed = Empty /\ applied = Empty
     /\ committed = Empty /\ prev = Empty
+    /\ seq = 0
+    /\ rseq = [r \in Readers |-> 0]
     /\ rpc = [r \in Readers |-> "idle"]
     /\ rsnap = [r \in Readers |-> {}]
     /\ rcand = [r \in Readers |-> {}]
@@ -147,7 +170,7 @@ Edit(f, v) ==
     /\ edits' = edits + 1
     /\ UNCHANGED <<cstore, cstoreS, tri, triS, fmap, fmapS, ready, watching,
                    reindexReq, wpc, boot, todo, parsed, applied, committed,
-                   prev, crashes, reindexes>>
+                   prev, seq, crashes, reindexes>>
     /\ UNCHANGED readerVars
 
 RequestReindex ==
@@ -156,7 +179,7 @@ RequestReindex ==
     /\ reindexes' = reindexes + 1
     /\ UNCHANGED <<disk, cstore, cstoreS, tri, triS, fmap, fmapS, ready,
                    watching, pending, wpc, boot, todo, parsed, applied,
-                   committed, prev, edits, crashes>>
+                   committed, prev, seq, edits, crashes>>
     /\ UNCHANGED readerVars
 
 \* The process dies at any step. Memory is gone; the next server starts
@@ -171,6 +194,7 @@ Crash ==
     /\ wpc' = "start" /\ boot' = TRUE /\ todo' = {}
     /\ parsed' = Empty /\ applied' = Empty
     /\ committed' = Empty /\ prev' = Empty
+    /\ seq' = 0 /\ rseq' = [r \in Readers |-> 0]
     /\ rpc' = [r \in Readers |-> "idle"]
     /\ rsnap' = [r \in Readers |-> {}]
     /\ rcand' = [r \in Readers |-> {}]
@@ -195,7 +219,7 @@ BulkBegin ==
     /\ wpc' = "bulkScan"
     /\ UNCHANGED <<disk, cstore, tri, fmap, ready, pending, applied, edits,
                    crashes, reindexes>>
-    /\ NoCommit /\ UNCHANGED <<rpc, rsnap, rcand, rres, rtok>>
+    /\ NoCommit /\ NoSeq /\ UNCHANGED <<rpc, rsnap, rcand, rres, rtok>>
 
 \* The scanner reads one file. Its bytes enter the content store now: as
 \* built that store is published at once; with OneGeneration it is staged.
@@ -207,14 +231,14 @@ BulkScan ==
          /\ todo' = todo \ {f}
          /\ IF v = Absent
               THEN UNCHANGED <<cstore, cstoreS>>
-              ELSE IF OneGeneration
+              ELSE IF StagedContent
                      THEN /\ cstoreS' = [cstoreS EXCEPT ![f] = v]
                           /\ UNCHANGED cstore
                      ELSE /\ cstore' = [cstore EXCEPT ![f] = v]
                           /\ UNCHANGED cstoreS
     /\ UNCHANGED <<disk, tri, triS, fmap, fmapS, ready, watching, pending,
                    reindexReq, wpc, boot, applied, edits, crashes, reindexes>>
-    /\ NoCommit /\ UNCHANGED <<rpc, rsnap, rcand, rres, rtok>>
+    /\ NoCommit /\ NoSeq /\ UNCHANGED <<rpc, rsnap, rcand, rres, rtok>>
 
 \* Integrate: the staged stores take the parse results.
 BulkIntegrate ==
@@ -225,7 +249,7 @@ BulkIntegrate ==
     /\ UNCHANGED <<disk, cstore, cstoreS, tri, fmap, ready, watching, pending,
                    reindexReq, boot, todo, parsed, applied, edits, crashes,
                    reindexes>>
-    /\ NoCommit /\ UNCHANGED <<rpc, rsnap, rcand, rres, rtok>>
+    /\ NoCommit /\ NoSeq /\ UNCHANGED <<rpc, rsnap, rcand, rres, rtok>>
 
 \* After a startup run publishes: the server is ready and, as built, the
 \* watcher starts now.
@@ -236,15 +260,23 @@ AfterBulk ==
 
 \* As built, step 1 of 3: publish_snapshot(new file map). The generation
 \* becomes visible here.
+\* With RetryReads it opens the commit (seq odd), the content the run
+\* loaded becomes what the new file map reaches, and the prune of what left
+\* the map follows the commit (no separate retain step here).
 BulkPubFmap ==
     /\ wpc = "bulkPubFmap"
     /\ fmap' = fmapS
-    /\ wpc' = "bulkRetain"
+    /\ IF RetryReads
+         THEN /\ cstore' = [f \in Files |-> IF f \in fmapS THEN cstoreS[f] ELSE Absent]
+              /\ wpc' = "bulkPubTri"
+              /\ seq' = seq + 1
+         ELSE /\ wpc' = "bulkRetain"
+              /\ UNCHANGED <<cstore, seq>>
     /\ Commit(parsed)
-    /\ UNCHANGED <<disk, cstore, cstoreS, tri, triS, fmapS, ready, watching,
+    /\ UNCHANGED <<disk, cstoreS, tri, triS, fmapS, ready, watching,
                    pending, reindexReq, boot, todo, parsed, applied, edits,
                    crashes, reindexes>>
-    /\ UNCHANGED <<rpc, rsnap, rcand, rres, rtok>>
+    /\ UNCHANGED <<rpc, rsnap, rcand, rres, rtok, rseq>>
 
 \* Step 2 of 3: FileContentStore::retain_only drops what left the map.
 BulkRetain ==
@@ -254,17 +286,18 @@ BulkRetain ==
     /\ UNCHANGED <<disk, cstoreS, tri, triS, fmap, fmapS, ready, watching,
                    pending, reindexReq, boot, todo, parsed, applied, edits,
                    crashes, reindexes>>
-    /\ NoCommit /\ UNCHANGED <<rpc, rsnap, rcand, rres, rtok>>
+    /\ NoCommit /\ NoSeq /\ UNCHANGED <<rpc, rsnap, rcand, rres, rtok>>
 
 \* Step 3 of 3: set_bulk_indexing(false) publishes the staged stores.
 BulkPubTri ==
     /\ wpc = "bulkPubTri"
     /\ tri' = triS
     /\ AfterBulk
+    /\ seq' = IF RetryReads THEN seq + 1 ELSE seq
     /\ UNCHANGED <<disk, cstore, cstoreS, triS, fmap, fmapS, pending,
                    reindexReq, boot, todo, parsed, applied, edits, crashes,
                    reindexes>>
-    /\ NoCommit /\ UNCHANGED <<rpc, rsnap, rcand, rres, rtok>>
+    /\ NoCommit /\ UNCHANGED <<rpc, rsnap, rcand, rres, rtok, rseq>>
 
 \* With OneGeneration: one pointer swap publishes every store.
 BulkPubAll ==
@@ -276,7 +309,7 @@ BulkPubAll ==
     /\ Commit(parsed)
     /\ UNCHANGED <<disk, cstoreS, triS, fmapS, pending, reindexReq, boot, todo,
                    parsed, applied, edits, crashes, reindexes>>
-    /\ UNCHANGED <<rpc, rsnap, rcand, rres, rtok>>
+    /\ NoSeq /\ UNCHANGED <<rpc, rsnap, rcand, rres, rtok>>
 
 -----------------------------------------------------------------------------
 (* The writer: Batch (WatchPipeline::on_rebuild -> apply_file_changes)     *)
@@ -291,7 +324,7 @@ BatchBegin ==
     /\ wpc' = "batchApply"
     /\ UNCHANGED <<disk, cstore, tri, fmap, ready, watching, reindexReq, boot,
                    parsed, edits, crashes, reindexes>>
-    /\ NoCommit /\ UNCHANGED <<rpc, rsnap, rcand, rres, rtok>>
+    /\ NoCommit /\ NoSeq /\ UNCHANGED <<rpc, rsnap, rcand, rres, rtok>>
 
 \* One path of the batch. A gone path is removed; a new one is indexed; an
 \* indexed one whose bytes equal the content store's is left alone, else it
@@ -301,7 +334,7 @@ BatchApply ==
     /\ wpc = "batchApply" /\ todo # {}
     /\ \E f \in todo :
          LET v    == disk[f]
-             base == IF OneGeneration THEN cstoreS ELSE cstore
+             base == IF StagedContent THEN cstoreS ELSE cstore
              skip == f \in fmapS /\ v # Absent /\ v = base[f]
              nc   == IF skip THEN base ELSE [base EXCEPT ![f] = v]
          IN
@@ -312,33 +345,39 @@ BatchApply ==
               ELSE /\ triS' = [triS EXCEPT ![f] = v]
                    /\ fmapS' = IF v = Absent THEN fmapS \ {f}
                                ELSE fmapS \cup {f}
-         /\ IF OneGeneration
+         /\ IF StagedContent
               THEN /\ cstoreS' = nc /\ UNCHANGED cstore
               ELSE /\ cstore' = nc /\ UNCHANGED cstoreS
     /\ UNCHANGED <<disk, tri, fmap, ready, watching, pending, reindexReq, wpc,
                    boot, parsed, edits, crashes, reindexes>>
-    /\ NoCommit /\ UNCHANGED <<rpc, rsnap, rcand, rres, rtok>>
+    /\ NoCommit /\ NoSeq /\ UNCHANGED <<rpc, rsnap, rcand, rres, rtok>>
 
 \* As built, step 1 of 2: close the staging window (sub-indexes publish).
 BatchPubTri ==
     /\ wpc = "batchApply" /\ todo = {} /\ ~OneGeneration
     /\ tri' = triS
     /\ wpc' = "batchPubFmap"
+    /\ seq' = IF RetryReads THEN seq + 1 ELSE seq
     /\ Commit(applied)
     /\ UNCHANGED <<disk, cstore, cstoreS, triS, fmap, fmapS, ready, watching,
                    pending, reindexReq, boot, todo, parsed, applied, edits,
                    crashes, reindexes>>
-    /\ UNCHANGED <<rpc, rsnap, rcand, rres, rtok>>
+    /\ UNCHANGED <<rpc, rsnap, rcand, rres, rtok, rseq>>
 
 \* Step 2 of 2: publish_snapshot(file map).
+\* With RetryReads the batch's content becomes what the new file map
+\* reaches, and the commit closes.
 BatchPubFmap ==
     /\ wpc = "batchPubFmap"
     /\ fmap' = fmapS
     /\ wpc' = "idle"
-    /\ UNCHANGED <<disk, cstore, cstoreS, tri, triS, fmapS, ready, watching,
+    /\ IF RetryReads
+         THEN /\ cstore' = cstoreS /\ seq' = seq + 1
+         ELSE UNCHANGED <<cstore, seq>>
+    /\ UNCHANGED <<disk, cstoreS, tri, triS, fmapS, ready, watching,
                    pending, reindexReq, boot, todo, parsed, applied, edits,
                    crashes, reindexes>>
-    /\ NoCommit /\ UNCHANGED <<rpc, rsnap, rcand, rres, rtok>>
+    /\ NoCommit /\ UNCHANGED <<rpc, rsnap, rcand, rres, rtok, rseq>>
 
 \* With OneGeneration: one swap.
 BatchPubAll ==
@@ -349,7 +388,7 @@ BatchPubAll ==
     /\ UNCHANGED <<disk, cstoreS, triS, fmapS, ready, watching, pending,
                    reindexReq, boot, todo, parsed, applied, edits, crashes,
                    reindexes>>
-    /\ UNCHANGED <<rpc, rsnap, rcand, rres, rtok>>
+    /\ NoSeq /\ UNCHANGED <<rpc, rsnap, rcand, rres, rtok>>
 
 -----------------------------------------------------------------------------
 (* Queries: several clients of one server, lock-free readers.              *)
@@ -357,8 +396,13 @@ BatchPubAll ==
 \* The query pins the file snapshot. Every generation that could be the
 \* "current" one at this instant counts as seen: the committed one, and the
 \* one before it while a publish sequence is still in progress.
+\* With RetryReads a query does not start while a commit publishes
+\* (read_one_generation yields until publish_seq_ is even) and remembers
+\* the sequence number it started at.
 QueryBegin(r) ==
     /\ ready /\ rpc[r] = "idle"
+    /\ RetryReads => seq % 2 = 0
+    /\ rseq' = [rseq EXCEPT ![r] = seq]
     /\ rseen' = [rseen EXCEPT ![r] =
                    IF wpc \in Publishing THEN {prev, committed} ELSE {committed}]
     /\ rtok' = [rtok EXCEPT ![r] = TokenOnDisk]
@@ -373,7 +417,7 @@ QueryBegin(r) ==
               /\ UNCHANGED <<rcand, rres>>
     /\ UNCHANGED <<disk, cstore, cstoreS, tri, triS, fmap, fmapS, ready,
                    watching, pending, reindexReq, wpc, boot, todo, parsed,
-                   applied, committed, prev, edits, crashes, reindexes>>
+                   applied, committed, prev, seq, edits, crashes, reindexes>>
 
 \* find_candidate_files: the trigram/postings narrowing.
 QueryCandidates(r) ==
@@ -382,26 +426,29 @@ QueryCandidates(r) ==
     /\ rpc' = [rpc EXCEPT ![r] = "verify"]
     /\ UNCHANGED <<disk, cstore, cstoreS, tri, triS, fmap, fmapS, ready,
                    watching, pending, reindexReq, wpc, boot, todo, parsed,
-                   applied, committed, prev, edits, crashes, reindexes>>
-    /\ UNCHANGED <<rsnap, rres, rseen, rtok>>
+                   applied, committed, prev, seq, edits, crashes, reindexes>>
+    /\ UNCHANGED <<rsnap, rres, rseen, rtok, rseq>>
 
-\* The content check on every candidate.
+\* The content check on every candidate. With RetryReads a query whose
+\* sequence number moved since it began discards its answer and starts
+\* again (back to idle; QueryBegin is the retry).
 QueryVerify(r) ==
     /\ rpc[r] = "verify"
     /\ rres' = [rres EXCEPT ![r] = {f \in rcand[r] : cstore[f] = Tok}]
-    /\ rpc' = [rpc EXCEPT ![r] = "done"]
+    /\ rpc' = [rpc EXCEPT ![r] =
+                  IF RetryReads /\ seq # rseq[r] THEN "idle" ELSE "done"]
     /\ UNCHANGED <<disk, cstore, cstoreS, tri, triS, fmap, fmapS, ready,
                    watching, pending, reindexReq, wpc, boot, todo, parsed,
-                   applied, committed, prev, edits, crashes, reindexes>>
-    /\ UNCHANGED <<rsnap, rcand, rseen, rtok>>
+                   applied, committed, prev, seq, edits, crashes, reindexes>>
+    /\ UNCHANGED <<rsnap, rcand, rseen, rtok, rseq>>
 
 QueryEnd(r) ==
     /\ rpc[r] = "done"
     /\ rpc' = [rpc EXCEPT ![r] = "idle"]
     /\ UNCHANGED <<disk, cstore, cstoreS, tri, triS, fmap, fmapS, ready,
                    watching, pending, reindexReq, wpc, boot, todo, parsed,
-                   applied, committed, prev, edits, crashes, reindexes>>
-    /\ UNCHANGED <<rsnap, rcand, rres, rseen, rtok>>
+                   applied, committed, prev, seq, edits, crashes, reindexes>>
+    /\ UNCHANGED <<rsnap, rcand, rres, rseen, rtok, rseq>>
 
 -----------------------------------------------------------------------------
 
