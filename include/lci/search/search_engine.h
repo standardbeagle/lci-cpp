@@ -185,6 +185,12 @@ class SearchEngine {
   private:
     MasterIndex& index_;
     const SynonymTable& synonyms_;
+
+    /// The single-pattern search against whatever generation it reads;
+    /// search() runs it inside MasterIndex::read_one_generation.
+    std::vector<SearchResult> search_one_generation(
+        const std::string& pattern, const SearchOptions& options,
+        SearchStats* stats) const;
     ContextExtractor context_extractor_;
 
     /// Finds literal matches in file content.

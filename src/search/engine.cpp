@@ -577,6 +577,19 @@ struct DirHistogram {
 std::vector<SearchResult> SearchEngine::search(
     const std::string& pattern, const SearchOptions& options,
     SearchStats* stats) const {
+    // Every store the search reads comes from one index generation: a run
+    // that overlapped a commit runs again (MasterIndex::read_one_generation),
+    // starting from the caller's stats.
+    const SearchStats caller_stats = stats != nullptr ? *stats : SearchStats{};
+    return index_.read_one_generation([&] {
+        if (stats != nullptr) *stats = caller_stats;
+        return search_one_generation(pattern, options, stats);
+    });
+}
+
+std::vector<SearchResult> SearchEngine::search_one_generation(
+    const std::string& pattern, const SearchOptions& options,
+    SearchStats* stats) const {
 
     if (pattern.empty() || pattern.size() > kMaxSearchPatternBytes) {
         // Fail fast with a distinguishable signal. An empty result vector on

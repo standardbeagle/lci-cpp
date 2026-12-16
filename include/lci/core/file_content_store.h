@@ -232,6 +232,9 @@ class FileContentStore {
     /// once the new generation's snapshot is live.
     void retain_only(const absl::flat_hash_set<FileID>& keep);
 
+    /// Removes the entries with these ids (one snapshot publish for all).
+    void erase_ids(const absl::flat_hash_set<FileID>& drop);
+
     /// Removes all files from the store. FileID assignment is NOT reset:
     /// ids are monotonic for the lifetime of the store, so a stale FileID
     /// held across a clear/reindex can never alias a different file's

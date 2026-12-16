@@ -88,11 +88,13 @@ std::vector<SearchResult> MasterIndex::search_with_options(
 
     // Pin once: the candidate list and every id->path lookup in the scan
     // read the same generation, and the sorted id vector is used in place
-    // instead of copied.
-    auto file_snap = load_snapshot();
-    if (file_snap->searchable_ids.empty()) return {};
-
-    auto results = execute_search(pattern, file_snap, opts);
+    // instead of copied. The trigram narrowing and the content check read
+    // their own stores, so the whole scan runs in read_one_generation.
+    auto results = read_one_generation([&]() -> std::vector<SearchResult> {
+        auto file_snap = load_snapshot();
+        if (file_snap->searchable_ids.empty()) return {};
+        return execute_search(pattern, file_snap, opts);
+    });
     search_count_.fetch_add(1, std::memory_order_relaxed);
     return results;
 }

@@ -1135,7 +1135,7 @@ TEST(MasterIndexTest, UpdateFileReparsesSymbols) {
 }
 
 // Pins the live-/reindex FileID aliasing fix: FileIDs are monotonic across
-// generations and path-stable, so a stale FileID held from the previous
+// generations and an unchanged file keeps its id, so a stale FileID held from the previous
 // generation either resolves to its OWN file's content or to nothing —
 // never to a different file. Before the fix, index_directory cleared the
 // content store (resetting the id counter), so during and after a reindex
@@ -1222,6 +1222,117 @@ TEST(MasterIndexTest, ReindexKeepsPriorSnapshotReadableUntilPublish) {
         << "the reindex published a generation before it committed";
     EXPECT_EQ(mi.snapshot_publish_count(), publishes_before + 1)
         << "a reindex must publish exactly one snapshot";
+}
+
+// -- One generation per search (models/README.md F2) ---------------------------
+
+SearchOptions literal_search() {
+    SearchOptions opts;
+    opts.max_results = 50;
+    return opts;
+}
+
+std::vector<std::string> hit_files(const std::vector<SearchResult>& results) {
+    std::set<std::string> files;
+    for (const auto& r : results) {
+        files.insert(std::filesystem::path(r.path).filename().string());
+    }
+    return {files.begin(), files.end()};
+}
+
+// A bulk run loads every file's bytes as it scans, before the run commits. A
+// search during the run narrows with the published (old) trigrams; it must
+// verify against the bytes those trigrams came from. It used to verify
+// against the new bytes, so text that moved from a.go to b.go was found in
+// neither file while the run was in flight.
+TEST(MasterIndexTest, TokenThatMovedIsFoundWhileTheReindexRuns) {
+    TempDir dir;
+    dir.write_file("a.go", "package main\n// MOVINGTOKEN lives here\n");
+    dir.write_file("c.go", "package main\nfunc Other() {}\n");
+
+    Config cfg = make_default_config();
+    cfg.project.root = dir.path().string();
+    MasterIndex mi(cfg);
+    ASSERT_TRUE(mi.index_directory(dir.path().string()));
+    ASSERT_EQ(hit_files(mi.search_with_options("MOVINGTOKEN", literal_search())),
+              std::vector<std::string>{"a.go"});
+
+    dir.write_file("a.go", "package main\n// the token moved away\n");
+    dir.write_file("b.go", "package main\n// MOVINGTOKEN lives here now\n");
+
+    std::vector<std::string> mid_run;
+    mi.set_post_parse_hook([&] {
+        mid_run = hit_files(mi.search_with_options("MOVINGTOKEN", literal_search()));
+    });
+    ASSERT_TRUE(mi.index_directory(dir.path().string()));
+    mi.set_post_parse_hook(nullptr);
+
+    EXPECT_EQ(mid_run, std::vector<std::string>{"a.go"})
+        << "a search during the run must answer from the old generation";
+    EXPECT_EQ(hit_files(mi.search_with_options("MOVINGTOKEN", literal_search())),
+              std::vector<std::string>{"b.go"});
+}
+
+// Searches running while commits publish, through bulk runs and watch-style
+// batches, each moving the token between two files. Every answer must be one
+// whole generation's: a.go or b.go, never neither and never both.
+TEST(MasterIndexTest, SearchesAcrossCommitsSeeOneGenerationEach) {
+    TempDir dir;
+    for (int i = 0; i < 40; ++i) {
+        dir.write_file("f" + std::to_string(i) + ".go",
+                       "package main\nfunc F" + std::to_string(i) + "() {}\n");
+    }
+    const std::string with = "package main\n// SWAPTOKEN here\n";
+    const std::string without = "package main\n// nothing here\n";
+    dir.write_file("a.go", with);
+    dir.write_file("b.go", without);
+
+    Config cfg = make_default_config();
+    cfg.project.root = dir.path().string();
+    MasterIndex mi(cfg);
+    ASSERT_TRUE(mi.index_directory(dir.path().string()));
+
+    std::atomic<bool> stop{false};
+    std::atomic<int> searches{0};
+    std::atomic<int> bad{0};
+    std::mutex bad_mu;
+    std::vector<std::string> first_bad;
+    std::vector<std::thread> readers;
+    for (int r = 0; r < 4; ++r) {
+        readers.emplace_back([&] {
+            while (!stop.load(std::memory_order_acquire)) {
+                auto files = hit_files(mi.search_with_options("SWAPTOKEN", literal_search()));
+                searches.fetch_add(1, std::memory_order_relaxed);
+                if (files.size() != 1) {
+                    if (bad.fetch_add(1) == 0) {
+                        std::lock_guard lock(bad_mu);
+                        first_bad = files;
+                    }
+                }
+            }
+        });
+    }
+
+    const std::string a = (dir.path() / "a.go").string();
+    const std::string b = (dir.path() / "b.go").string();
+    for (int round = 0; round < 30; ++round) {
+        const bool to_b = round % 2 == 0;
+        dir.write_file("a.go", to_b ? without : with);
+        dir.write_file("b.go", to_b ? with : without);
+        if (round % 3 == 0) {
+            EXPECT_TRUE(mi.index_directory(dir.path().string()));
+        } else {
+            FileChangeBatch batch;
+            batch.indexed = {a, b};
+            mi.apply_file_changes(batch);
+        }
+    }
+    stop.store(true, std::memory_order_release);
+    for (auto& t : readers) t.join();
+
+    EXPECT_GT(searches.load(), 0);
+    EXPECT_EQ(bad.load(), 0) << "a search answered " << first_bad.size()
+                             << " files: not one generation's answer";
 }
 
 // Root cause 2: after request_stop the partially drained buffer was still
