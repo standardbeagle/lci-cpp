@@ -13,6 +13,7 @@
 #include <set>
 #include <sstream>
 #include <string>
+#include <thread>
 
 #include <nlohmann/json.hpp>
 
@@ -4626,6 +4627,101 @@ TEST(GrepFiltersApplyPathFilters, InvalidRegexThrowsInsteadOfPassingAll) {
     EXPECT_THROW(gf::apply_path_filters(rows, "(", ""), std::invalid_argument);
     EXPECT_EQ(gf::apply_path_filters(rows, "", "^src/").size(), 1u);
 }
+
+#ifndef _WIN32
+// -- A server that is still indexing (models/README.md F4, F5, F6) -----------
+//
+// `lci server --daemon` with LCI_DEBUG_INDEX_DELAY_MS holds the startup build
+// back, so each test meets a listening server whose index is not ready.
+
+class CliIndexingServerTest : public ::testing::Test {
+  protected:
+    std::filesystem::path lci_bin;
+    std::filesystem::path root;
+
+    void SetUp() override {
+        lci_bin = lci::test::lci_binary_path();
+        ASSERT_TRUE(std::filesystem::exists(lci_bin)) << lci_bin;
+        root = lci::test::unique_temp_dir("lci_cli_indexing_");
+        std::filesystem::create_directories(root);
+        write_corpus_file(root, "a.go",
+                          "package a\n\nfunc HelloIndexing() {}\n");
+    }
+
+    void TearDown() override {
+        ::unsetenv("LCI_DEBUG_INDEX_DELAY_MS");
+        shutdown_lci_server(lci_bin, root);
+        std::error_code ec;
+        std::filesystem::remove_all(root, ec);
+    }
+
+    // Starts a daemon whose index build is held back by `delay_ms`, and
+    // waits until its socket answers.
+    void start_delayed_daemon(int delay_ms) {
+        ::setenv("LCI_DEBUG_INDEX_DELAY_MS", std::to_string(delay_ms).c_str(), 1);
+        std::string out;
+        ASSERT_EQ(run_cli_merged(lci_bin,
+                                 {"server", "--daemon", "-r", root.string()},
+                                 out),
+                  0)
+            << out;
+        ::unsetenv("LCI_DEBUG_INDEX_DELAY_MS");
+        Client client(get_socket_path_for_root(root.string()));
+        const auto deadline =
+            std::chrono::steady_clock::now() + std::chrono::seconds(30);
+        while (!client.is_server_running() &&
+               std::chrono::steady_clock::now() < deadline) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        }
+        ASSERT_TRUE(client.is_server_running());
+    }
+};
+
+// F4: `lci status` asked /stats first, which answers 503 while the index
+// builds, and exited 1 instead of reporting the indexing server.
+TEST_F(CliIndexingServerTest, StatusReportsAServerThatIsStillIndexing) {
+    start_delayed_daemon(8000);
+    std::string out;
+    ASSERT_EQ(run_cli_merged(lci_bin, {"status", "--json", "-r", root.string()},
+                             out),
+              0)
+        << out;
+    const auto report = nlohmann::json::parse(out);
+    EXPECT_EQ(report.value("ready", true), false) << out;
+    EXPECT_EQ(report.value("status", ""), "indexing") << out;
+}
+
+// F6: a query that found the server still indexing failed with 503; only a
+// query that started the server waited for its index.
+TEST_F(CliIndexingServerTest, QueryWaitsForAServerThatIsStillIndexing) {
+    start_delayed_daemon(3000);
+    std::string out;
+    ASSERT_EQ(run_cli_merged(lci_bin,
+                             {"search", "HelloIndexing", "-r", root.string()},
+                             out),
+              0)
+        << out;
+    EXPECT_NE(out.find("HelloIndexing"), std::string::npos) << out;
+}
+
+// F5: a second `lci server --daemon` for a served root printed "starting"
+// and exited 0, and its failed start removed the live server's socket.
+TEST_F(CliIndexingServerTest, SecondServerForAServedRootIsRefused) {
+    start_delayed_daemon(0);
+    std::string out;
+    EXPECT_NE(run_cli_merged(lci_bin,
+                             {"server", "--daemon", "-r", root.string()}, out),
+              0)
+        << out;
+    EXPECT_NE(out.find("already serving"), std::string::npos) << out;
+
+    // The live server is still reachable at its socket.
+    std::this_thread::sleep_for(std::chrono::milliseconds(500));
+    Client client(get_socket_path_for_root(root.string()));
+    EXPECT_TRUE(client.is_server_running());
+    EXPECT_TRUE(std::filesystem::exists(get_socket_path_for_root(root.string())));
+}
+#endif  // _WIN32
 
 }  // namespace
 }  // namespace cli
