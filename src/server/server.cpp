@@ -737,6 +737,19 @@ bool IndexServer::start() {
             return;
         }
 
+        // Record which inode we bound, at once, so shutdown unlinks OUR
+        // socket and only ours: a restart race can put a successor server's
+        // freshly bound socket at the same path before this server's
+        // teardown reaches the unlink, and a server that never bound must
+        // not unlink at all.
+        {
+            struct stat st{};
+            if (::stat(sock.c_str(), &st) == 0) {
+                bound_socket_ino_.store(static_cast<uint64_t>(st.st_ino),
+                                        std::memory_order_release);
+            }
+        }
+
         // The socket mode is the only guard keeping other local users off
         // this server (the socket lives in a world-writable temp dir). If it
         // cannot be restricted, refuse to serve rather than silently serving
@@ -748,16 +761,6 @@ bool IndexServer::start() {
             running_.store(false, std::memory_order_release);
             listener_bind_failed_.store(true, std::memory_order_release);
             return;
-        }
-
-        // Record which inode we bound so shutdown only unlinks OUR socket:
-        // a restart race can put a successor server's freshly bound socket
-        // at the same path before this server's teardown reaches the
-        // unlink.
-        struct stat st{};
-        if (::stat(sock.c_str(), &st) == 0) {
-            bound_socket_ino_.store(static_cast<uint64_t>(st.st_ino),
-                                    std::memory_order_release);
         }
 
         svr_.listen_after_bind();
@@ -847,17 +850,19 @@ bool IndexServer::shutdown_locked() {
     }
 
 #ifndef _WIN32
-    // Remove the socket file (Unix domain socket only) — but only if the
-    // path still holds the inode this server bound. During a stale-server
-    // restart a successor can bind the same path before this teardown runs;
-    // unlinking blindly would orphan the successor (running but
-    // unreachable).
+    // Remove the socket file (Unix domain socket only) — but only if this
+    // server bound one and the path still holds that inode. During a
+    // stale-server restart a successor can bind the same path before this
+    // teardown runs; unlinking blindly would orphan the successor (running
+    // but unreachable). A server that never bound (its start was refused
+    // because another server holds the path) owns no socket file: removing
+    // the path then orphaned the live server (models/README.md F5).
     {
         const std::string sock = socket_path();
         struct stat st{};
         const uint64_t bound = bound_socket_ino_.load(std::memory_order_acquire);
-        if (::stat(sock.c_str(), &st) == 0 &&
-            (bound == 0 || static_cast<uint64_t>(st.st_ino) == bound)) {
+        if (bound != 0 && ::stat(sock.c_str(), &st) == 0 &&
+            static_cast<uint64_t>(st.st_ino) == bound) {
             std::error_code ec;
             std::filesystem::remove(sock, ec);
         }
