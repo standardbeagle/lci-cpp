@@ -77,8 +77,8 @@ when an lci server for the root is still running with neither. Naming an orphan 
 `/proc` for the driver's own processes, because no public surface can show one; it only names
 a state the model does not have, so it can fail a step and never make one pass.
 
-`lci status --json` would be the natural observation, but it fails while the server indexes
-(F4 below), so the state comes from the HTTP API and `lci status` has its own reproduction.
+The state comes from the HTTP API rather than `lci status --json`, which failed while the
+server indexed until F4 was fixed; `lci status` has its own reproduction.
 
 | action | performed by | refused with |
 |---|---|---|
@@ -208,6 +208,14 @@ Fixed:
 - F1: the server starts the watch pipeline before the startup build reads the tree, and a watch
   batch waits out a running bulk build before it plans (`WatchPipeline::on_rebuild`).
   `as-built-updates.cfg` holds. Test: `ServerLifecycleTest.EditDuringStartupBuildReachesTheIndex`.
+- F4: `lci status` reads `/status` first and reports an indexing server (`"status": "indexing"`,
+  exit 0). Test: `CliIndexingServerTest.StatusReportsAServerThatIsStillIndexing`.
+- F5: `lci server` (daemon or foreground) refuses a root whose socket already answers ("already
+  serving", exit 1), and a server tears down only a socket it bound. Tests:
+  `CliIndexingServerTest.SecondServerForAServedRootIsRefused`,
+  `ServerLifecycleTest.RefusedStartLeavesTheLiveSocketInPlace`.
+- F6: a command that needs the index waits for a live server's index as it does for one it
+  starts. Test: `CliIndexingServerTest.QueryWaitsForAServerThatIsStillIndexing`.
 - F3: the server holds its search engine in an RCU slot (`AtomicSharedPtr`); a search keeps the
   engine it loaded alive for the whole call. Test:
   `ServerLifecycleTest.SearchesSurviveReindexReplacingTheEngine` (an overlap is a use after free
