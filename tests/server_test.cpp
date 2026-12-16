@@ -2248,8 +2248,10 @@ TEST(ServerLifecycleTest, SearchesSurviveReindexReplacingTheEngine) {
                             "application/json");
         ASSERT_TRUE(res);
         ASSERT_EQ(res->status, 200);
+        // Generous: under TSan, 300 files reindexed beside four searchers
+        // took over 20 s.
         EXPECT_TRUE(wait_until([&] { return server.is_ready(); },
-                               std::chrono::milliseconds(20000)));
+                               std::chrono::milliseconds(120000)));
     }
     stop.store(true, std::memory_order_release);
     for (auto& t : searchers) t.join();
