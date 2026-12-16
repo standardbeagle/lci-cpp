@@ -150,10 +150,14 @@ void FileContentSnapshot::rebuild_indices() {
     path_index.clear();
     id_index.reserve(entries.size());
     path_index.reserve(entries.size());
+    // A path can have more than one entry while an older generation still
+    // refers to its old bytes (see FileContentStore::add_file). The path
+    // index names the newest: the highest FileID, since ids only grow.
     for (size_t i = 0; i < entries.size(); ++i) {
         const auto& e = *entries[i];
         id_index[e.file_id] = i;
-        path_index[std::string_view(e.path)] = i;
+        auto [it, inserted] = path_index.try_emplace(std::string_view(e.path), i);
+        if (!inserted && entries[it->second]->file_id < e.file_id) it->second = i;
     }
 }
 
@@ -448,45 +452,27 @@ FileID FileContentStore::add_file(const std::string& path, std::string_view cont
         }
     }
 
-    FileID file_id;
-    if (existing_id != 0) {
-        file_id = existing_id;
-        // O(1) lookup of old entry via id_index; replace content in place.
-        // Position is preserved so id_index / path_index stay valid.
-        auto map_it = snap->id_index.find(file_id);
-        if (map_it != snap->id_index.end()) {
-            // Copy-on-write: entries are shared with older snapshots, so
-            // replace the pointer with a fresh Entry instead of writing
-            // through the shared one. Position is preserved, and the
-            // path_index view stays valid (it now points into the NEW
-            // entry's path after the map update below).
-            const auto& old_entry = snap->entries[map_it->second];
-            current_memory_.fetch_sub(estimate_memory(*old_entry->content),
-                                      std::memory_order_relaxed);
-            auto fc = make_file_content(file_id, content);
-            current_memory_.fetch_add(estimate_memory(*fc),
-                                      std::memory_order_relaxed);
-            auto fresh = std::make_shared<FileContentSnapshot::Entry>(
-                FileContentSnapshot::Entry{file_id, path, std::move(fc)});
-            snap->path_index.erase(std::string_view(old_entry->path));
-            snap->path_index[std::string_view(fresh->path)] =
-                map_it->second;
-            snap->entries[map_it->second] = std::move(fresh);
-        }
-        // Re-indexed file: drop its stale LRU entry before re-appending so
-        // access_order stays duplicate-free. Duplicates would both grow the
-        // vector without bound and double-count the file during eviction.
-        snap->access_order.erase(
-            std::remove(snap->access_order.begin(), snap->access_order.end(), file_id),
-            snap->access_order.end());
-    } else {
-        file_id = static_cast<FileID>(next_id_.fetch_add(1, std::memory_order_relaxed) + 1);
+    // New bytes always get a new FileID, also for a path the store already
+    // holds. The old entry stays, under its old id, until the index
+    // generation that refers to it is replaced (MasterIndex prunes it after
+    // the publish: retain_only, invalidate_file_by_id). Readers of that
+    // generation resolve the old id to the bytes it was indexed from, never
+    // to bytes a later generation is still being built from: a search that
+    // narrowed with the old trigrams and verified against new bytes found
+    // text that moved between files in neither (models/README.md F2). The
+    // path index moves to the new entry at once.
+    const FileID file_id =
+        static_cast<FileID>(next_id_.fetch_add(1, std::memory_order_relaxed) + 1);
+    {
         auto fc = make_file_content(file_id, content);
         int64_t new_size = estimate_memory(*fc);
         current_memory_.fetch_add(new_size, std::memory_order_relaxed);
         size_t new_pos = snap->entries.size();
         auto entry = std::make_shared<FileContentSnapshot::Entry>(
             FileContentSnapshot::Entry{file_id, path, std::move(fc)});
+        // Erase first: the key must view the new entry's path, which
+        // outlives the old entry once that is pruned.
+        snap->path_index.erase(std::string_view(entry->path));
         snap->path_index[std::string_view(entry->path)] = new_pos;
         snap->entries.push_back(std::move(entry));
         snap->id_index[file_id] = new_pos;
@@ -529,37 +515,19 @@ std::vector<FileID> FileContentStore::batch_add_files(
             }
         }
 
-        FileID file_id;
-        if (existing_id != 0) {
-            file_id = existing_id;
-            // O(1) lookup; replace in place to keep index positions stable.
-            auto map_it = snap->id_index.find(file_id);
-            if (map_it != snap->id_index.end()) {
-                // Copy-on-write (see add_file): never write through a
-                // shared entry.
-                const auto& old_entry = snap->entries[map_it->second];
-                total_delta -= estimate_memory(*old_entry->content);
-                auto fc = make_file_content(file_id, content);
-                total_delta += estimate_memory(*fc);
-                auto fresh = std::make_shared<FileContentSnapshot::Entry>(
-                    FileContentSnapshot::Entry{file_id, path, std::move(fc)});
-                snap->path_index.erase(std::string_view(old_entry->path));
-                snap->path_index[std::string_view(fresh->path)] =
-                    map_it->second;
-                snap->entries[map_it->second] = std::move(fresh);
-            }
-            // Re-indexed file: drop its stale LRU entry (see add_file).
-            snap->access_order.erase(
-                std::remove(snap->access_order.begin(), snap->access_order.end(), file_id),
-                snap->access_order.end());
-        } else {
-            file_id = static_cast<FileID>(next_id_.fetch_add(1, std::memory_order_relaxed) + 1);
+        // New bytes get a new FileID, also for a known path (see add_file).
+        const FileID file_id = static_cast<FileID>(
+            next_id_.fetch_add(1, std::memory_order_relaxed) + 1);
+        {
             auto fc = make_file_content(file_id, content);
             total_delta += estimate_memory(*fc);
             size_t new_pos = snap->entries.size();
             auto entry = std::make_shared<FileContentSnapshot::Entry>(
                 FileContentSnapshot::Entry{file_id, path, std::move(fc)});
-            snap->path_index[std::string_view(entry->path)] = new_pos;
+            // Erase first: the key must view the new entry's path, which
+        // outlives the old entry once that is pruned.
+        snap->path_index.erase(std::string_view(entry->path));
+        snap->path_index[std::string_view(entry->path)] = new_pos;
             snap->entries.push_back(std::move(entry));
             snap->id_index[file_id] = new_pos;
         }
@@ -649,6 +617,32 @@ void FileContentStore::retain_only(const absl::flat_hash_set<FileID>& keep) {
     snap->access_order.erase(
         std::remove_if(snap->access_order.begin(), snap->access_order.end(),
                        [&](FileID id) { return !keep.contains(id); }),
+        snap->access_order.end());
+
+    snap->rebuild_indices();
+    current_memory_.fetch_sub(freed, std::memory_order_relaxed);
+    snapshot_.store(std::move(snap), std::memory_order_release);
+}
+
+void FileContentStore::erase_ids(const absl::flat_hash_set<FileID>& drop) {
+    if (drop.empty()) return;
+    std::lock_guard<std::mutex> write_lock(write_mu_);
+
+    auto snap = std::make_shared<FileContentSnapshot>(*load_snapshot());
+    int64_t freed = 0;
+    auto new_end = std::remove_if(
+        snap->entries.begin(), snap->entries.end(),
+        [&](const std::shared_ptr<const FileContentSnapshot::Entry>& ep) {
+            if (!drop.contains(ep->file_id)) return false;
+            freed += estimate_memory(*ep->content);
+            return true;
+        });
+    if (new_end == snap->entries.end()) return;
+    snap->entries.erase(new_end, snap->entries.end());
+
+    snap->access_order.erase(
+        std::remove_if(snap->access_order.begin(), snap->access_order.end(),
+                       [&](FileID id) { return drop.contains(id); }),
         snap->access_order.end());
 
     snap->rebuild_indices();

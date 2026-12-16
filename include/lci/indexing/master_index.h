@@ -5,6 +5,7 @@
 #include <functional>
 #include <memory>
 #include <mutex>
+#include <thread>
 #include <optional>
 #include <string>
 #include <vector>
@@ -144,6 +145,35 @@ class MasterIndex {
     bool clear();
 
     // -- Lock-free reads ------------------------------------------------------
+
+    /// Runs `read` so that everything it reads comes from one index
+    /// generation. The stores (file snapshot, trigram/postings/references/
+    /// symbols, file content) publish one after another, so a read that
+    /// overlaps a commit could take its candidates from one generation and
+    /// its file map or bytes from the next (models/README.md F2). Every
+    /// commit is bracketed by publish_seq_ (odd while it publishes), and a
+    /// read that saw it move runs again; while a commit is mid-publish the
+    /// read waits for it. Lock-free: no reader takes a mutex, and a commit is
+    /// a few pointer swaps. `read` must have no side effect it cannot repeat.
+    template <typename Read>
+    auto read_one_generation(Read&& read) const -> decltype(read()) {
+        for (;;) {
+            const uint64_t before = publish_seq_.load(std::memory_order_seq_cst);
+            if ((before & 1U) != 0U) {
+                std::this_thread::yield();
+                continue;
+            }
+            auto result = read();
+            if (publish_seq_.load(std::memory_order_seq_cst) == before) {
+                return result;
+            }
+        }
+    }
+
+    /// Commits so far (each moves publish_seq_ by two). For tests.
+    uint64_t generation_commit_count() const {
+        return publish_seq_.load(std::memory_order_acquire) / 2;
+    }
 
     /// Returns the current file snapshot for lock-free reads.
     std::shared_ptr<const FileSnapshot> load_snapshot() const;
@@ -408,6 +438,13 @@ class MasterIndex {
     std::atomic<int64_t> indexing_time_ns_{0};
     mutable std::atomic<int64_t> search_count_{0};
     std::atomic<uint64_t> snapshot_publish_count_{0};
+    // Odd while a commit publishes its stores; see read_one_generation.
+    std::atomic<uint64_t> publish_seq_{0};
+    // Content ids an incremental write replaced or removed. Their bytes stay
+    // readable until the commit that drops them from the index has
+    // published; prune_retired_content() then frees them. Writers only,
+    // under bulk_mu_.
+    std::vector<FileID> retired_content_ids_;
 
     // Cancellation. `stop_requested_` is the persistent user-visible
     // signal forwarded into the active `Pipeline`. `active_pipeline_` is
@@ -437,6 +474,20 @@ class MasterIndex {
     /// Computes the snapshot's derived views and publishes it. Every
     /// snapshot store goes through here so no publish path can forget one.
     void publish_snapshot(std::shared_ptr<FileSnapshot> snap);
+
+    class CommitBracket;
+    class StagedWrite;
+    void commit_staged_write(std::shared_ptr<FileSnapshot> work);
+    /// Queues a content id to free once the current write has committed.
+    void retire_content(FileID id);
+
+    /// Brackets a commit's publishes for read_one_generation.
+    void begin_commit() { publish_seq_.fetch_add(1, std::memory_order_seq_cst); }
+    void end_commit() { publish_seq_.fetch_add(1, std::memory_order_seq_cst); }
+
+    /// Frees the content of retired_content_ids_. Call after the commit
+    /// that stopped referring to them has published.
+    void prune_retired_content();
 
     /// Literal search over `file_snap`'s searchable files, in ascending
     /// FileID order, stopping once options.max_results rows are collected.

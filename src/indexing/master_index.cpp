@@ -156,6 +156,76 @@ std::string MasterIndex::reload_evicted_content(const FileSnapshot& snap,
     return bytes;
 }
 
+// -- Commits -------------------------------------------------------------------
+
+// Brackets one commit's publishes for read_one_generation. The end runs on
+// unwind too: a commit that throws mid-publish must not leave publish_seq_
+// odd, or every reader would wait forever.
+class MasterIndex::CommitBracket {
+  public:
+    explicit CommitBracket(MasterIndex& index) : index_(index) {
+        index_.begin_commit();
+    }
+    ~CommitBracket() { index_.end_commit(); }
+    CommitBracket(const CommitBracket&) = delete;
+    CommitBracket& operator=(const CommitBracket&) = delete;
+
+  private:
+    MasterIndex& index_;
+};
+
+void MasterIndex::prune_retired_content() {
+    if (retired_content_ids_.empty()) return;
+    absl::flat_hash_set<FileID> drop(retired_content_ids_.begin(),
+                                     retired_content_ids_.end());
+    retired_content_ids_.clear();
+    file_content_store_->erase_ids(drop);
+}
+
+// Publishes an incremental write staged under set_write_staging(true): the
+// sub-indexes and the file snapshot as one commit, then frees the content
+// the write retired.
+void MasterIndex::commit_staged_write(std::shared_ptr<FileSnapshot> work) {
+    {
+        CommitBracket commit(*this);
+        set_write_staging(false);
+        if (work) publish_snapshot(std::move(work));
+    }
+    prune_retired_content();
+}
+
+void MasterIndex::retire_content(FileID id) {
+    if (id != FileID{0}) retired_content_ids_.push_back(id);
+}
+
+// An incremental write's staging window: opened on construction; commit()
+// publishes it as one generation. A write that throws before commit()
+// closes the windows without publishing the file snapshot, so a
+// half-written file stays invisible, and its retired content stays (the
+// published generation may still refer to it).
+class MasterIndex::StagedWrite {
+  public:
+    explicit StagedWrite(MasterIndex& index) : index_(&index) {
+        index_->set_write_staging(true);
+    }
+    ~StagedWrite() {
+        if (index_ != nullptr) {
+            index_->set_write_staging(false);
+            index_->retired_content_ids_.clear();
+        }
+    }
+    void commit(std::shared_ptr<FileSnapshot> work) {
+        MasterIndex* index = index_;
+        index_ = nullptr;
+        index->commit_staged_write(std::move(work));
+    }
+    StagedWrite(const StagedWrite&) = delete;
+    StagedWrite& operator=(const StagedWrite&) = delete;
+
+  private:
+    MasterIndex* index_;
+};
+
 // -- Bulk indexing mode toggle ------------------------------------------------
 
 void MasterIndex::set_bulk_indexing(bool enabled) {
@@ -231,11 +301,13 @@ bool MasterIndex::index_directory(const std::string& root) {
     // front, which is why the live server answered "symbol not found" for
     // the whole duration of a reindex.
     //
-    // The file content store is deliberately left alone: queries against
-    // the still-published old snapshot resolve FileIDs through it, and
-    // FileIDs are path-stable, so surviving files keep their ids and their
-    // content stays readable throughout. Prior-generation-only entries are
-    // pruned after the new snapshot is published -- see retain_only below.
+    // The file content store is not staged: the scan loads bytes into it as
+    // it reads them. Queries against the still-published old snapshot
+    // resolve FileIDs through it, so an unchanged file keeps its id and a
+    // changed one is loaded under a NEW id (FileContentStore::add_file); the
+    // old id keeps the bytes the old generation was built from for the
+    // whole run. Prior-generation-only entries are pruned after the new
+    // snapshot is published -- see retain_only below.
     set_bulk_indexing(true);
     bulk_window_open = true;
 
@@ -366,13 +438,23 @@ bool MasterIndex::index_directory(const std::string& root) {
     // generations, where the clear()s above would silently clobber it and
     // diverge state across indexes. Lock order is bulk_mu_ -> snapshot_mu_
     // everywhere; no path takes snapshot_mu_ and then bulk_mu_.
-    publish_snapshot(std::move(new_snapshot));
+    //
+    // The file snapshot and the staged sub-indexes publish as one commit
+    // (read_one_generation): a search sees the old generation or the new
+    // one, never the new file map over the old trigrams.
+    {
+        CommitBracket commit(*this);
+        publish_snapshot(std::move(new_snapshot));
+        set_bulk_indexing(false);
+        bulk_window_open = false;
+    }
 
     // New generation is live: drop content entries that did not survive it
-    // (deleted files, load/binary failures, and — on the very first build —
-    // nothing). Doing this AFTER publish keeps the whole run window free of
-    // FileID aliasing: a stale id either resolves to its own (possibly
-    // refreshed) file's content or to nothing, never to a different file.
+    // (deleted files, the old bytes of changed files, load/binary failures,
+    // and — on the very first build — nothing). Changed files were loaded
+    // under new ids (FileContentStore::add_file), so until this point a
+    // reader of the old generation still resolves every old id to the bytes
+    // it was indexed from.
     {
         absl::flat_hash_set<FileID> keep;
         keep.reserve(integrated_files.size());
@@ -384,9 +466,6 @@ bool MasterIndex::index_directory(const std::string& root) {
                            std::memory_order_release);
     total_files_.store(static_cast<int64_t>(progress.total_files),
                        std::memory_order_release);
-
-    set_bulk_indexing(false);
-    bulk_window_open = false;
 
 #if defined(__GLIBC__)
     // Return freed arena to the OS. The parse stage's transient peak
@@ -588,11 +667,12 @@ bool MasterIndex::index_file(const std::string& path_arg) {
     // sees a file present in one index but missing from the file map. Reads are
     // lock-free (RCU snapshots).
     std::lock_guard<std::mutex> snap_lock(snapshot_mu_);
+    StagedWrite staged(*this);
     std::shared_ptr<FileSnapshot> work;
     bool parsed = false;
     const bool indexed = index_file_locked(generic_path(path_arg), work, parsed);
     if (parsed) ref_tracker_.process_all_references();
-    if (work) publish_snapshot(std::move(work));
+    staged.commit(std::move(work));
     return indexed;
 }
 
@@ -618,10 +698,13 @@ bool MasterIndex::index_file_locked(const std::string& path,
         return false;
     }
 
-    // Load content through FileService.
+    // Load content through FileService. A content entry the store already
+    // held for the path (no index generation refers to it) is retired.
+    const FileID prior_content_id = file_content_store_->path_to_id(path);
     auto result = file_service_->load_file_from_disk(path);
     if (!result) return false;
     FileID file_id = result.value();
+    if (prior_content_id != file_id) retire_content(prior_content_id);
 
     auto content_sv = file_content_store_->get_content(file_id);
     if (content_sv.empty()) return false;
@@ -647,12 +730,13 @@ bool MasterIndex::update_file(const std::string& path_arg,
     std::lock_guard<std::mutex> bulk_lock(bulk_mu_);
     // snapshot_mu_ serializes the whole composite write (see index_file).
     std::lock_guard<std::mutex> snap_lock(snapshot_mu_);
+    StagedWrite staged(*this);
     std::shared_ptr<FileSnapshot> work;
     bool parsed = false;
     const bool updated =
         update_file_locked(generic_path(path_arg), content, work, parsed);
     if (parsed) ref_tracker_.process_all_references();
-    if (work) publish_snapshot(std::move(work));
+    staged.commit(std::move(work));
     return updated;
 }
 
@@ -677,6 +761,9 @@ bool MasterIndex::update_file_locked(const std::string& path,
 
     FileID new_id = file_content_store_->add_file(path, content);
     if (new_id == FileID{0}) return false;
+    // New bytes came in under a new id; the old id's bytes serve readers of
+    // the current generation until this write's commit publishes.
+    if (existed && old_id != new_id) retire_content(old_id);
 
     trigram_index_.index_file(new_id, content);
     postings_index_.index_file(new_id, content,
@@ -700,9 +787,10 @@ bool MasterIndex::remove_file(const std::string& path_arg) {
     // snapshot_mu_ serializes the whole composite write and spans the file_map
     // lookup so two concurrent removals can't both act on the same id.
     std::lock_guard<std::mutex> snap_lock(snapshot_mu_);
+    StagedWrite staged(*this);
     std::shared_ptr<FileSnapshot> work;
     remove_file_locked(generic_path(path_arg), work);
-    if (work) publish_snapshot(std::move(work));
+    staged.commit(std::move(work));
     return true;
 }
 
@@ -712,7 +800,10 @@ bool MasterIndex::remove_file_locked(const std::string& path,
     if (file_id == FileID{0}) return false;
 
     remove_file_from_indexes(file_id, path);
-    file_content_store_->invalidate_file(path);
+    // The bytes stay readable until this write's commit has published: a
+    // reader of the current generation may still verify against them.
+    retire_content(file_id);
+    retire_content(file_content_store_->path_to_id(path));
 
     FileSnapshot& next = draft_snapshot(work);
     next.file_map.erase(path);
@@ -742,13 +833,7 @@ size_t MasterIndex::apply_file_changes(const FileChangeBatch& batch) {
     // Stage every sub-index, so the batch costs each one snapshot copy and one
     // publish rather than one per file. A throw closes the windows and leaves
     // the file snapshot unpublished, so a half-written file stays invisible.
-    set_write_staging(true);
-    struct CloseStaging {
-        MasterIndex* self;
-        ~CloseStaging() {
-            if (self) self->set_write_staging(false);
-        }
-    } close_staging{this};
+    StagedWrite staged(*this);
 
     std::shared_ptr<FileSnapshot> work;
     bool parsed = false;
@@ -781,11 +866,8 @@ size_t MasterIndex::apply_file_changes(const FileChangeBatch& batch) {
     }
     if (parsed) ref_tracker_.process_all_references();
 
-    // Sub-indexes publish first, then the file snapshot: the order the
-    // single-file writes publish in.
-    close_staging.self = nullptr;
-    set_write_staging(false);
-    if (work) publish_snapshot(std::move(work));
+    // The sub-indexes and the file snapshot publish as one commit.
+    staged.commit(std::move(work));
     return changed;
 }
 

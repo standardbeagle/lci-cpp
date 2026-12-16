@@ -181,15 +181,43 @@ TEST(FileContentStoreTest, DuplicateContentNotReloaded) {
     EXPECT_EQ(id1, id2);
 }
 
-TEST(FileContentStoreTest, UpdatedContentGetsNewHash) {
+// New bytes for a known path come in under a new id, and the old id keeps
+// the bytes it named until it is erased: an index generation built from the
+// old bytes may still be read (models/README.md F2). The path resolves to the
+// newest entry at once.
+TEST(FileContentStoreTest, UpdatedContentGetsANewIdAndTheOldIdKeepsItsBytes) {
     FileContentStore store;
-    FileID id = store.add_file("test.go", "version1");
-    uint64_t hash1 = store.get_fast_hash(id);
+    FileID old_id = store.add_file("test.go", "version1");
+    uint64_t hash1 = store.get_fast_hash(old_id);
 
-    store.add_file("test.go", "version2");
-    uint64_t hash2 = store.get_fast_hash(id);
+    FileID new_id = store.add_file("test.go", "version2");
+    ASSERT_NE(new_id, FileID{0});
+    EXPECT_GT(new_id, old_id);
+    EXPECT_NE(hash1, store.get_fast_hash(new_id));
+    EXPECT_EQ(store.get_content(new_id), "version2");
+    EXPECT_EQ(store.get_content(old_id), "version1");
+    EXPECT_EQ(store.path_to_id("test.go"), new_id);
 
-    EXPECT_NE(hash1, hash2);
+    store.erase_ids({old_id});
+    EXPECT_TRUE(store.get_content(old_id).empty());
+    EXPECT_EQ(store.get_content(new_id), "version2");
+    EXPECT_EQ(store.path_to_id("test.go"), new_id);
+}
+
+TEST(FileContentStoreTest, BatchAddGivesChangedBytesANewId) {
+    FileContentStore store;
+    FileID old_id = store.add_file("a.go", "version1");
+    auto ids = store.batch_add_files({{"a.go", "version2"}, {"b.go", "b"}});
+    ASSERT_EQ(ids.size(), 2U);
+    EXPECT_NE(ids[0], old_id);
+    EXPECT_EQ(store.get_content(old_id), "version1");
+    EXPECT_EQ(store.get_content(ids[0]), "version2");
+    EXPECT_EQ(store.path_to_id("a.go"), ids[0]);
+
+    // Pruning keeps the path on its newest entry.
+    store.retain_only({ids[0], ids[1]});
+    EXPECT_TRUE(store.get_content(old_id).empty());
+    EXPECT_EQ(store.path_to_id("a.go"), ids[0]);
 }
 
 // ---------------------------------------------------------------------------
@@ -507,10 +535,16 @@ TEST(FileContentStoreTest, ReindexThenEvictKeepsMemoryAccountingConsistent) {
     const int64_t kLimit = 1024;
     FileContentStore store(kLimit);
 
-    // Repeatedly re-index the same file with changing content. Without dedup
+    // Repeatedly re-index the same file with changing content, pruning the
+    // superseded id after each update as MasterIndex does once the update's
+    // commit has published (new bytes come in under a new id). Without dedup
     // this would push "hot.go" onto access_order once per update.
+    FileID previous{0};
     for (int i = 0; i < 20; ++i) {
-        store.add_file("hot.go", std::string(300, static_cast<char>('a' + (i % 26))));
+        const FileID id = store.add_file(
+            "hot.go", std::string(300, static_cast<char>('a' + (i % 26))));
+        if (previous != FileID{0} && previous != id) store.erase_ids({previous});
+        previous = id;
     }
     EXPECT_EQ(store.get_file_count(), 1);
 
