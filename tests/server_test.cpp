@@ -753,10 +753,19 @@ TEST(ServerCapsTest, ConnectionsBeyondWorkersAndQueueAreClosed) {
     }
 
     // Releasing the held connections frees the pool: the server recovers.
+    // Not at once on every platform: macOS refuses a Unix-socket connect
+    // while the listen backlog is still full instead of queueing it, so the
+    // first ping can fail while the workers drain the closed connections.
     auto cli = test::make_test_http_client(addr);
     cli.set_read_timeout(std::chrono::seconds{30});
-    auto ping = cli.Get("/ping");
-    ASSERT_TRUE(ping);
+    httplib::Result ping;
+    const auto recover_by =
+        std::chrono::steady_clock::now() + std::chrono::seconds{10};
+    while (!(ping = cli.Get("/ping")) &&
+           std::chrono::steady_clock::now() < recover_by) {
+        std::this_thread::sleep_for(std::chrono::milliseconds{50});
+    }
+    ASSERT_TRUE(ping) << "the server did not recover once the connections closed";
     EXPECT_EQ(ping->status, 200);
     EXPECT_TRUE(server.shutdown());
 }
