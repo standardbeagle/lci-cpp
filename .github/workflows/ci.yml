@@ -40,9 +40,10 @@ jobs:
     runs-on: [self-hosted, linux, lci-linux]
     # Hard ceiling so a hung step (e.g. a wedged vcpkg/dep download) can never
     # occupy the self-hosted runner indefinitely — GitHub kills the job and
-    # frees the runner. Generous vs the ~30-40 min normal Linux build; the
-    # instrumented legs run the whole suite at two jobs and need more.
-    timeout-minutes: ${{ matrix.timeout_minutes || 60 }}
+    # frees the runner. A cold leg (no vcpkg archives, no fetched deps, a
+    # cold ccache) builds ~350 steps from scratch on the runner's six booked
+    # cores; the instrumented legs run the whole suite at two jobs and need more.
+    timeout-minutes: ${{ matrix.timeout_minutes || 120 }}
     # Cap parallelism: this self-hosted runner's 12 cores share a memory-capped
     # WSL VM; an uncapped `--parallel` compile spiked RAM and froze the VM. 6
     # halves peak memory. cmake/ctest honor these when --parallel has no number.
@@ -92,6 +93,19 @@ jobs:
         with:
           vcpkgGitCommitId: "f3e10653cc27d62a37a3763cd84b38bca07c6075"
 
+      # Persistent caches on the self-hosted runner, outside the checkout
+      # (actions/checkout's clean wipes untracked dirs, so a .deps-* under the
+      # workspace was re-cloned every job). run-vcpkg exports
+      # VCPKG_BINARY_SOURCES=clear;x-gha,readwrite, a backend vcpkg has
+      # removed: with it every leg rebuilt all 12 ports (~11 min). A files
+      # provider under the runner's tool cache keeps the built archives.
+      - name: Persistent vcpkg archives and fetched deps
+        run: |
+          archives="${{ runner.tool_cache }}/lci-cpp/vcpkg-archives"
+          mkdir -p "$archives"
+          echo "VCPKG_BINARY_SOURCES=clear;files,$archives,readwrite" >> "$GITHUB_ENV"
+          echo "LCI_DEPS_DIR=${{ runner.tool_cache }}/lci-cpp/deps" >> "$GITHUB_ENV"
+
       - name: Configure
         if: ${{ !matrix.main_only || github.ref == 'refs/heads/main' }}
         env:
@@ -100,7 +114,7 @@ jobs:
         run: |
           cmake --preset ${{ matrix.preset }} \
             -G Ninja \
-            -DFETCHCONTENT_BASE_DIR=$PWD/.deps-${{ matrix.preset }}-${{ matrix.cc }} \
+            -DFETCHCONTENT_BASE_DIR=$LCI_DEPS_DIR/${{ matrix.preset }}-${{ matrix.cc }} \
             -DCMAKE_C_COMPILER_LAUNCHER=ccache \
             -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
             -DCMAKE_TOOLCHAIN_FILE=$VCPKG_ROOT/scripts/buildsystems/vcpkg.cmake
@@ -187,9 +201,10 @@ jobs:
   windows:
     if: github.event_name != 'workflow_dispatch'
     runs-on: [self-hosted, windows, lci-windows]
-    # Ceiling vs the ~45 min normal MSVC build; prevents a hung vcpkg/log step
-    # from wedging the Windows runner (as happened: a 2h+ hung log-dump step).
-    timeout-minutes: 75
+    # Ceiling vs a cold MSVC build (12 vcpkg ports, the fetched deps and lci
+    # from scratch); prevents a hung vcpkg/log step from wedging the Windows
+    # runner (as happened: a 2h+ hung log-dump step).
+    timeout-minutes: 120
     # Cap parallelism on the shared self-hosted runner — see the linux job.
     env:
       CMAKE_BUILD_PARALLEL_LEVEL: "6"
@@ -203,6 +218,16 @@ jobs:
         with:
           vcpkgGitCommitId: "f3e10653cc27d62a37a3763cd84b38bca07c6075"
 
+      # See the linux job: run-vcpkg's x-gha backend is gone from vcpkg, and
+      # .deps-msvc under the checkout was re-fetched every job (configure took
+      # 30 minutes). Both now persist in the runner's tool cache.
+      - name: Persistent vcpkg archives and fetched deps
+        run: |
+          $archives = Join-Path "${{ runner.tool_cache }}" "lci-cpp\vcpkg-archives"
+          New-Item -ItemType Directory -Force -Path $archives | Out-Null
+          "VCPKG_BINARY_SOURCES=clear;files,$archives,readwrite" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "LCI_DEPS_DIR=$(Join-Path "${{ runner.tool_cache }}" "lci-cpp\deps")" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
       # Static-md triplet: exercise the SAME self-contained linkage the release
       # leg ships (vcpkg deps linked into lci.exe, dynamic CRT). See release.yml
       # windows leg for why; keep the two in lockstep so this gate proves the
@@ -210,7 +235,7 @@ jobs:
       - name: Configure
         run: |
           cmake --preset release `
-            "-DFETCHCONTENT_BASE_DIR=$PWD/.deps-msvc" `
+            "-DFETCHCONTENT_BASE_DIR=$env:LCI_DEPS_DIR/msvc" `
             -DVCPKG_TARGET_TRIPLET=x64-windows-static-md `
             -DCMAKE_TOOLCHAIN_FILE="$env:VCPKG_ROOT/scripts/buildsystems/vcpkg.cmake"
 
@@ -309,22 +334,27 @@ jobs:
     # macOS is the only billed leg — cap it so a hang can't run up minutes.
     timeout-minutes: 70
     name: macos appleclang / release
-    env:
-      VCPKG_BINARY_SOURCES: "clear;x-gha,readwrite"
     steps:
       - uses: actions/checkout@v4
-
-      - name: Export GitHub Actions cache variables
-        uses: actions/github-script@v7
-        with:
-          script: |
-            core.exportVariable('ACTIONS_CACHE_URL', process.env.ACTIONS_CACHE_URL || '');
-            core.exportVariable('ACTIONS_RUNTIME_TOKEN', process.env.ACTIONS_RUNTIME_TOKEN || '');
 
       - name: Set up vcpkg
         uses: lukka/run-vcpkg@v11
         with:
           vcpkgGitCommitId: "f3e10653cc27d62a37a3763cd84b38bca07c6075"
+
+      # vcpkg removed the x-gha binary cache backend run-vcpkg exports, so the
+      # archives go to a files provider that actions/cache saves and restores.
+      - name: vcpkg archives path
+        run: |
+          echo "VCPKG_BINARY_SOURCES=clear;files,$RUNNER_TEMP/vcpkg-archives,readwrite" >> "$GITHUB_ENV"
+          mkdir -p "$RUNNER_TEMP/vcpkg-archives"
+
+      - name: Cache vcpkg archives
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/vcpkg-archives
+          key: vcpkg-macos-f3e10653-${{ hashFiles('vcpkg.json') }}
+          restore-keys: vcpkg-macos-f3e10653-
 
       - name: Set up ccache
         uses: hendrikmuhs/ccache-action@v1
@@ -395,6 +425,14 @@ jobs:
         with:
           vcpkgGitCommitId: "f3e10653cc27d62a37a3763cd84b38bca07c6075"
 
+      # See the linux job.
+      - name: Persistent vcpkg archives and fetched deps
+        run: |
+          archives="${{ runner.tool_cache }}/lci-cpp/vcpkg-archives"
+          mkdir -p "$archives"
+          echo "VCPKG_BINARY_SOURCES=clear;files,$archives,readwrite" >> "$GITHUB_ENV"
+          echo "LCI_DEPS_DIR=${{ runner.tool_cache }}/lci-cpp/deps" >> "$GITHUB_ENV"
+
       - name: Configure
         env:
           CC: gcc-13
@@ -402,7 +440,7 @@ jobs:
         run: |
           cmake --preset release \
             -G Ninja \
-            -DFETCHCONTENT_BASE_DIR=$PWD/.deps-release-gcc-13 \
+            -DFETCHCONTENT_BASE_DIR=$LCI_DEPS_DIR/release-gcc-13 \
             -DCMAKE_C_COMPILER_LAUNCHER=ccache \
             -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
             -DCMAKE_TOOLCHAIN_FILE=$VCPKG_ROOT/scripts/buildsystems/vcpkg.cmake

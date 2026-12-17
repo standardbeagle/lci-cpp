@@ -374,9 +374,14 @@ void WatchPipeline::on_event(const std::string& path, FileEventType type) {
 // Plans one queued path against the disk and the index. Runs on the
 // debouncer timer thread; nothing is written until on_rebuild applies the
 // whole batch.
-void WatchPipeline::plan_path(const std::string& path,
+void WatchPipeline::plan_path(const std::string& event_path,
                               FileChangeBatch& batch,
                               DirectoryPlan& dirs) {
+    // The file map's keys are generic (forward-slash) paths, and
+    // plan_directories matches directories against them by prefix. A native
+    // Windows event path (backslashes) matched no key there, so a renamed or
+    // swapped directory's files stayed indexed on Windows.
+    const std::string path = fs::path(event_path).generic_string();
     const FileID fid = index_.path_to_id(path);
     std::error_code ec;
     if (!fs::exists(path, ec) || ec) {
