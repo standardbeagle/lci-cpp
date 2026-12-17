@@ -45,5 +45,6 @@ target_link_libraries(parity_unit_tests PRIVATE
 include(GoogleTest)
 target_compile_options(parity_unit_tests PRIVATE ${LCI_WARNING_FLAGS})
 gtest_discover_tests(parity_unit_tests
+    DISCOVERY_TIMEOUT 120
     PROPERTIES
         LABELS "diff")
