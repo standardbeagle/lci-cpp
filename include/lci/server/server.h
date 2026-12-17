@@ -598,7 +598,7 @@ class IndexServer {
     // respect to other callers; the prior thread is joined under the
     // same lock that gates the swap so concurrent callers serialise
     // through this function rather than racing on `indexing_thread_`.
-    void swap_indexing_thread(std::thread new_thread);
+    void swap_indexing_thread(std::function<void()> body);
 };
 
 }  // namespace lci

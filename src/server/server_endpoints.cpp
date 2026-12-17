@@ -412,7 +412,7 @@ void IndexServer::handle_reindex(const httplib::Request& req,
     // observing shutdown); a cancelled run leaves the flag set so the
     // successor thread covers it.
     indexing_active_.store(true, std::memory_order_release);
-    swap_indexing_thread(std::thread([this, root_path] {
+    swap_indexing_thread([this, root_path] {
         // The previously published engine stays published for the whole
         // run. `search_engine_` is the readiness flag `require_ready` tests
         // and the engine /search runs on, and index_directory() keeps the
@@ -473,7 +473,7 @@ void IndexServer::handle_reindex(const httplib::Request& req,
         // slot frees it when that search returns.
         publish_engine(std::make_shared<SearchEngine>(*indexer_));
         indexing_active_.store(false, std::memory_order_release);
-    }));
+    });
 
     nlohmann::json j;
     j["success"] = true;

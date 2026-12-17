@@ -617,7 +617,7 @@ bool IndexServer::start() {
     if (owned_indexer_ &&
         !engine_published()) {
         indexing_active_.store(true, std::memory_order_release);
-        swap_indexing_thread(std::thread([this] {
+        swap_indexing_thread([this] {
             // Manual-testing hook: hold the initial build back so the
             // "listening, index not ready" window can be observed on demand.
             // Waits in short steps so shutdown and cancellation stay prompt.
@@ -646,7 +646,7 @@ bool IndexServer::start() {
             // pipeline defers its own rebuilds while any bulk run (a
             // /reindex) is in flight.
             start_watch_pipeline();
-        }));
+        });
     } else if (!engine_published()) {
         // Externally-owned index with no engine yet: the owner is building
         // the index and will publish via set_search_engine(). Report the
@@ -903,34 +903,39 @@ bool IndexServer::shutdown_locked() {
 }
 
 void IndexServer::cancel_indexing_thread() {
-    swap_indexing_thread(std::thread{});
+    swap_indexing_thread(nullptr);
 }
 
-void IndexServer::swap_indexing_thread(std::thread new_thread) {
+void IndexServer::swap_indexing_thread(std::function<void()> body) {
     // Atomic cancel-and-replace: serialised on `indexing_thread_mu_`
     // so two concurrent callers cannot race to overwrite a joinable
-    // thread (overwriting a joinable thread calls std::terminate) and
-    // so the new thread does not start its real work until the prior
-    // run has been fully joined. Without joining under the lock, the
-    // displaced thread keeps running concurrently with the new one and
-    // both contend on `index_directory()` — the second loses the
-    // is_indexing_ CAS and returns silently, leaving the index in the
-    // state produced by the cancelled run.
+    // thread (overwriting a joinable thread calls std::terminate), and
+    // the new run starts only after the prior run has been fully joined.
+    // Without joining under the lock, the displaced thread keeps running
+    // concurrently with the new one and both contend on
+    // `index_directory()` — the second loses the is_indexing_ CAS and
+    // returns silently, leaving the index in the state produced by the
+    // cancelled run.
     //
-    // The lambda body does not acquire `indexing_thread_mu_`, so
-    // holding it across the join cannot deadlock. Reindex requests
-    // queued behind a long-running prior run wait their turn here,
-    // which is the desired behaviour: the user's intent is "discard
-    // the in-flight run, run again from scratch", and that requires
-    // ordering.
+    // The new run's thread is created HERE, after the cancel. Callers used
+    // to hand in an already-started std::thread, so the cancel meant for
+    // the prior run could land on the new one: a /reindex right after
+    // another one finished cancelled itself mid-run, left indexing_active_
+    // set for a successor that never came, and the server answered "not
+    // ready" for good.
+    //
+    // The body does not acquire `indexing_thread_mu_`, so holding it
+    // across the join cannot deadlock. Reindex requests queued behind a
+    // long-running prior run wait their turn here, which is the desired
+    // behaviour: the user's intent is "discard the in-flight run, run
+    // again from scratch", and that requires ordering.
     //
     // Shutdown safety: if `running_` is false the server is shutting
-    // down (or already torn down). Refuse to install a new thread —
-    // doing so would leave a joinable thread alive past `~IndexServer`
-    // and trigger `std::terminate` from the member destructor. This
-    // closes the race where an in-flight handler's call here lands
-    // after shutdown's `cancel_indexing_thread()` has already drained
-    // the slot.
+    // down (or already torn down). Refuse to start a new run — it would
+    // leave a joinable thread alive past `~IndexServer` and trigger
+    // `std::terminate` from the member destructor. This closes the race
+    // where an in-flight handler's call here lands after shutdown's
+    // `cancel_indexing_thread()` has already drained the slot.
     std::lock_guard<std::mutex> lock(indexing_thread_mu_);
     if (indexing_thread_.joinable()) {
         // Forward cooperative cancellation into the active pipeline
@@ -941,18 +946,8 @@ void IndexServer::swap_indexing_thread(std::thread new_thread) {
         }
         indexing_thread_.join();
     }
-    if (!running_.load(std::memory_order_acquire) && new_thread.joinable()) {
-        // Caller raced with shutdown. Cancel and drain the
-        // just-launched thread under the lock so it cannot outlive
-        // the server. Joining here is safe because the lambda body
-        // never acquires `indexing_thread_mu_`.
-        if (indexer_ != nullptr) {
-            indexer_->request_stop();
-        }
-        new_thread.join();
-        return;
-    }
-    indexing_thread_ = std::move(new_thread);
+    if (!body || !running_.load(std::memory_order_acquire)) return;
+    indexing_thread_ = std::thread(std::move(body));
 }
 
 // -- Lifecycle reaper ---------------------------------------------------------
