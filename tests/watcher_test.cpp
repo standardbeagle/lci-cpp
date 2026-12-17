@@ -692,20 +692,22 @@ TEST(FileWatcherTest, RecursiveDirectoryWatching) {
         f << "print('hello')\n";
     }
 
+    // Wait for deep.py itself, not for the first event: FSEvents (macOS)
+    // can report the nested directories first, and the test read the event
+    // list as soon as any event arrived.
+    const auto has_deep = [&] {
+        for (const auto& [path, type] : events) {
+            if (path.find("deep.py") != std::string::npos) return true;
+        }
+        return false;
+    };
+    bool found = false;
     {
         std::unique_lock lock(mu);
-        cv.wait_for(lock, std::chrono::seconds{2},
-                    [&] { return !events.empty(); });
+        found = cv.wait_for(lock, std::chrono::seconds{5}, has_deep);
     }
 
     watcher.stop();
-
-    bool found = false;
-    for (const auto& [path, type] : events) {
-        if (path.find("deep.py") != std::string::npos) {
-            found = true;
-        }
-    }
     EXPECT_TRUE(found);
 }
 
