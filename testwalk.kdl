@@ -1,0 +1,54 @@
+// testwalk (0.2.0 or later): lci's tests and its lifecycle models in one run, the likeliest failures
+// first, each failure reported the moment it is found with the command that reproduces it.
+//
+//   tman test                         every tier (the .tman.kdl alias)
+//   testwalk --tier unit --fail-fast
+//   testwalk --tier models            the model checks and the TLA+, no build
+//   testwalk fast                     only the model checks a change reaches, in seconds
+//   testwalk hook install             run `testwalk fast --staged` before every commit
+//
+// models/README.md says what each model and TLA+ configuration is.
+
+// Every CTest test the release preset runs (the benchmark label excluded, as the test preset
+// does): gtest's discovered cases, the integration and real-project suites, the soak. The release
+// tree is the one the drain gates and benchmarks read; both build steps are incremental. The
+// parallelism is the host's: CMAKE_BUILD_PARALLEL_LEVEL and CTEST_PARALLEL_LEVEL, as CI sets them.
+tier "unit" {
+  build "cmake" "--preset" "release"
+  build "cmake" "--build" "--preset" "release" "--parallel"
+  driver "ctest" "build/release" "-LE" "benchmark"
+}
+
+// The models: each statewalk lifecycle model checked and model-checked with TLC, and the
+// hand-written TLA+ of the index under a watcher, reindexing and concurrent queries
+// (IndexConsistency.tla, instantiated by MC.tla), one test per configuration. The pre-fix
+// configurations keep the designs before the F1 and F2 fixes, to show the invariants catch them:
+// they must still break, and fail here the day they stop.
+tier "models" {
+  statewalk "check" "models/statewalk/server-lifecycle.kdl"
+  statewalk "check" "models/statewalk/freshness-unwatched.kdl"
+  statewalk "check" "models/statewalk/freshness-watched.kdl"
+  statewalk "tlc" "models/statewalk/server-lifecycle.kdl"
+  statewalk "tlc" "models/statewalk/freshness-unwatched.kdl"
+  statewalk "tlc" "models/statewalk/freshness-watched.kdl"
+
+  tlc "models/tla/MC.tla" "--config" "models/tla/fixed.cfg" "--workers" "4"
+  tlc "models/tla/MC.tla" "--config" "models/tla/as-built-reads.cfg" "--workers" "4"
+  tlc "models/tla/MC.tla" "--config" "models/tla/as-built-strict.cfg" "--workers" "4"
+  tlc "models/tla/MC.tla" "--config" "models/tla/as-built-updates.cfg" "--workers" "4"
+  tlc "models/tla/MC.tla" "--config" "models/tla/fix-one-generation.cfg" "--workers" "4"
+  tlc "models/tla/MC.tla" "--config" "models/tla/fix-watch-before-scan.cfg" "--workers" "4"
+  tlc "models/tla/MC.tla" "--config" "models/tla/pre-fix-reads.cfg" "--workers" "4" "--expect-violation"
+  tlc "models/tla/MC.tla" "--config" "models/tla/pre-fix-strict.cfg" "--workers" "4" "--expect-violation"
+  tlc "models/tla/MC.tla" "--config" "models/tla/pre-fix-updates.cfg" "--workers" "4" "--expect-violation"
+}
+
+// The generated scenarios, driven against the release build. They stay on models/run.sh for now:
+// it judges each failure against models/expected.tsv, which still lists open findings (F5, F6)
+// and one intermittent mismatch. They move to statewalk "run" nodes once that list is empty.
+tier "scenarios" {
+  build "cmake" "--preset" "release"
+  build "cmake" "--build" "--preset" "release" "--parallel"
+  run "models/run.sh" "--lci" "build/release/src/lci" "--out" "build/models" "--only" "run"
+  reports "none"
+}
