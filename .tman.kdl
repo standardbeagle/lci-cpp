@@ -18,7 +18,16 @@ alias "build" {
     max-time "60m"
 }
 
+// `test` runs testwalk.kdl: the release build, ctest through testwalk's ctest driver (likely
+// failures first, each one reported as it happens), the lifecycle models and their TLA+, and the
+// generated scenarios. Extra args pass through (`tman test --tier unit --fail-fast`). The plain
+// ctest run it replaced is `ctest-only`.
 alias "test" {
+    command "testwalk"
+    max-time "60m"
+}
+
+alias "ctest-only" {
     command "sh"
     args "-c" "cmake --preset release && cmake --build --preset release --parallel 4 && ctest --preset release -j4"
     max-time "60m"
