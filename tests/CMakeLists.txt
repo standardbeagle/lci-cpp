@@ -117,7 +117,12 @@ if(CMAKE_BUILD_TYPE STREQUAL "Debug" OR CMAKE_CXX_FLAGS MATCHES "-fsanitize=")
 endif()
 
 include(GoogleTest)
+# Listing the tests runs the binary at build time, by default under a 5 s
+# limit. An ASan build of lci_tests on a loaded CI runner took longer, and the
+# link step failed with "Process terminated due to timeout".
+set(LCI_TEST_DISCOVERY_TIMEOUT 120)
 gtest_discover_tests(lci_tests
+    DISCOVERY_TIMEOUT ${LCI_TEST_DISCOVERY_TIMEOUT}
     PROPERTIES
         LABELS "unit"
         TIMEOUT ${LCI_TEST_TIMEOUT_SECONDS}
@@ -139,6 +144,7 @@ target_link_libraries(lci_helpers_tests PRIVATE
 )
 
 gtest_discover_tests(lci_helpers_tests
+    DISCOVERY_TIMEOUT ${LCI_TEST_DISCOVERY_TIMEOUT}
     PROPERTIES LABELS "infrastructure"
 )
 

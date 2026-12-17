@@ -82,14 +82,9 @@ int run_status(const GlobalFlags& flags, bool json_output, bool verbose) {
         return 0;
     }
 
-    std::string stats_err;
-    auto stats = client.get_stats(stats_err);
-    if (!stats) {
-        std::cerr << "Error: failed to get server stats: " << stats_err
-                  << "\n";
-        return 1;
-    }
-
+    // /status first: it answers while the index builds, and /stats does not
+    // (503 until ready). Asking /stats first made `lci status` fail exactly
+    // when there was something to report (models/README.md F4).
     std::string status_err;
     auto status = client.get_status(status_err);
     if (!status) {
@@ -98,8 +93,43 @@ int run_status(const GlobalFlags& flags, bool json_output, bool verbose) {
         return 1;
     }
 
+    if (!status->ready) {
+        const char* state = status->indexing_active ? "indexing" : "not ready";
+        if (json_output) {
+            nlohmann::json report;
+            report["status"] = state;
+            report["ready"] = false;
+            report["indexing"] = status->indexing_active;
+            report["phase"] = status->phase;
+            report["files_scanned"] = status->files_scanned;
+            report["percent_complete"] = status->percent_complete;
+            report["timestamp"] = iso_timestamp_now();
+            std::cout << report.dump(2) << "\n";
+        } else {
+            std::printf("Lightning Code Index Server Status\n");
+            std::printf("==================================\n\n");
+            if (status->indexing_active) {
+                std::printf("Status: Indexing (%d%% complete, %d files "
+                            "scanned)\n",
+                            status->percent_complete, status->files_scanned);
+            } else {
+                std::printf("Status: Not Ready\n");
+            }
+        }
+        return 0;
+    }
+
+    std::string stats_err;
+    auto stats = client.get_stats(stats_err);
+    if (!stats) {
+        std::cerr << "Error: failed to get server stats: " << stats_err
+                  << "\n";
+        return 1;
+    }
+
     if (json_output) {
         nlohmann::json report;
+        report["status"] = "ready";
         report["ready"] = status->ready;
         report["file_count"] = stats->file_count;
         report["symbol_count"] = stats->symbol_count;
