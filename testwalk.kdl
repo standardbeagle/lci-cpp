@@ -44,8 +44,8 @@ tier "models" {
 }
 
 // The generated scenarios, driven against the release build. They stay on models/run.sh for now:
-// it judges each failure against models/expected.tsv, which still lists open findings (F5, F6)
-// and one intermittent mismatch. They move to statewalk "run" nodes once that list is empty.
+// it judges each failure against models/expected.tsv, which still lists one intermittent mismatch
+// (serve@Stopped, about 2 in 40). They move to statewalk "run" nodes once that list is empty.
 tier "scenarios" {
   build "cmake" "--preset" "release"
   build "cmake" "--build" "--preset" "release" "--parallel"

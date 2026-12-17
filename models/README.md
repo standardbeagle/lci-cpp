@@ -28,6 +28,15 @@ index's consistency under a file watcher and concurrent queries is a hand-writte
 
 ## Running it
 
+Under [testwalk](https://github.com/standardbeagle/testwalk) (0.2.x), `testwalk.kdl` at the root runs these
+with the tests: `tman test` (or `testwalk`) builds the release preset and runs ctest likely failures first,
+then the `models` tier (statewalk check and tlc on each model, and TLC on every `tla/*.cfg` through `MC.tla`,
+the pre-fix ones `--expect-violation`), then the `scenarios` tier, which is `run.sh --only run` below.
+`testwalk --tier models` needs no build. `testwalk fast` runs only the checks a change reaches, in seconds,
+and `testwalk hook install` makes that a pre-commit check.
+
+By hand:
+
 ```sh
 models/run.sh --lci build/release/src/lci --lci-next /path/to/other-version/lci
 ```
