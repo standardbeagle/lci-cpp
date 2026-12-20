@@ -1060,6 +1060,37 @@ void IndexServer::evict_excess_peers() {
     }
 }
 
+namespace {
+
+/// True when the process behind an entry that does not answer is still up: a
+/// server publishes its entry before its socket accepts, so a scan in that
+/// window meets a server that is starting, not a dead one.
+bool entry_owner_alive(const ServerInstance& inst) {
+#ifdef _WIN32
+    HANDLE process =
+        ::OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, inst.pid);
+    if (process == nullptr) return false;
+    DWORD code = 0;
+    const bool alive =
+        ::GetExitCodeProcess(process, &code) != 0 && code == STILL_ACTIVE;
+    ::CloseHandle(process);
+    return alive;
+#else
+    // A server holds its socket's sidecar lock from before it publishes until
+    // it exits. Unlike the pid, the lock cannot be reused by another process.
+    if (inst.address.empty()) return false;
+    int fd = ::open((inst.address + ".lock").c_str(),
+                    O_RDWR | O_CLOEXEC | O_NOFOLLOW);
+    if (fd < 0) return false;
+    const bool held =
+        ::flock(fd, LOCK_EX | LOCK_NB) != 0 && errno == EWOULDBLOCK;
+    ::close(fd);
+    return held;
+#endif
+}
+
+}  // namespace
+
 std::vector<ServerInstance> list_server_instances(
     const std::string& dir, const std::string& exclude_entry) {
     char prefix_buf[32];
@@ -1102,6 +1133,9 @@ std::vector<ServerInstance> list_server_instances(
             // Torn/garbage entry: unreadable means unpingable, drop it.
         }
         if (inst.address.empty() || !Client(inst.address).is_server_running()) {
+            // Not reachable, so not listed. The entry stays while its server
+            // is alive: removing it would hide a server that is starting.
+            if (entry_owner_alive(inst)) continue;
             // Dead server (crashed or reaped): its entry is registry litter.
             std::error_code rm_ec;
             std::filesystem::remove(dirent.path(), rm_ec);

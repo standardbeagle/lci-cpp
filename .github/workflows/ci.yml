@@ -153,6 +153,15 @@ jobs:
           esac
           ctest --preset ${{ matrix.preset }} --parallel "$jobs"
 
+      # The lifecycle models' generated scenarios, driven through the lci just built (models/README.md).
+      # Their checks and TLC run in models.yml.
+      - name: Model scenarios
+        if: matrix.preset == 'release' && matrix.cc == 'gcc-13'
+        run: |
+          export PATH="$HOME/.local/bin:$HOME/.dotnet/tools:$HOME/.dotnet:$PATH"
+          command -v statewalk >/dev/null || { echo "::error::$RUNNER_NAME lacks statewalk (dev-setup deploy-walk-tools.sh)"; exit 1; }
+          models/run.sh --lci build/release/src/lci --out build/models --only run
+
       # gtest's GTEST_SKIP exits 0, so a suite whose corpora are absent
       # (real_projects/*, smoke corpora: untracked, wiped by checkout) reads
       # as passed. Surface every skip as an annotation so a green run cannot

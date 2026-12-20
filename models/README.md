@@ -230,11 +230,10 @@ Fixed:
   `ServerLifecycleTest.SearchesSurviveReindexReplacingTheEngine` (an overlap is a use after free
   under the `sanitizer` preset).
 
-One lead is not yet a finding: in about 2 of 40 runs of `serve` from a fresh reset, the started
-server indexed and later idled out normally but never appeared in `lci servers` nor answered on
-its socket within 5 s. It did not reproduce in isolation, so its cause is not established;
-`expected.tsv` lists its signature (`state-mismatch serve@Stopped`) so it neither fails the tier
-nor goes unrecorded.
+- F7: `lci servers` run while a server starts no longer deletes that server's registry entry. The
+  entry is published before the socket accepts, so the scan took a starting server for a dead one
+  and hid it (11 of 16 starts under WSL, none on bare Linux). Test:
+  `ServerRegistryTest.StartingServerIsNotReportedAndKeepsItsEntry`.
 
 The freshness models found nothing: with watch mode off every stale state (Stale, Ghost,
 Unseen) is reached and cleared by `/reindex` and by a restart exactly as modelled, and with
