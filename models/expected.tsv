@@ -2,4 +2,3 @@ stage	subject	result	note
 tla	pre-fix-reads	violated:TokenNeverVanishes	the design before the F2 fix: kept so the invariant is shown to catch it
 tla	pre-fix-strict	violated:QueryReadsOneGeneration	the design before the F2 fix
 tla	pre-fix-updates	violated:IndexMatchesDiskWhenQuiescent	the design before the F1 fix: kept so the invariant is shown to catch it
-failure	server-lifecycle: state-mismatch serve@Stopped	present	intermittent (about 2 in 40): a served server never became reachable; cause not established, see README

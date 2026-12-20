@@ -79,6 +79,7 @@ struct ServerInstance {
 ///
 /// A server that no longer answers /ping is not reported and its registry
 /// entry is removed: an entry outliving its process is litter, not a server.
+/// The entry of a server that is still starting stays.
 /// `exclude_entry`, when non-empty, skips one entry path so a caller can omit
 /// itself.
 std::vector<ServerInstance> list_server_instances(

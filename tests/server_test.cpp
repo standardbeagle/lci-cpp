@@ -1997,6 +1997,41 @@ TEST(ServerRegistryTest, DeadEntryIsNotReportedAndIsRemoved) {
         << "its registry entry must be reaped";
 }
 
+TEST(ServerRegistryTest, StartingServerIsNotReportedAndKeepsItsEntry) {
+    // A server publishes its entry before its socket accepts. A scan in that
+    // window used to delete the entry, hiding the server until it exited.
+    TempDir registry;
+    const std::string reg = registry.path().string();
+    ReaperServer s(/*idle_timeout_sec=*/0, reg, /*max_instances=*/8);
+    ASSERT_TRUE(s.server().start());
+    auto found = list_server_instances(reg);
+    ASSERT_EQ(found.size(), 1u);
+    const std::string fname =
+        std::filesystem::path(found[0].entry_path).filename().string();
+    const auto starting =
+        registry.path() /
+        (fname.substr(0, fname.rfind('-') + 1) + "deadbeef.json");
+    const std::string address = (registry.path() / "starting.sock").string();
+    std::ofstream(starting) << nlohmann::json{{"pid", found[0].pid},
+                                              {"address", address},
+                                              {"root", reg}}
+                                   .dump();
+#ifndef _WIN32
+    int lock = ::open((address + ".lock").c_str(), O_CREAT | O_RDWR, 0600);
+    ASSERT_GE(lock, 0);
+    ASSERT_EQ(::flock(lock, LOCK_EX | LOCK_NB), 0);
+#endif
+
+    EXPECT_EQ(list_server_instances(reg).size(), 1u);
+    EXPECT_TRUE(std::filesystem::exists(starting));
+
+#ifndef _WIN32
+    ::close(lock);  // the server died: now the entry is litter
+    EXPECT_EQ(list_server_instances(reg).size(), 1u);
+    EXPECT_FALSE(std::filesystem::exists(starting));
+#endif
+}
+
 TEST(ServerRegistryTest, ReportsDeletedRootAsGone) {
     TempDir registry;
     const std::string reg = registry.path().string();
