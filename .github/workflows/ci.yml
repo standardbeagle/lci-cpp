@@ -95,7 +95,7 @@ jobs:
           bits=$(cat /proc/sys/vm/mmap_rnd_bits 2>/dev/null) ||
             bits=$(sed -n 's/^vm\.mmap_rnd_bits *= *\([0-9]*\)$/\1/p' /etc/sysctl.d/99-zz-dev-setup-aslr.conf 2>/dev/null)
           if [ -z "$bits" ] || [ "$bits" -gt 28 ]; then
-            echo "::error title=mmap ASLR entropy too high::vm.mmap_rnd_bits is ${bits:-not set by the host's setup}; the sanitizer runtimes need 28 or less. The host's setup sets it (dev-setup deploy-kernel-limits.sh); the runner has no sudo."
+            echo "::error title=mmap ASLR entropy too high::vm.mmap_rnd_bits is ${bits:-not set by the host setup}; the sanitizer runtimes need 28 or less. The host's setup sets it (dev-setup deploy-kernel-limits.sh); the runner has no sudo."
             exit 1
           fi
 
