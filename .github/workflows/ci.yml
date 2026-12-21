@@ -64,8 +64,10 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      # zip/unzip/curl/tar are required by bootstrap-vcpkg.sh.
-      - name: Ensure build tools
+      # zip/unzip/curl/tar are required by bootstrap-vcpkg.sh. The runner has
+      # no sudo: the host's setup (dev-setup deploy-build-deps.sh) installs
+      # these, and this step only checks, so a missing one fails here by name.
+      - name: Check build tools
         run: |
           need=""
           for t in ninja ccache zip unzip curl tar "${{ matrix.cc }}" "${{ matrix.cxx }}"; do
@@ -75,18 +77,27 @@ jobs:
           # ON) — CI must build and test the allocator the release ships.
           [ -e /usr/lib/x86_64-linux-gnu/libtcmalloc_minimal.a ] || need="$need libgoogle-perftools-dev"
           if [ -n "$need" ]; then
-            sudo apt-get update
-            sudo apt-get install -y ninja-build ccache zip unzip curl tar libgoogle-perftools-dev "${{ matrix.cc }}" "${{ matrix.cxx }}"
+            echo "::error title=missing build tools::not on this runner:$need. The host's setup installs them (dev-setup deploy-build-deps.sh); the runner has no sudo."
+            exit 1
           fi
 
       # Sanitizer runtimes predate this kernel's 32-bit mmap ASLR entropy:
       # every TSan binary aborts at startup ("unexpected memory mapping"),
       # including configure-time probes and gtest discovery. 28 bits is the
-      # documented ceiling sanitizers handle; resets on host reboot, so
-      # re-apply per run.
+      # documented ceiling sanitizers handle. The host's setup sets it, at boot
+      # too (dev-setup deploy-kernel-limits.sh); the runner has no sudo, so
+      # this only checks.
       - name: Kernel ASLR compat for sanitizers
         if: ${{ matrix.preset == 'tsan' || matrix.preset == 'sanitizer' }}
-        run: sudo sysctl -w vm.mmap_rnd_bits=28
+        run: |
+          # The live value is root's alone (mode 0600); without root, read the
+          # value the host's setup put in force, from its boot file.
+          bits=$(cat /proc/sys/vm/mmap_rnd_bits 2>/dev/null) ||
+            bits=$(sed -n 's/^vm\.mmap_rnd_bits *= *\([0-9]*\)$/\1/p' /etc/sysctl.d/99-zz-dev-setup-aslr.conf 2>/dev/null)
+          if [ -z "$bits" ] || [ "$bits" -gt 28 ]; then
+            echo "::error title=mmap ASLR entropy too high::vm.mmap_rnd_bits is ${bits:-not set by the host's setup}; the sanitizer runtimes need 28 or less. The host's setup sets it (dev-setup deploy-kernel-limits.sh); the runner has no sudo."
+            exit 1
+          fi
 
       - name: Set up vcpkg
         uses: lukka/run-vcpkg@v11

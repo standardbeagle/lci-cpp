@@ -28,8 +28,9 @@ jobs:
       - uses: actions/checkout@v4
 
       # zip/unzip/curl/tar are required by bootstrap-vcpkg.sh; without zip it
-      # fails 'Could not find zip'. Install whatever is missing.
-      - name: Ensure build tools
+      # fails 'Could not find zip'. The runner has no sudo: the host's setup
+      # (dev-setup deploy-build-deps.sh) installs these, and this only checks.
+      - name: Check build tools
         run: |
           need=""
           command -v ninja  >/dev/null || need="$need ninja-build"
@@ -47,8 +48,8 @@ jobs:
           # ~24% slower cold start — the release must not ship that way.
           [ -e /usr/lib/x86_64-linux-gnu/libtcmalloc_minimal.a ] || need="$need libgoogle-perftools-dev"
           if [ -n "$need" ]; then
-            sudo apt-get update
-            sudo apt-get install -y $need
+            echo "::error title=missing build tools::not on this runner:$need. The host's setup installs them (dev-setup deploy-build-deps.sh); the runner has no sudo."
+            exit 1
           fi
 
       # run-vcpkg@v11 fatally errors ('pathspec vcpkg did not match') when a
