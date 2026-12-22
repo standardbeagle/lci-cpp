@@ -1,4 +1,5 @@
 #include <lci/cli/commands.h>
+#include <lci/cli/mcp_bridge.h>
 #include <lci/indexing/master_index.h>
 #include <lci/mcp/handlers_analysis.h>
 #include <lci/mcp/runtime.h>
@@ -12,7 +13,9 @@
 #include <cstdio>
 #include <cstdlib>
 #include <deque>
+#include <exception>
 #include <iostream>
+#include <memory>
 #include <mutex>
 #include <optional>
 #include <string>
@@ -22,16 +25,67 @@
 namespace lci {
 namespace cli {
 
+BridgeLink::BridgeLink(std::shared_ptr<Client> client, Reconnect reconnect)
+    : client_(std::move(client)), reconnect_(std::move(reconnect)) {}
+
+BridgeLink::Seen BridgeLink::current() {
+    std::lock_guard<std::mutex> lock(state_mu_);
+    return {client_, attempts_};
+}
+
+std::shared_ptr<Client> BridgeLink::replace(const Seen& failed,
+                                            std::string& error) {
+    // One reconnect at a time: the other lane cannot reach the server either,
+    // and two lanes starting one each would race for the socket.
+    std::lock_guard<std::mutex> reconnecting(reconnect_mu_);
+    if (const Seen now = current(); now.client != failed.client) {
+        return now.client;  // the other lane reconnected
+    } else if (now.attempts != failed.attempts) {
+        // The other lane tried since this frame was sent, and failed. Its
+        // answer holds for this frame too; the next frame tries again.
+        error = last_error_;
+        return nullptr;
+    }
+    last_error_.clear();
+    std::shared_ptr<Client> next;
+    try {
+        next = reconnect_(last_error_);
+    } catch (const std::exception& e) {
+        // A frame's error, not the session's end: this runs on both lanes.
+        last_error_ = e.what();
+    }
+    if (!next) error = last_error_;
+    std::lock_guard<std::mutex> lock(state_mu_);
+    ++attempts_;
+    if (next) client_ = next;
+    return next;
+}
+
+int BridgeLink::dispatch(const std::string& frame, std::string& response,
+                         std::string& error) {
+    const Seen seen = current();
+    const int status = seen.client->mcp_dispatch(frame, response, error);
+    if (status != Client::kMcpUnreachable) return status;
+    const auto next = replace(seen, error);
+    if (!next) return status;
+    return next->mcp_dispatch(frame, response, error);
+}
+
+void BridgeLink::notify(const std::string& frame) {
+    std::string response, error;
+    current().client->mcp_dispatch(frame, response, error);
+}
+
 namespace {
 
 /// Reads the names the index server will serve, for checking --tools against
 /// the server that answers rather than this binary's own catalogue (a server
 /// left running by an older binary can serve a different set). Returns
 /// false with `error` filled when the list cannot be read.
-bool read_bridged_tool_names(Client& client, std::vector<std::string>& names,
+bool read_bridged_tool_names(BridgeLink& link, std::vector<std::string>& names,
                              std::string& error) {
     std::string resp, err;
-    int status = client.mcp_dispatch(
+    int status = link.dispatch(
         R"({"jsonrpc":"2.0","id":"lci-bridge-tools","method":"tools/list"})",
         resp, err);
     if (status != 200) {
@@ -64,10 +118,10 @@ bool read_bridged_tool_names(Client& client, std::vector<std::string>& names,
 /// the server is shared by every bridged session, so it cannot hold one
 /// session's allowlist, and filtering here also holds against an older
 /// server that knows nothing of --tools.
-int run_mcp_bridge(Client& client, const mcp::ToolAllowlist* allowlist) {
+int run_mcp_bridge(BridgeLink& link, const mcp::ToolAllowlist* allowlist) {
     // Probe hosting support with a ping frame before committing.
     std::string probe_resp, probe_err;
-    int status = client.mcp_dispatch(
+    int status = link.dispatch(
         R"({"jsonrpc":"2.0","id":"lci-bridge-probe","method":"ping"})",
         probe_resp, probe_err);
     if (status != 200) return -1;
@@ -75,7 +129,7 @@ int run_mcp_bridge(Client& client, const mcp::ToolAllowlist* allowlist) {
     if (allowlist) {
         std::vector<std::string> served;
         std::string error;
-        if (!read_bridged_tool_names(client, served, error)) {
+        if (!read_bridged_tool_names(link, served, error)) {
             std::cerr << "Error: could not read the index server's tools to "
                          "check --tools: "
                       << error << "\n";
@@ -101,7 +155,7 @@ int run_mcp_bridge(Client& client, const mcp::ToolAllowlist* allowlist) {
     auto forward = [&](const std::string& line, bool is_tools_list,
                        const std::string& called_tool) {
         std::string out, err;
-        int st = client.mcp_dispatch(line, out, err);
+        int st = link.dispatch(line, out, err);
         if (st == 204) return;  // notification: no response frame
         if (st == 200) {
             if (allowlist && is_tools_list) {
@@ -130,7 +184,8 @@ int run_mcp_bridge(Client& client, const mcp::ToolAllowlist* allowlist) {
               {"message", "bridge to index server failed: " +
                               (st < 0 ? err
                                       : "HTTP " + std::to_string(st))}}}};
-        write_frame(envelope.dump());
+        // Lossy: a reconnect error can quote a path that is not UTF-8.
+        write_frame(mcp::dump_json_lossy(envelope));
     };
 
     // Two lanes, as in McpServer's own stdio loop: tools/call frames are
@@ -174,6 +229,12 @@ int run_mcp_bridge(Client& client, const mcp::ToolAllowlist* allowlist) {
             }
         }
         const bool is_object = request.is_object() && request.contains("method");
+        if (is_object && request["method"].is_string() &&
+            !request.contains("id")) {
+            // A notification has no answer, so it must not start a server.
+            link.notify(line);
+            continue;
+        }
         if (is_object && request["method"] == "tools/call") {
             std::string called_tool;
             if (request.contains("params") && request["params"].is_object() &&
@@ -265,7 +326,16 @@ int run_mcp(const GlobalFlags& flags, const McpOptions& options) {
         // until its index is built, and the handshake must not wait on it.
         if (auto client = ensure_server_running(cfg, GlobalFlags{}, ensure_err,
                                                 ServerWait::Listening)) {
-            int code = run_mcp_bridge(*client, allowlist_ptr);
+            // A server that already runs is taken whatever its build: after
+            // an upgrade this process is the old one.
+            BridgeLink link(
+                std::move(client),
+                [&cfg](std::string& error) -> std::shared_ptr<Client> {
+                    return ensure_server_running(cfg, GlobalFlags{}, error,
+                                                 ServerWait::Listening,
+                                                 OtherBuild::Keep);
+                });
+            int code = run_mcp_bridge(link, allowlist_ptr);
             if (code >= 0) return code;
             std::cerr << "Warning: index server does not host MCP (older "
                          "binary?); falling back to an in-process index\n";

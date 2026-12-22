@@ -1,5 +1,6 @@
 #include <gtest/gtest.h>
 
+#include <lci/cli/mcp_bridge.h>
 #include <lci/config.h>
 #include <lci/indexing/master_index.h>
 #include <lci/search/search_engine.h>
@@ -8,19 +9,25 @@
 
 #include <httplib.h>
 
+#include <atomic>
 #include <chrono>
 #include <condition_variable>
 #include <filesystem>
 #include <fstream>
+#include <memory>
 #include <mutex>
+#include <stdexcept>
 #include <string>
 #include <thread>
+#include <vector>
 
 #include "test_socket.h"
 #include "unique_temp.h"
 
 #ifndef _WIN32
+#include <sys/socket.h>
 #include <sys/un.h>
+#include <unistd.h>
 #endif
 
 namespace lci {
@@ -488,6 +495,221 @@ TEST(ClientGetFileInfoConnectionTest, GetFileInfoConnectionFailure) {
     EXPECT_FALSE(j.has_value());
     EXPECT_NE(err.find("failed to connect"), std::string::npos);
 }
+
+// -- MCP bridge link tests ----------------------------------------------------
+//
+// The bridge outlives its server (idle exit, eviction, RSS cap, shutdown,
+// upgrade). The link must find or start another one, and must not send a frame
+// twice that a server may already have run.
+
+/// An index server that answers POST /mcp with a fixed body.
+class McpHost {
+  public:
+    explicit McpHost(std::string answer) {
+        tmp_.write_file("a.go", "package main\nfunc Add() {}\n");
+        config_.project.root = tmp_.path().string();
+        config_.index.watch_mode = false;
+        indexer_ = std::make_unique<MasterIndex>(config_);
+        indexer_->index_directory(config_.project.root);
+        engine_ = std::make_unique<SearchEngine>(*indexer_);
+        server_ =
+            std::make_unique<IndexServer>(config_, *indexer_, engine_.get());
+        server_->set_socket_path(test::next_test_server_address());
+        server_->set_mcp_dispatcher(
+            [answer = std::move(answer)](const std::string&) {
+                return answer;
+            });
+    }
+    bool start() { return server_->start(); }
+    void stop() { server_->shutdown(); }
+    std::string address() const { return server_->socket_path(); }
+
+  private:
+    TempDir tmp_;
+    Config config_;
+    std::unique_ptr<MasterIndex> indexer_;
+    std::unique_ptr<SearchEngine> engine_;
+    std::unique_ptr<IndexServer> server_;
+};
+
+TEST(McpBridgeLinkTest, FrameReachesANewServerAfterTheFirstExits) {
+    McpHost first("\"first\"");
+    McpHost second("\"second\"");
+    ASSERT_TRUE(first.start());
+
+    int reconnects = 0;
+    cli::BridgeLink link(std::make_shared<Client>(first.address()),
+                         [&](std::string&) {
+                             ++reconnects;
+                             EXPECT_TRUE(second.start());
+                             return std::make_shared<Client>(second.address());
+                         });
+
+    std::string response, error;
+    EXPECT_EQ(link.dispatch("{}", response, error), 200) << error;
+    EXPECT_EQ(response, "\"first\"");
+    EXPECT_EQ(reconnects, 0);
+
+    first.stop();
+    EXPECT_EQ(link.dispatch("{}", response, error), 200) << error;
+    EXPECT_EQ(response, "\"second\"");
+    EXPECT_EQ(reconnects, 1);
+
+    // The link keeps the new server: later frames need no reconnect.
+    EXPECT_EQ(link.dispatch("{}", response, error), 200) << error;
+    EXPECT_EQ(reconnects, 1);
+    second.stop();
+}
+
+TEST(McpBridgeLinkTest, BothLanesShareOneReconnect) {
+    McpHost host("\"ok\"");
+    ASSERT_TRUE(host.start());
+    std::atomic<int> reconnects{0};
+    cli::BridgeLink link(
+        std::make_shared<Client>(test::next_test_server_address()),
+        [&](std::string&) {
+            reconnects.fetch_add(1);
+            // Long enough for the other lane to fail and wait its turn.
+            std::this_thread::sleep_for(std::chrono::milliseconds{200});
+            return std::make_shared<Client>(host.address());
+        });
+
+    std::vector<int> statuses(2, 0);
+    std::vector<std::thread> lanes;
+    for (int i = 0; i < 2; ++i) {
+        lanes.emplace_back([&, i] {
+            std::string response, error;
+            statuses[static_cast<size_t>(i)] =
+                link.dispatch("{}", response, error);
+        });
+    }
+    for (auto& lane : lanes) lane.join();
+    EXPECT_EQ(statuses[0], 200);
+    EXPECT_EQ(statuses[1], 200);
+    EXPECT_EQ(reconnects.load(), 1);
+    host.stop();
+}
+
+TEST(McpBridgeLinkTest, FailedReconnectReportsItsReasonAndIsTriedAgain) {
+    int reconnects = 0;
+    cli::BridgeLink link(
+        std::make_shared<Client>(test::next_test_server_address()),
+        [&](std::string& error) -> std::shared_ptr<Client> {
+            ++reconnects;
+            error = "server process did not start listening within 30s";
+            return nullptr;
+        });
+    std::string response, error;
+    EXPECT_EQ(link.dispatch("{}", response, error), Client::kMcpUnreachable);
+    EXPECT_NE(error.find("did not start listening"), std::string::npos);
+    link.dispatch("{}", response, error);
+    EXPECT_EQ(reconnects, 2);
+}
+
+TEST(McpBridgeLinkTest, LaneThatWaitedSharesAFailedReconnect) {
+    // One attempt answers both lanes only if the second sent its frame while
+    // the first was reconnecting. Nothing outside the link can see that
+    // moment, so a trial whose overlap the scheduler spoiled (two attempts)
+    // is repeated. Without the sharing every trial makes two.
+    int attempts = 0;
+    for (int trial = 0; trial < 10 && attempts != 1; ++trial) {
+        std::mutex mu;
+        std::condition_variable cv;
+        bool reconnecting = false;
+        std::atomic<int> reconnects{0};
+        cli::BridgeLink link(
+            std::make_shared<Client>(test::next_test_server_address()),
+            [&](std::string& error) -> std::shared_ptr<Client> {
+                reconnects.fetch_add(1);
+                {
+                    std::lock_guard lock(mu);
+                    reconnecting = true;
+                }
+                cv.notify_all();
+                std::this_thread::sleep_for(std::chrono::milliseconds{300});
+                error = "no server";
+                return nullptr;
+            });
+        std::string first_error, second_error;
+        std::thread first([&] {
+            std::string response;
+            link.dispatch("{}", response, first_error);
+        });
+        {
+            std::unique_lock lock(mu);
+            cv.wait(lock, [&] { return reconnecting; });
+        }
+        std::string response;
+        link.dispatch("{}", response, second_error);
+        first.join();
+        EXPECT_EQ(first_error, "no server");
+        EXPECT_EQ(second_error, "no server");
+        attempts = reconnects.load();
+    }
+    EXPECT_EQ(attempts, 1);
+}
+
+TEST(McpBridgeLinkTest, ThrowingReconnectFailsTheFrameOnly) {
+    cli::BridgeLink link(
+        std::make_shared<Client>(test::next_test_server_address()),
+        [](std::string&) -> std::shared_ptr<Client> {
+            throw std::runtime_error("no private runtime directory");
+        });
+    std::string response, error;
+    EXPECT_EQ(link.dispatch("{}", response, error), Client::kMcpUnreachable);
+    EXPECT_NE(error.find("no private runtime directory"), std::string::npos);
+}
+
+TEST(McpBridgeLinkTest, NotificationStartsNoServer) {
+    int reconnects = 0;
+    cli::BridgeLink link(
+        std::make_shared<Client>(test::next_test_server_address()),
+        [&](std::string&) -> std::shared_ptr<Client> {
+            ++reconnects;
+            return nullptr;
+        });
+    link.notify(R"({"jsonrpc":"2.0","method":"notifications/initialized"})");
+    EXPECT_EQ(reconnects, 0);
+}
+
+#ifndef _WIN32
+TEST(McpBridgeLinkTest, FrameLostAfterDeliveryIsNotSentAgain) {
+    // A server that takes the connection and dies: it may have run the frame.
+    const std::string address = test::next_test_server_address();
+    const int listener = ::socket(AF_UNIX, SOCK_STREAM, 0);
+    ASSERT_GE(listener, 0);
+    sockaddr_un addr{};
+    addr.sun_family = AF_UNIX;
+    ASSERT_LT(address.size(), sizeof(addr.sun_path));
+    address.copy(addr.sun_path, address.size());
+    ASSERT_EQ(::bind(listener, reinterpret_cast<sockaddr*>(&addr),
+                     sizeof(addr)),
+              0);
+    ASSERT_EQ(::listen(listener, 1), 0);
+    std::thread server([listener] {
+        const int conn = ::accept(listener, nullptr, nullptr);
+        if (conn < 0) return;
+        char buf[256];
+        (void)!::read(conn, buf, sizeof(buf));
+        ::close(conn);
+    });
+
+    int reconnects = 0;
+    cli::BridgeLink link(std::make_shared<Client>(address),
+                         [&](std::string&) -> std::shared_ptr<Client> {
+                             ++reconnects;
+                             return nullptr;
+                         });
+    std::string response, error;
+    EXPECT_EQ(link.dispatch("{}", response, error), Client::kMcpLost);
+    EXPECT_NE(error.find("lost the connection"), std::string::npos);
+    EXPECT_EQ(reconnects, 0);
+
+    server.join();
+    ::close(listener);
+    ::unlink(address.c_str());
+}
+#endif
 
 }  // namespace
 }  // namespace lci

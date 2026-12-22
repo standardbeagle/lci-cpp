@@ -419,7 +419,7 @@ int Client::mcp_dispatch(const std::string& line, std::string& response_out,
     if (!valid_tcp_address(socket_path_)) {
         error = "failed to connect to server at " + socket_path_ +
                 ": invalid address";
-        return -1;
+        return kMcpUnreachable;
     }
     httplib::Client cli("http://" + socket_path_);
 #else
@@ -435,9 +435,13 @@ int Client::mcp_dispatch(const std::string& line, std::string& response_out,
 
     auto res = cli.Post("/mcp", line, "application/json");
     if (!res) {
-        error = "failed to connect to server at " + socket_path_ + ": " +
-                httplib::to_string(res.error());
-        return -1;
+        const bool unreachable =
+            res.error() == httplib::Error::Connection ||
+            res.error() == httplib::Error::ConnectionTimeout;
+        error = (unreachable ? "failed to connect to server at "
+                             : "lost the connection to the server at ") +
+                socket_path_ + ": " + httplib::to_string(res.error());
+        return unreachable ? kMcpUnreachable : kMcpLost;
     }
     response_out = res->body;
     return res->status;

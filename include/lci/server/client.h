@@ -104,11 +104,19 @@ class Client {
     std::optional<nlohmann::json> browse_file(const BrowseFileRequest& req,
                                               std::string& error);
 
+    /// mcp_dispatch result: no server accepted the connection, so the frame
+    /// was not delivered.
+    static constexpr int kMcpUnreachable = -1;
+    /// mcp_dispatch result: the connection was lost after it was made. The
+    /// server may have run the frame.
+    static constexpr int kMcpLost = -2;
+
     /// Forwards one raw JSON-RPC frame to the server's POST /mcp bridge
-    /// endpoint. Returns the HTTP status (-1 on transport failure, filling
-    /// `error`); `response_out` receives the wire response body verbatim
-    /// (empty on 204/notification). Uses a long read timeout: the server
-    /// blocks tool calls until its index and MCP runtime are warm.
+    /// endpoint. Returns the HTTP status, or kMcpUnreachable / kMcpLost on
+    /// transport failure, filling `error`; `response_out` receives the wire
+    /// response body verbatim (empty on 204/notification). Uses a long read
+    /// timeout: the server blocks tool calls until its index and MCP runtime
+    /// are warm.
     int mcp_dispatch(const std::string& line, std::string& response_out,
                      std::string& error);
 

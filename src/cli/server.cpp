@@ -159,7 +159,8 @@ std::unique_ptr<Client> await_index(std::unique_ptr<Client> client,
 std::unique_ptr<Client> ensure_server_running(const Config& cfg,
                                               const GlobalFlags& flags,
                                               std::string& error,
-                                              ServerWait wait) {
+                                              ServerWait wait,
+                                              OtherBuild other_build) {
     std::string socket_path = get_socket_path_for_root(cfg.project.root);
     auto client = std::make_unique<Client>(socket_path);
 
@@ -205,7 +206,8 @@ std::unique_ptr<Client> ensure_server_running(const Config& cfg,
             }
         }
 
-        if (ping && !ping->build_id_value.empty() &&
+        if (other_build == OtherBuild::Restart && ping &&
+            !ping->build_id_value.empty() &&
             ping->build_id_value != build_id()) {
             std::fprintf(stderr,
                          "Stale server detected (build %s != %s), "
