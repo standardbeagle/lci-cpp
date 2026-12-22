@@ -1450,9 +1450,21 @@ void IndexServer::register_handlers() {
 
 // -- Response helpers ---------------------------------------------------------
 
+namespace {
+/// Replies carry source lines, and a source file need not be UTF-8: a Latin-1
+/// comment is enough. dump()'s default handler throws on the first such byte,
+/// and httplib turned that into a 500 with an empty body, so one line in one
+/// file failed every search that had it in a hit or in a hit's context. Such
+/// a byte is sent as U+FFFD instead, as the MCP replies do.
+std::string to_reply_text(const nlohmann::json& body) {
+    return body.dump(-1, ' ', /*ensure_ascii=*/false,
+                     nlohmann::json::error_handler_t::replace);
+}
+}  // namespace
+
 void IndexServer::json_response(httplib::Response& res,
                                 const nlohmann::json& body) {
-    res.set_content(body.dump(), "application/json");
+    res.set_content(to_reply_text(body), "application/json");
     res.status = 200;
 }
 
@@ -1460,7 +1472,7 @@ void IndexServer::error_response(httplib::Response& res, int status,
                                  const std::string& message) {
     nlohmann::json j;
     j["error"] = message;
-    res.set_content(j.dump(), "application/json");
+    res.set_content(to_reply_text(j), "application/json");
     res.status = status;
 }
 

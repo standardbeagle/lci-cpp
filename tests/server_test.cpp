@@ -897,6 +897,68 @@ TEST_F(ServerTest, SearchEndpoint) {
 // Rich asserts on the search result row shape: every documented field
 // must be present, typed, and (where applicable) populated.
 
+// A source file need not be UTF-8. A reply that quotes such a line used to
+// fail whole, with a 500 and no body.
+class NonUtf8SourceTest : public ServerTest {
+  protected:
+    void SetUp() override {
+        // Latin-1: 0xE9 is e-acute, and starts no valid UTF-8 sequence here.
+        tmp_.write_file("legacy.go",
+                        "package main\n"
+                        "// caf\xE9 counter\n"
+                        "func LegacyCount(a int) int { // r\xE9sum\xE9\n"
+                        "    return a\n"
+                        "}\n"
+                        "func UseIt() int { return LegacyCount(1) }\n");
+        ServerTest::SetUp();
+    }
+
+    nlohmann::json expect_ok(const std::string& path,
+                             const nlohmann::json& body) {
+        auto cli = make_client();
+        auto res = cli.Post(path, body.dump(), "application/json");
+        if (!res) {
+            ADD_FAILURE() << path << " gave no response";
+            return {};
+        }
+        EXPECT_EQ(res->status, 200) << path << ": " << res->body;
+        return nlohmann::json::parse(res->body, nullptr, false);
+    }
+};
+
+TEST_F(NonUtf8SourceTest, SearchAnswersWhenAHitLineIsNotUtf8) {
+    auto j = expect_ok("/search", {{"pattern", "counter"}});
+    ASSERT_TRUE(j.is_object());
+    ASSERT_EQ(j["results"].size(), 1u);
+    EXPECT_EQ(j["results"][0]["line"], 2);
+}
+
+TEST_F(NonUtf8SourceTest, SearchAnswersWhenOnlyTheContextIsNotUtf8) {
+    auto j = expect_ok("/search",
+                       {{"pattern", "return a"}, {"max_context_lines", 5}});
+    ASSERT_TRUE(j.is_object());
+    EXPECT_FALSE(j["results"].empty());
+}
+
+TEST_F(NonUtf8SourceTest, DefinitionReferencesAndInspectAnswer) {
+    auto defs = expect_ok("/definition", {{"pattern", "LegacyCount"}});
+    ASSERT_TRUE(defs.is_object());
+    ASSERT_EQ(defs["definitions"].size(), 1u);
+    // The declaration line itself, with the bad bytes replaced.
+    EXPECT_NE(defs["definitions"][0]["signature"].get<std::string>().find(
+                  "r\xEF\xBF\xBDsum\xEF\xBF\xBD"),
+              std::string::npos);
+
+    auto refs = expect_ok("/references", {{"pattern", "LegacyCount"}});
+    ASSERT_TRUE(refs.is_object());
+    EXPECT_GE(refs["references"].size(), 2u);
+
+    auto inspected = expect_ok("/inspect-symbol", {{"name", "LegacyCount"},
+                                                   {"include", "all"}});
+    ASSERT_TRUE(inspected.is_object());
+    EXPECT_EQ(inspected["count"], 1);
+}
+
 TEST_F(ServerTest, SearchResultRowHasRequiredFields) {
     auto j = post("/search", {{"pattern", "Add"}});
     ASSERT_TRUE(j.contains("results"));
