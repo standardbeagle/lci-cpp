@@ -1589,6 +1589,36 @@ TEST(GeneratedArtifactsTest, MalformedManifestsAreIgnored) {
     EXPECT_TRUE(derive_generated_excludes(dir.path().string()).empty());
 }
 
+TEST(GeneratedArtifactsTest, UnresolvableSymlinksAreSkipped) {
+    TempDir dir;
+    dir.write_file("src/App/App.csproj",
+                   "<Project><PropertyGroup>"
+                   "<OutputPath>artifacts</OutputPath>"
+                   "</PropertyGroup></Project>");
+    std::error_code ec;
+    std::filesystem::create_symlink("loop", dir.path() / "loop", ec);
+    if (ec) GTEST_SKIP() << "symlinks unavailable: " << ec.message();
+    // The project-file check follows the link too.
+    std::filesystem::create_symlink("Loop.csproj",
+                                    dir.path() / "src" / "Loop.csproj");
+    std::filesystem::create_symlink("nowhere", dir.path() / "dangling");
+
+    std::vector<std::string> globs;
+    ASSERT_NO_THROW(globs = derive_generated_excludes(dir.path().string()));
+    ASSERT_EQ(globs.size(), 1u);
+    EXPECT_EQ(globs[0], "src/App/artifacts/**");
+
+    // The whole scan, as the server's startup build runs it.
+    dir.write_file("main.go", "package main\n");
+    Config cfg = make_default_config();
+    cfg.project.root = dir.path().string();
+    std::vector<FileTask> tasks;
+    ASSERT_NO_THROW(tasks = FileScanner(cfg).scan().tasks);
+    EXPECT_TRUE(std::any_of(tasks.begin(), tasks.end(), [](const FileTask& t) {
+        return t.path.ends_with("main.go");
+    }));
+}
+
 TEST(FileScannerTest, DefaultExcludesDropLockfilesAndCompiledDirs) {
     TempDir dir;
     dir.write_file("main.go", "package main\n");

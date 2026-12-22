@@ -420,7 +420,9 @@ int SemanticAnnotator::load_manifest(const MasterIndex& index,
         std::vector<fs::path> files;
         for (const auto& entry : fs::directory_iterator(path, ec)) {
             if (ec) break;
-            if (!entry.is_regular_file()) continue;
+            // error_code: a link that loops must not throw out of the warmup.
+            std::error_code entry_ec;
+            if (!entry.is_regular_file(entry_ec)) continue;
             if (entry.path().extension() == ".json") files.push_back(entry.path());
         }
         std::sort(files.begin(), files.end());
