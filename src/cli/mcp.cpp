@@ -445,12 +445,21 @@ int run_mcp(const GlobalFlags& flags, const McpOptions& options) {
     // error state for 30s). The handshake is cheap and must never wait on the
     // corpus; only tools/call does, via the readiness gate below.
     std::thread warmup_thread([&] {
-        if (!runtime_index.index_directory(cfg.project.root)) {
-            // Not fatal: handlers over an empty index answer honestly, and the
-            // pre-existing behaviour was to warn and serve. Keep that, so a
-            // partially-readable tree still gets a usable server.
-            std::cerr << "Warning: failed to index project root for MCP "
-                         "runtime\n";
+        std::string failure;
+        try {
+            if (!runtime_index.index_directory(cfg.project.root)) {
+                failure = "the index build failed; this process's error "
+                          "output says why";
+            }
+        } catch (const std::exception& e) {
+            failure = std::string("the index build failed: ") + e.what();
+        }
+        if (!failure.empty()) {
+            // Tool calls answer with the reason. Serving the empty index
+            // instead answered every query with "no matches".
+            index_server.set_index_error(failure);
+            warmup.finish(std::move(failure));
+            return;
         }
 
         // Annotation extraction, side-effect AST + heuristic passes,
@@ -461,10 +470,6 @@ int run_mcp(const GlobalFlags& flags, const McpOptions& options) {
         // Flip the shared HTTP server ready now that the shared index is
         // fully built: CLI clients waiting in wait_for_ready unblock here.
         index_server.set_search_engine(&search_engine);
-
-        // An unindexable root still yields a serving (empty) index — the
-        // behaviour before warmup moved off the transport thread, kept so a
-        // partially-readable tree is not turned into a dead server.
         warmup.finish({});
     });
 

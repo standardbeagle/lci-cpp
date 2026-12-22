@@ -279,6 +279,12 @@ bool Client::wait_for_ready(std::chrono::milliseconds timeout,
         auto status = get_status(err);
         if (status) {
             if (status->ready) return true;
+            if (!status->error.empty()) {
+                // The build is over and there is no index: waiting for
+                // progress would only turn the reason into "stalled".
+                error = status->error;
+                return false;
+            }
             // file_count/progress only move once the index is ready; the
             // in-flight signal is files_scanned/percent_complete from the
             // indexing_progress block. Key stall detection on all of them.

@@ -4,6 +4,7 @@
 #include <lci/indexing/master_index.h>
 #include <lci/mcp/runtime.h>
 #include <lci/search/search_engine.h>
+#include <lci/server/client.h>
 #include <lci/server/server.h>
 #include <lci/server/request_decode.h>
 
@@ -15,6 +16,7 @@
 #include <future>
 #include <filesystem>
 #include <fstream>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <thread>
@@ -2401,6 +2403,103 @@ TEST(ServerLifecycleTest, SearchesSurviveReindexReplacingTheEngine) {
     EXPECT_GT(ok.load(), 0);
     EXPECT_EQ(failed.load(), 0);
     EXPECT_TRUE(server.is_running());
+    EXPECT_TRUE(server.shutdown());
+}
+
+// -- A failed index build ------------------------------------------------------
+//
+// A startup build that failed used to publish an engine over the empty index:
+// every search answered "no matches". One that threw ended the process.
+
+namespace {
+/// More files than the budget allows, with a policy that refuses them.
+Config rejected_corpus(TempDir& tmp) {
+    for (int i = 0; i < 4; ++i) {
+        tmp.write_file("f" + std::to_string(i) + ".go",
+                       "package main\nfunc Kept() {}\n");
+    }
+    Config config;
+    config.project.root = tmp.path().string();
+    config.index.watch_mode = false;
+    config.index.max_file_count = 1;
+    config.index.overflow_policy = "reject";
+    return config;
+}
+}  // namespace
+
+TEST(FailedBuildTest, QueriesAndStatusReportItAndTheServerExits) {
+    TempDir tmp;
+    IndexServer server(rejected_corpus(tmp));
+    server.set_socket_path(test::next_test_server_address());
+    ASSERT_TRUE(server.start());
+
+    // A client that waits for the index gets the reason, not a stall.
+    Client client(server.socket_path());
+    std::string error;
+    EXPECT_FALSE(client.wait_for_ready(std::chrono::seconds{30}, error));
+    EXPECT_NE(error.find("index build failed"), std::string::npos) << error;
+    EXPECT_FALSE(server.is_ready());
+
+    auto cli = test::make_test_http_client(server.socket_path());
+    auto res = cli.Post("/search", R"({"pattern":"Kept"})",
+                        "application/json");
+    ASSERT_TRUE(res);
+    EXPECT_EQ(res->status, 503);
+    EXPECT_NE(res->body.find("index build failed"), std::string::npos);
+
+    // It holds the config it started with, so it must not stay and fail the
+    // next command too.
+    EXPECT_TRUE(wait_until([&] { return !server.is_running(); },
+                           std::chrono::milliseconds(30000)));
+    server.shutdown();
+}
+
+TEST(FailedBuildTest, ThrowingBuildDoesNotEndTheProcess) {
+    TempDir tmp;
+    tmp.write_file("a.go", "package main\n");
+    Config config;
+    config.project.root = tmp.path().string();
+    config.index.watch_mode = false;
+    IndexServer server(config);
+    server.set_socket_path(test::next_test_server_address());
+    server.index().set_post_parse_hook(
+        [] { throw std::runtime_error("disk on fire"); });
+    ASSERT_TRUE(server.start());
+    ASSERT_TRUE(wait_until([&] { return !server.index_error().empty(); },
+                           std::chrono::milliseconds(20000)));
+    EXPECT_NE(server.index_error().find("disk on fire"), std::string::npos);
+    server.index().set_post_parse_hook(nullptr);
+    EXPECT_TRUE(server.shutdown());
+}
+
+TEST(FailedBuildTest, FailedReindexKeepsThePreviousIndex) {
+    TempDir tmp;
+    tmp.write_file("a.go", "package main\nfunc Kept() {}\n");
+    Config config;
+    config.project.root = tmp.path().string();
+    config.index.watch_mode = false;
+    IndexServer server(config);
+    server.set_socket_path(test::next_test_server_address());
+    ASSERT_TRUE(server.start());
+    ASSERT_TRUE(wait_until([&] { return server.is_ready(); },
+                           std::chrono::milliseconds(20000)));
+
+    std::atomic<bool> threw{false};
+    server.index().set_post_parse_hook([&] {
+        threw.store(true);
+        throw std::runtime_error("disk on fire");
+    });
+    auto cli = test::make_test_http_client(server.socket_path());
+    ASSERT_TRUE(cli.Post("/reindex", "{}", "application/json"));
+    ASSERT_TRUE(wait_until([&] { return threw.load() && server.is_ready(); },
+                           std::chrono::milliseconds(20000)));
+    auto res = cli.Post("/search", R"({"pattern":"Kept"})",
+                        "application/json");
+    ASSERT_TRUE(res);
+    EXPECT_EQ(res->status, 200);
+    EXPECT_NE(res->body.find("a.go"), std::string::npos);
+    EXPECT_TRUE(server.index_error().empty());
+    server.index().set_post_parse_hook(nullptr);
     EXPECT_TRUE(server.shutdown());
 }
 

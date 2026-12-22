@@ -433,13 +433,22 @@ int run_server(const GlobalFlags& flags, bool daemon, bool foreground) {
 
     // Warm the MCP runtime once the server's own index build completes.
     std::thread mcp_warm_thread([&] {
+        bool failed = false;
         while (server.is_running() && !server.is_ready()) {
+            if (!failed) {
+                // Answer the waiting tool calls with the reason. A /reindex
+                // can still succeed, so keep watching.
+                if (auto error = server.index_error(); !error.empty()) {
+                    mcp_warm_latch.finish(std::move(error));
+                    failed = true;
+                }
+            }
             std::this_thread::sleep_for(std::chrono::milliseconds(200));
         }
         if (server.is_ready()) {
             mcp_runtime.warmup(server.index());
             mcp_warm_latch.finish({});
-        } else {
+        } else if (!failed) {
             mcp_warm_latch.finish(
                 "server stopped before its index build completed");
         }

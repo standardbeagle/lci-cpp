@@ -410,6 +410,15 @@ class IndexServer {
                !indexing_active_.load(std::memory_order_acquire);
     }
 
+    /// Why the last index build failed, with no index to serve instead.
+    /// Empty while a build runs and once one has succeeded. /status reports
+    /// it as `error`, and the query endpoints answer 503 with it.
+    std::string index_error() const;
+
+    /// Reports the failed build of an externally-managed index, whose owner
+    /// builds it (set_search_engine reports the successful one).
+    void set_index_error(std::string reason);
+
     /// Starts listening on the Unix socket. Returns false on failure.
     bool start();
 
@@ -472,6 +481,15 @@ class IndexServer {
         return search_engine_.load(std::memory_order_acquire) != nullptr;
     }
     void publish_engine(std::shared_ptr<SearchEngine> engine);
+
+    /// Runs an index build. False when it failed, with `error` saying why. An
+    /// exception is such a failure: the build runs on its own thread, where
+    /// one that escaped would end the process.
+    static bool run_build(const std::function<bool()>& build,
+                          std::string& error);
+    mutable std::mutex index_error_mu_;
+    std::string index_error_;  // Guarded by index_error_mu_.
+    std::atomic<int64_t> index_failed_at_ns_{0};  // 0 = no failed build.
 
     httplib::Server svr_;
     std::string socket_path_;

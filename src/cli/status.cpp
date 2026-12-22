@@ -103,6 +103,7 @@ int run_status(const GlobalFlags& flags, bool json_output, bool verbose) {
             report["phase"] = status->phase;
             report["files_scanned"] = status->files_scanned;
             report["percent_complete"] = status->percent_complete;
+            if (!status->error.empty()) report["error"] = status->error;
             report["timestamp"] = iso_timestamp_now();
             std::cout << report.dump(2) << "\n";
         } else {
@@ -114,6 +115,9 @@ int run_status(const GlobalFlags& flags, bool json_output, bool verbose) {
                             status->percent_complete, status->files_scanned);
             } else {
                 std::printf("Status: Not Ready\n");
+            }
+            if (!status->error.empty()) {
+                std::printf("Error: %s\n", status->error.c_str());
             }
         }
         return 0;

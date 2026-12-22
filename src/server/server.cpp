@@ -395,8 +395,45 @@ void IndexServer::enable_instance_registry(const std::string& dir) {
 }
 
 void IndexServer::publish_engine(std::shared_ptr<SearchEngine> engine) {
+    if (engine != nullptr) set_index_error({});
     std::unique_lock engine_lock(mu_);
     search_engine_.store(std::move(engine), std::memory_order_release);
+}
+
+std::string IndexServer::index_error() const {
+    std::lock_guard lock(index_error_mu_);
+    return index_error_;
+}
+
+void IndexServer::set_index_error(std::string reason) {
+    const bool failed = !reason.empty();
+    if (failed) {
+        std::fprintf(stderr, "lci-server: %s\n", reason.c_str());
+    }
+    {
+        std::lock_guard lock(index_error_mu_);
+        index_error_ = std::move(reason);
+    }
+    index_failed_at_ns_.store(
+        failed ? std::chrono::steady_clock::now().time_since_epoch().count()
+               : 0,
+        std::memory_order_release);
+    // After the reason is readable: a caller that sees no build running must
+    // also see why.
+    if (failed) indexing_active_.store(false, std::memory_order_release);
+}
+
+bool IndexServer::run_build(const std::function<bool()>& build,
+                            std::string& error) {
+    try {
+        if (build()) return true;
+        error = "the index build failed; the server's error output says why "
+                "(a background server writes it to its socket's path plus "
+                "\".log\")";
+    } catch (const std::exception& e) {
+        error = std::string("the index build failed: ") + e.what();
+    }
+    return false;
 }
 
 void IndexServer::set_search_engine(SearchEngine* engine) {
@@ -617,29 +654,44 @@ bool IndexServer::start() {
     // clears the flag so /status reports accurately.
     if (owned_indexer_ &&
         !engine_published()) {
+        set_index_error({});  // A restart builds again.
         indexing_active_.store(true, std::memory_order_release);
         swap_indexing_thread([this] {
-            // Watch first, then scan: an edit made while the build runs is
-            // queued now and applied once the build has published.
-            start_watch_pipeline();
+            std::string error;
+            const bool indexed = run_build(
+                [this] {
+                    // Watch first, then scan: an edit made while the build
+                    // runs is queued now and applied once the build has
+                    // published.
+                    start_watch_pipeline();
 
-            // Manual-testing hook: hold the initial build back so the
-            // "listening, index not ready" window can be observed on demand.
-            // Waits in short steps so shutdown and cancellation stay prompt.
-            const auto delay = debug_index_delay();
-            const auto delay_end = std::chrono::steady_clock::now() + delay;
-            while (std::chrono::steady_clock::now() < delay_end &&
-                   running_.load(std::memory_order_acquire) &&
-                   !indexer_->stop_requested()) {
-                std::this_thread::sleep_for(std::chrono::milliseconds(50));
-            }
-            indexer_->index_directory(config_.project.root);
+                    // Manual-testing hook: hold the initial build back so the
+                    // "listening, index not ready" window can be observed on
+                    // demand. Waits in short steps so shutdown and
+                    // cancellation stay prompt.
+                    const auto delay_end =
+                        std::chrono::steady_clock::now() + debug_index_delay();
+                    while (std::chrono::steady_clock::now() < delay_end &&
+                           running_.load(std::memory_order_acquire) &&
+                           !indexer_->stop_requested()) {
+                        std::this_thread::sleep_for(
+                            std::chrono::milliseconds(50));
+                    }
+                    return indexer_->index_directory(config_.project.root);
+                },
+                error);
 
             if (indexer_->stop_requested()) {
                 return;
             }
             if (!running_.load(std::memory_order_acquire)) {
                 indexing_active_.store(false, std::memory_order_release);
+                return;
+            }
+            if (!indexed) {
+                // No engine: one over the empty index answered every query
+                // with "no matches", which reads as an answer.
+                set_index_error(std::move(error));
                 return;
             }
 
@@ -964,6 +1016,9 @@ constexpr auto kReaperTick = std::chrono::milliseconds(500);
 // Registry-file mtime is the cross-process LRU key for eviction; refreshing
 // it on every request would be an fs write per request, so throttle.
 constexpr int64_t kRegistryTouchIntervalNs = 60'000'000'000;  // 60s
+// How long a server outlives its failed startup build. Clients that wait for
+// the index poll /status every 100 ms.
+constexpr int64_t kFailedBuildLingerNs = 5'000'000'000;  // 5s
 
 int64_t steady_now_ns() {
     return std::chrono::steady_clock::now().time_since_epoch().count();
@@ -1288,6 +1343,21 @@ void IndexServer::reaper_loop() {
             }
         }
 
+        // A server whose startup build failed has nothing to serve, and it
+        // never reads the project's config again: staying would keep the
+        // failure after the person fixed it. It lingers only so that whoever
+        // waits for the index reads the reason. An external index is its
+        // owner's business.
+        if (const int64_t failed_at =
+                index_failed_at_ns_.load(std::memory_order_acquire);
+            failed_at != 0 && owned_indexer_ != nullptr &&
+            !engine_published() &&
+            !indexing_active_.load(std::memory_order_acquire) &&
+            steady_now_ns() - failed_at >= kFailedBuildLingerNs) {
+            request_self_stop("index build failed");
+            return;
+        }
+
         // Idle exit is suppressed while indexing: a big initial index (or
         // /reindex) is work, not idleness.
         if (idle_timeout > std::chrono::seconds(0) &&
@@ -1481,7 +1551,10 @@ bool IndexServer::require_ready(httplib::Response& res) {
     // publication flag; index reads below it go through MasterIndex's RCU
     // snapshots (see /callers), so no handler on the read path takes mu_.
     if (!engine_published()) {
-        error_response(res, 503, "index not ready - still indexing");
+        const std::string failed = index_error();
+        error_response(res, 503,
+                       failed.empty() ? "index not ready - still indexing"
+                                      : failed);
         return false;
     }
     return true;
