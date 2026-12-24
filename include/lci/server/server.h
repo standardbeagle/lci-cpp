@@ -423,6 +423,9 @@ class IndexServer {
     /// Returns true if the server is currently running.
     bool is_running() const;
 
+    /// Returns true while the watch path follows the project root.
+    bool is_watching() const;
+
   private:
     void register_handlers();
 
@@ -582,17 +585,20 @@ class IndexServer {
     void stop_listener_once();
 
     // -- Watch path -----------------------------------------------------------
-    // Per-server watch pipeline, started once a built index is live and
-    // stopped (destroyed, joining the efsw worker and debounce timer) on
-    // shutdown. Lifecycle-only: never touched from a request path.
-    // Concurrency: set_search_engine/start/teardown are owner-thread
-    // operations, and the one non-owner caller — the start-up indexing
-    // thread — is joined by cancel_indexing_thread() before
-    // shutdown_locked() stops the pipeline, so no lock guards the member.
-    // No-op when watch_mode is off or a pipeline is already running.
+    // Per-server watch pipeline, stopped (destroyed, joining the efsw worker
+    // and debounce timer) on shutdown. Lifecycle-only: never touched from a
+    // request path.
+    // Concurrency: set_search_engine() starts it from the thread that built
+    // the index, which in `lci mcp` is a warmup thread that can finish while
+    // the transport thread runs shutdown(). `watch_mu_` guards the pointer,
+    // and `watch_closed_` keeps a start that arrives after shutdown() from
+    // leaving a watcher behind; the next start() opens it again
+    // (models/tla/WatchShutdown.tla).
     void start_watch_pipeline();
     void stop_watch_pipeline();
+    mutable std::mutex watch_mu_;
     std::unique_ptr<WatchPipeline> watch_pipeline_;
+    bool watch_closed_ = false;
 
     // Cancels any in-flight indexing run, joins its thread, and
     // installs `new_thread` as the active indexing thread. Atomic with
