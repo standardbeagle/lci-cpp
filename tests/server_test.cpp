@@ -478,6 +478,43 @@ TEST(ServerLifecycleTest, ConcurrentStartAndShutdownAreSerialized) {
     EXPECT_FALSE(server.is_running());
 }
 
+TEST(ServerLifecycleTest, EnginePublishedDuringShutdownLeavesNoWatcher) {
+    // `lci mcp` publishes its engine from the warmup thread, and a client
+    // that hangs up early has the transport thread in shutdown() then. The
+    // publish starts the watch path, so the two met on an unguarded pointer
+    // (TSan caught it), and a publish that came last left a watcher running
+    // on a server that had shut down.
+    TempDir tmp;
+    tmp.write_file("main.go", "package main\nfunc Add() {}\n");
+    Config config;
+    config.project.root = tmp.path().string();
+    config.index.watch_mode = true;
+    MasterIndex indexer(config);
+    indexer.index_directory(config.project.root);
+    SearchEngine engine(indexer);
+    IndexServer server(config, indexer, nullptr);
+    server.set_socket_path(test::next_test_server_address());
+
+    for (int i = 0; i < 5; ++i) {
+        ASSERT_TRUE(server.start());
+        std::thread warmup([&] { server.set_search_engine(&engine); });
+        EXPECT_TRUE(server.shutdown());
+        warmup.join();
+        EXPECT_FALSE(server.is_watching()) << "round " << i;
+        server.set_search_engine(nullptr);
+    }
+
+    // The order the loop may never draw: the publish strictly last.
+    server.set_search_engine(&engine);
+    EXPECT_FALSE(server.is_watching());
+
+    // A restart opens the watch path again.
+    ASSERT_TRUE(server.start());
+    EXPECT_TRUE(server.is_watching());
+    EXPECT_TRUE(server.shutdown());
+    EXPECT_FALSE(server.is_watching());
+}
+
 #ifdef _WIN32
 TEST(ServerLifecycleFailureTest, MalformedPortReturnsFalse) {
     TempDir tmp;
