@@ -92,6 +92,10 @@ jobs:
         uses: lukka/run-vcpkg@v11
         with:
           vcpkgGitCommitId: "f3e10653cc27d62a37a3763cd84b38bca07c6075"
+          # Kept on the runner: under the checkout, which every job wipes, each
+          # leg cloned vcpkg's whole history again, and one dropped connection
+          # failed the job. A clone already at this commit is used as it is.
+          vcpkgDirectory: ${{ runner.tool_cache }}/lci-cpp/vcpkg
 
       # Persistent caches on the self-hosted runner, outside the checkout
       # (actions/checkout's clean wipes untracked dirs, so a .deps-* under the
@@ -226,6 +230,7 @@ jobs:
         uses: lukka/run-vcpkg@v11
         with:
           vcpkgGitCommitId: "f3e10653cc27d62a37a3763cd84b38bca07c6075"
+          vcpkgDirectory: ${{ runner.tool_cache }}/lci-cpp/vcpkg
 
       # See the linux job: run-vcpkg's x-gha backend is gone from vcpkg, and
       # .deps-msvc under the checkout was re-fetched every job (configure took
@@ -433,6 +438,7 @@ jobs:
         uses: lukka/run-vcpkg@v11
         with:
           vcpkgGitCommitId: "f3e10653cc27d62a37a3763cd84b38bca07c6075"
+          vcpkgDirectory: ${{ runner.tool_cache }}/lci-cpp/vcpkg
 
       # See the linux job.
       - name: Persistent vcpkg archives and fetched deps
