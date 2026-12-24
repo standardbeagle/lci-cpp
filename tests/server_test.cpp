@@ -1993,8 +1993,49 @@ TEST(ServerRegistryTest, DeadEntryIsNotReportedAndIsRemoved) {
 
     auto still = list_server_instances(reg);
     EXPECT_EQ(still.size(), 1u) << "unreachable server must not be listed";
+
+    // The live server scans the registry too, once, as it starts. On Windows
+    // nobody can delete a file while that scan reads it, so one of our scans
+    // may leave the entry to the next one.
+    const auto deadline =
+        std::chrono::steady_clock::now() + std::chrono::seconds(20);
+    while (std::filesystem::exists(dead) &&
+           std::chrono::steady_clock::now() < deadline) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        list_server_instances(reg);
+    }
     EXPECT_FALSE(std::filesystem::exists(dead))
         << "its registry entry must be reaped";
+}
+
+TEST(ServerRegistryTest, DeadEntryAnotherScanIsReadingGoesWithTheNextScan) {
+    TempDir registry;
+    const std::string reg = registry.path().string();
+    ReaperServer live(/*idle_timeout_sec=*/0, reg, /*max_instances=*/0);
+    ASSERT_TRUE(live.server().start());
+    auto found = list_server_instances(reg);
+    ASSERT_EQ(found.size(), 1u);
+    const std::string fname =
+        std::filesystem::path(found[0].entry_path).filename().string();
+    const auto dead =
+        registry.path() /
+        (fname.substr(0, fname.rfind('-') + 1) + "deadbeef.json");
+    std::ofstream(dead) << nlohmann::json{
+        {"pid", 999999},
+        {"address", (registry.path() / "gone.sock").string()},
+        {"root", "/nonexistent"}}.dump();
+
+    {
+        std::ifstream reader(dead);
+        ASSERT_TRUE(reader.is_open());
+        EXPECT_EQ(list_server_instances(reg).size(), 1u);
+#ifdef _WIN32
+        EXPECT_TRUE(std::filesystem::exists(dead))
+            << "Windows deleted a file that is open for reading";
+#endif
+    }
+    EXPECT_EQ(list_server_instances(reg).size(), 1u);
+    EXPECT_FALSE(std::filesystem::exists(dead));
 }
 
 TEST(ServerRegistryTest, StartingServerIsNotReportedAndKeepsItsEntry) {
