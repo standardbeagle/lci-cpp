@@ -1010,6 +1010,10 @@ void IndexServer::swap_indexing_thread(std::function<void()> body) {
         indexing_thread_.join();
     }
     if (!body || !running_.load(std::memory_order_acquire)) return;
+    // The prior run may have reported its failure after the caller said that a
+    // build runs: that is not the new one's.
+    indexing_active_.store(true, std::memory_order_release);
+    set_index_error({});
     indexing_thread_ = std::thread(std::move(body));
 }
 

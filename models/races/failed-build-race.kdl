@@ -1,0 +1,63 @@
+// A build that fails at the moment a /reindex takes its place. The two run on different threads: the old
+// one may report its failure after the new one was announced. That failure must not stand while the new
+// build runs, or a client that waits is told of it, and the server stops itself for it.
+//
+// The protection: the old build is joined, and only then is the slate wiped for the new one
+// (IndexServer::swap_indexing_thread). unprotected/ holds the same model without the second wipe.
+//
+//   statewalk check models/races/failed-build-race.kdl               no violation
+//   statewalk check models/races/unprotected/failed-build-race.kdl   breaks the invariant
+model "failed-build-race"
+fixture "server-with-a-failing-startup-build"
+
+actor "server" role="server"
+
+machine "OldBuild" {
+    state "Failing" initial=#true observe="has seen that nobody stopped it, and is about to report its failure"
+    state "Over" terminal=#true observe="its thread has ended"
+    instance "old"
+
+    action "report" environment=#true description="puts its reason into /status" {
+        move from="Failing" to="Over"
+        roles "server"
+        effect instance="e" from="None" to="OfOld"
+    }
+}
+
+machine "NewBuild" {
+    state "NotAsked" initial=#true terminal=#true observe="no /reindex yet"
+    state "Announced" observe="/status says that a build runs; the old one is being joined"
+    state "Running" terminal=#true observe="builds"
+    instance "new"
+
+    action "announce-clean" environment=#true description="/reindex arrives, no failure reported" {
+        move from="NotAsked" to="Announced"
+        roles "server"
+        requires "e is None" bound=#true
+    }
+    action "announce-wipe" environment=#true description="/reindex arrives and wipes the failure" {
+        move from="NotAsked" to="Announced"
+        roles "server"
+        requires "e is OfOld" bound=#true
+        effect instance="e" from="OfOld" to="None"
+    }
+    action "start-clean" environment=#true description="the old build has ended without a word since" {
+        move from="Announced" to="Running"
+        roles "server"
+        requires "old is Over and e is None" bound=#true
+    }
+    action "start-after-failure" environment=#true description="the old build reported after the announcement" {
+        move from="Announced" to="Running"
+        roles "server"
+        requires "old is Over and e is OfOld" bound=#true
+        effect instance="e" from="OfOld" to="None"
+    }
+}
+
+machine "Error" {
+    state "None" initial=#true terminal=#true observe="/status has no error"
+    state "OfOld" terminal=#true observe="/status has the old build's failure"
+    instance "e"
+}
+
+invariant "a-running-build-has-no-failure-of-another" "new in (NotAsked, Announced) or e is None"
