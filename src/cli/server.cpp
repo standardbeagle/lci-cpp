@@ -419,8 +419,8 @@ int run_server(const GlobalFlags& flags, bool daemon, bool foreground) {
     mcp::register_all_handlers(mcp_registry, &server.index(), &mcp_engine,
                                &mcp_runtime);
     mcp::WarmupLatch mcp_warm_latch;
-    mcp_registry.set_readiness_gate([&mcp_warm_latch](std::string& error) {
-        return mcp_warm_latch.wait(error);
+    mcp_registry.set_readiness_gate([&](std::string& error) {
+        return mcp_warm_latch.wait(error) && server.index_is_whole(error);
     });
     server.set_mcp_dispatcher([&mcp_registry](const std::string& line) {
         return mcp_registry.dispatch_wire(line);
