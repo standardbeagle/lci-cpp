@@ -80,7 +80,11 @@ int render_search_output(const SearchCommandOptions& options,
                 std::error_code relative_error;
                 auto relative =
                     std::filesystem::relative(path, cwd, relative_error);
-                if (!relative_error) result["path"] = relative.string();
+                // Empty without an error: the file is on another Windows
+                // drive, where no relative path exists. Keep the full one.
+                if (!relative_error && !relative.empty()) {
+                    result["path"] = relative.string();
+                }
             }
             wrapped.push_back(nlohmann::json{{"result", result}});
         }
