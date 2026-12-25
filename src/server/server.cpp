@@ -420,7 +420,8 @@ std::string IndexServer::index_error() const {
         // A build that broke off since the first look wrote its reason before
         // it stopped being active.
         error = reason();
-        if (error.empty()) {
+        // Looked at again: a repeated build may just have succeeded.
+        if (error.empty() && indexer_->incomplete()) {
             error = "the index build failed and left the index incomplete";
         }
     }
@@ -484,7 +485,7 @@ void IndexServer::set_search_engine(SearchEngine* engine) {
         indexing_active_.store(true, std::memory_order_release);
     } else {
         std::lock_guard<std::mutex> lock(indexing_thread_mu_);
-        if (!indexing_thread_.joinable()) {
+        if (!own_build_running_.load(std::memory_order_acquire)) {
             indexing_active_.store(false, std::memory_order_release);
         }
     }
@@ -1052,7 +1053,11 @@ void IndexServer::swap_indexing_thread(std::function<void()> body) {
     // build runs: that is not the new one's.
     indexing_active_.store(true, std::memory_order_release);
     set_index_error({});
-    indexing_thread_ = std::thread(std::move(body));
+    own_build_running_.store(true, std::memory_order_release);
+    indexing_thread_ = std::thread([this, body = std::move(body)] {
+        body();
+        own_build_running_.store(false, std::memory_order_release);
+    });
 }
 
 // -- Lifecycle reaper ---------------------------------------------------------
