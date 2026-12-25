@@ -477,7 +477,10 @@ int run_mcp(const GlobalFlags& flags, const McpOptions& options) {
 
         // Flip the shared HTTP server ready now that the shared index is
         // fully built: CLI clients waiting in wait_for_ready unblock here.
-        index_server.set_search_engine(&search_engine);
+        // Unless a /reindex has failed meanwhile and left it incomplete.
+        if (!runtime_index.incomplete()) {
+            index_server.set_search_engine(&search_engine);
+        }
         warmup.finish({});
     });
 

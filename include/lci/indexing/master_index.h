@@ -129,6 +129,9 @@ class MasterIndex {
     /// most recent indexing run. Cleared at the start of the next run.
     bool stop_requested() const;
 
+    /// Whether request_stop() has a pipeline to pass the request on to.
+    bool has_active_pipeline() const;
+
     // -- Single-file operations -----------------------------------------------
 
     /// Indexes a single file into the index.

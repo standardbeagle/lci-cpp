@@ -450,6 +450,10 @@ void IndexServer::handle_reindex(const httplib::Request& req,
         const bool indexed = run_build(
             [&] { return indexer_->index_directory(root_path); }, error);
 
+        // Also when superseded: the successor scans for a while, and half a
+        // generation must not be served meanwhile.
+        if (indexer_->incomplete()) publish_engine(nullptr);
+
         // Bail out (without clearing indexing_active_) if a successor
         // reindex superseded us — the successor is responsible for
         // clearing the flag once it publishes its own engine. If the
@@ -463,7 +467,6 @@ void IndexServer::handle_reindex(const httplib::Request& req,
             // run holds an externally managed index. The previous generation
             // is untouched, unless the build threw while it wrote the new
             // one: keep serving it and say so, loudly.
-            if (indexer_->incomplete()) publish_engine(nullptr);
             if (!engine_published()) {
                 set_index_error(std::move(error));
                 return;
