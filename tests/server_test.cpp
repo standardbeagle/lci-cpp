@@ -2548,9 +2548,15 @@ TEST(FailedBuildTest, AReindexThatThrowsHalfWayIsNotServed) {
     std::string error;
     EXPECT_TRUE(server.index_is_whole(error));
 
+    // An engine published while the build is half way ends neither the build nor
+    // the wait for its result.
+    SearchEngine early(server.index());
+    std::atomic<bool> ready_half_way{true};
     std::atomic<bool> fail{true};
     server.index().set_build_step_hook([&](MasterIndex::BuildStep step) {
         if (step == MasterIndex::BuildStep::Committing && fail.exchange(false)) {
+            server.set_search_engine(&early);
+            ready_half_way = server.is_ready();
             throw std::runtime_error("out of memory");
         }
     });
@@ -2558,6 +2564,7 @@ TEST(FailedBuildTest, AReindexThatThrowsHalfWayIsNotServed) {
     ASSERT_TRUE(cli.Post("/reindex", "{}", "application/json"));
     ASSERT_TRUE(wait_until([&] { return !server.index_error().empty(); },
                            std::chrono::milliseconds(20000)));
+    EXPECT_FALSE(ready_half_way);
     EXPECT_FALSE(server.is_ready());
     EXPECT_FALSE(server.index_is_whole(error));
     EXPECT_NE(error.find("out of memory"), std::string::npos) << error;

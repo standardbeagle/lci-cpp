@@ -410,16 +410,21 @@ void IndexServer::publish_engine(std::shared_ptr<SearchEngine> engine) {
 }
 
 std::string IndexServer::index_error() const {
-    {
+    const auto reason = [this] {
         std::lock_guard lock(index_error_mu_);
-        if (!index_error_.empty()) return index_error_;
-    }
-    // The build has broken off and its reason is about to follow.
-    if (indexer_->incomplete() &&
+        return index_error_;
+    };
+    std::string error = reason();
+    if (error.empty() && indexer_->incomplete() &&
         !indexing_active_.load(std::memory_order_acquire)) {
-        return "the index build failed and left the index incomplete";
+        // A build that broke off since the first look wrote its reason before
+        // it stopped being active.
+        error = reason();
+        if (error.empty()) {
+            error = "the index build failed and left the index incomplete";
+        }
     }
-    return {};
+    return error;
 }
 
 void IndexServer::set_index_error(std::string reason) {
@@ -473,8 +478,16 @@ void IndexServer::set_search_engine(SearchEngine* engine) {
                        : std::shared_ptr<SearchEngine>(engine,
                                                        [](SearchEngine*) {}));
     // Publishing a live engine means the external index build finished;
-    // clearing one means a rebuild is in flight again.
-    indexing_active_.store(engine == nullptr, std::memory_order_release);
+    // clearing one means a rebuild is in flight again. A build of the server's
+    // own (a /reindex since) says itself when it is over.
+    if (engine == nullptr) {
+        indexing_active_.store(true, std::memory_order_release);
+    } else {
+        std::lock_guard<std::mutex> lock(indexing_thread_mu_);
+        if (!indexing_thread_.joinable()) {
+            indexing_active_.store(false, std::memory_order_release);
+        }
+    }
     if (engine != nullptr) {
         // External build just went live: the watch path starts now (and
         // only now — incremental writes must never race the build).

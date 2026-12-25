@@ -446,6 +446,9 @@ void IndexServer::handle_reindex(const httplib::Request& req,
         //     until the single commit swaps it; the new counts land
         //     atomically with that commit.
 
+        // Again: an engine published since, for an earlier build, cleared it.
+        indexing_active_.store(true, std::memory_order_release);
+
         std::string error;
         const bool indexed = run_build(
             [&] { return indexer_->index_directory(root_path); }, error);
