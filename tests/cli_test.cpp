@@ -3181,6 +3181,7 @@ TEST(ColumnContract, WordBoundaryAsksTheRegexForEveryMatch) {
     EXPECT_EQ(column("foobar", "x*"), -1);
     EXPECT_EQ(column("a foobar", "foo|foobar"), 2);
     EXPECT_EQ(column("a foo\r\n", "foo$"), 2);
+    EXPECT_EQ(column("foobar foo", "\\Qfoo"), 7);
 }
 
 // Rows are merged by line, so the row of one pattern stands for all of them.
@@ -4698,7 +4699,8 @@ TEST(CliGrepLimitTest, FiltersAndCountsSeeEveryMatch) {
     write_corpus_file(root, "other_test.cpp", many);
     write_corpus_file(root, "alpha.cpp", "int needle_here_alpha = 1;\n");
     write_corpus_file(root, "beta.cpp",
-                      "int beta_token = 1;\n// a comment\nint kept_line = 2;\n");
+                      "int beta_token = 1;\n// a comment\nint kept_line = 2;\n"
+                      "int other_line = 3;\n");
 
     auto grep = [&](std::vector<std::string> flags) {
         std::vector<std::string> args = {"grep", "needle_here"};
@@ -4730,6 +4732,11 @@ TEST(CliGrepLimitTest, FiltersAndCountsSeeEveryMatch) {
         EXPECT_FALSE(has(out, "there are more")) << out;
     }
 
+    // Nor does a row the filter drops use up the limit: this one comes first.
+    out = grep({"--exclude", "alpha", "-n", "1"});
+    EXPECT_TRUE(has(out, "Found 1 matches")) << out;
+    EXPECT_TRUE(has(out, "_test.cpp")) << out;
+
     // A cut list says so.
     out = grep({"-n", "5"});
     EXPECT_TRUE(has(out, "Found 5 matches")) << out;
@@ -4760,6 +4767,7 @@ TEST(CliGrepLimitTest, FiltersAndCountsSeeEveryMatch) {
               0)
         << out;
     EXPECT_TRUE(has(out, "kept_line")) << out;
+    EXPECT_FALSE(has(out, "other_line")) << out;
 
     EXPECT_EQ(run_cli_merged(lci_bin,
                              {"grep", "needle_here_1 =", "-v", "-n", "1", "-r",

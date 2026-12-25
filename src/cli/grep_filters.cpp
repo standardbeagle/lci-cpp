@@ -231,8 +231,14 @@ nlohmann::json apply_word_boundary(nlohmann::json results,
     // ways to match at one place too: `foo|foobar` on `foobar`.
     std::unique_ptr<RE2> bounded;
     if (regex != nullptr) {
-        bounded = std::make_unique<RE2>(
-            "(?:^|\\W)(" + regex->pattern() + ")(?:\\W|$)", regex->options());
+        const auto bound = [&](const char* end) {
+            bounded = std::make_unique<RE2>("(?:^|\\W)(" + regex->pattern() + end +
+                                                ")(?:\\W|$)",
+                                            regex->options());
+            return bounded->ok();
+        };
+        // A `\Q` that nothing ends takes the closing parenthesis for text.
+        if (!bound("")) bound("\\E");
         if (!bounded->ok()) {
             throw std::invalid_argument("regex cannot be used with -w: " +
                                         bounded->error());
