@@ -269,11 +269,6 @@ bool MasterIndex::build_failed(std::string reason) {
 }
 
 bool MasterIndex::index_directory(const std::string& root) {
-    if (root.empty()) return build_failed("no directory to index");
-    if (!std::filesystem::exists(root)) {
-        return build_failed("the directory to index does not exist: " + root);
-    }
-
     std::lock_guard<std::mutex> bulk_lock(bulk_mu_);
 
     // Clear-and-claim under stop_mu_: a concurrent `request_stop()` either
@@ -306,6 +301,13 @@ bool MasterIndex::index_directory(const std::string& root) {
         if (bulk_window_open) set_bulk_indexing(false);
         is_indexing_.store(0, std::memory_order_release);
     });
+
+    // After the claim, which forgets a stop meant for the run before: a caller
+    // would take this failure for that stop.
+    if (root.empty()) return build_failed("no directory to index");
+    if (!std::filesystem::exists(root)) {
+        return build_failed("the directory to index does not exist: " + root);
+    }
 
     // Open the bulk window BEFORE touching any sub-index. Each sub-index
     // takes a private staging copy of its current generation and publishes
@@ -528,6 +530,11 @@ void MasterIndex::request_stop() {
     if (active_pipeline_ != nullptr) {
         active_pipeline_->request_stop();
     }
+}
+
+bool MasterIndex::has_active_pipeline() const {
+    std::lock_guard<std::mutex> stop_lock(stop_mu_);
+    return active_pipeline_ != nullptr;
 }
 
 bool MasterIndex::stop_requested() const {

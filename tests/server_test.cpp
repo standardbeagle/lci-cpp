@@ -2522,6 +2522,7 @@ TEST(FailedBuildTest, AThrowingScanLeavesNothingToStop) {
     ASSERT_TRUE(server.start());
     ASSERT_TRUE(wait_until([&] { return !server.index_error().empty(); },
                            std::chrono::milliseconds(20000)));
+    EXPECT_FALSE(server.index().has_active_pipeline());
 
     // The next build stops the last one first, and forgets its failure.
     auto cli = test::make_test_http_client(server.socket_path());
