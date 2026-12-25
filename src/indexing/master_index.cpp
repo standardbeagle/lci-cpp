@@ -256,9 +256,23 @@ void MasterIndex::run_exclusive_of_index_writes(
 
 // -- Directory indexing -------------------------------------------------------
 
+std::string MasterIndex::build_error() const {
+    std::lock_guard<std::mutex> lock(build_error_mu_);
+    return build_error_;
+}
+
+bool MasterIndex::build_failed(std::string reason) {
+    std::fprintf(stderr, "lci: %s\n", reason.c_str());
+    std::lock_guard<std::mutex> lock(build_error_mu_);
+    build_error_ = std::move(reason);
+    return false;
+}
+
 bool MasterIndex::index_directory(const std::string& root) {
-    if (root.empty()) return false;
-    if (!std::filesystem::exists(root)) return false;
+    if (root.empty()) return build_failed("no directory to index");
+    if (!std::filesystem::exists(root)) {
+        return build_failed("the directory to index does not exist: " + root);
+    }
 
     std::lock_guard<std::mutex> bulk_lock(bulk_mu_);
 
@@ -271,7 +285,7 @@ bool MasterIndex::index_directory(const std::string& root) {
         std::lock_guard<std::mutex> stop_lock(stop_mu_);
         int32_t expected = 0;
         if (!is_indexing_.compare_exchange_strong(expected, 1)) {
-            return false;
+            return build_failed("another index build is running");
         }
         stop_requested_.store(false, std::memory_order_release);
     }
@@ -344,6 +358,14 @@ bool MasterIndex::index_directory(const std::string& root) {
         }
     }
 
+    // Also when the scan throws: a later request_stop() must not find the
+    // pipeline of a run that is over.
+    auto withdraw_pipeline = make_scope_exit([&] {
+        std::lock_guard<std::mutex> stop_lock(stop_mu_);
+        active_pipeline_ = nullptr;
+    });
+    if (build_step_hook_) build_step_hook_(BuildStep::Scanning);
+
     // Scan + parse only: buffers ProcessedFile results, writes nothing
     // into the indexes. Integration is a separate step below, reached
     // only once the run is known to commit.
@@ -361,8 +383,7 @@ bool MasterIndex::index_directory(const std::string& root) {
         // rather than publishing an empty index that looks like success.
         // The guard closes the window, republishing the untouched clone of
         // the prior generation.
-        std::fprintf(stderr, "lci: %s\n", pipeline.scan_error().c_str());
-        return false;
+        return build_failed(pipeline.scan_error());
     }
 
     if (stop_requested()) {
@@ -370,21 +391,23 @@ bool MasterIndex::index_directory(const std::string& root) {
         // partial parse is discarded and nothing is cleared, so the
         // previously published generation survives the run intact and the
         // caller can tell a cancelled reindex from a complete one.
-        std::fprintf(stderr, "lci: index cancelled; keeping the previous "
-                             "index generation\n");
-        return false;
+        return build_failed(
+            "index cancelled; keeping the previous index generation");
     }
 
     // -- Commit path ---------------------------------------------------------
     // Past this point the run is known to succeed. Clearing here only
     // empties the unpublished staging snapshots; readers still see the old
-    // generation until the window closes below.
+    // generation until the window closes below. Should something throw all the
+    // same (out of memory), the unwind guard publishes what there is.
+    incomplete_.store(true, std::memory_order_release);
     trigram_index_.clear();
     ref_tracker_.clear();
     postings_index_.clear();
     symbol_location_index_.clear();
 
     pipeline.integrate();
+    if (build_step_hook_) build_step_hook_(BuildStep::Committing);
 
     // The run committed: publish the staged side-effect generation with one
     // atomic swap. A reader that was mid-iteration over the pre-run
@@ -448,6 +471,7 @@ bool MasterIndex::index_directory(const std::string& root) {
         set_bulk_indexing(false);
         bulk_window_open = false;
     }
+    incomplete_.store(false, std::memory_order_release);
 
     // New generation is live: drop content entries that did not survive it
     // (deleted files, the old bytes of changed files, load/binary failures,
@@ -488,6 +512,10 @@ bool MasterIndex::index_directory(const std::string& root) {
 
 void MasterIndex::set_post_parse_hook(std::function<void()> hook) {
     post_parse_hook_ = std::move(hook);
+}
+
+void MasterIndex::set_build_step_hook(std::function<void(BuildStep)> hook) {
+    build_step_hook_ = std::move(hook);
 }
 
 void MasterIndex::request_stop() {

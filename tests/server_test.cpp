@@ -2438,6 +2438,7 @@ TEST(FailedBuildTest, QueriesAndStatusReportItAndTheServerExits) {
     std::string error;
     EXPECT_FALSE(client.wait_for_ready(std::chrono::seconds{30}, error));
     EXPECT_NE(error.find("index build failed"), std::string::npos) << error;
+    EXPECT_NE(error.find("index.max_file_count=1"), std::string::npos) << error;
     EXPECT_FALSE(server.is_ready());
 
     auto cli = test::make_test_http_client(server.socket_path());
@@ -2500,6 +2501,77 @@ TEST(FailedBuildTest, FailedReindexKeepsThePreviousIndex) {
     EXPECT_NE(res->body.find("a.go"), std::string::npos);
     EXPECT_TRUE(server.index_error().empty());
     server.index().set_post_parse_hook(nullptr);
+    EXPECT_TRUE(server.shutdown());
+}
+
+// request_stop() reached for the pipeline of the build that threw.
+TEST(FailedBuildTest, AThrowingScanLeavesNothingToStop) {
+    TempDir tmp;
+    tmp.write_file("a.go", "package main\nfunc Kept() {}\n");
+    Config config;
+    config.project.root = tmp.path().string();
+    config.index.watch_mode = false;
+    IndexServer server(config);
+    server.set_socket_path(test::next_test_server_address());
+    std::atomic<bool> fail{true};
+    server.index().set_build_step_hook([&](MasterIndex::BuildStep step) {
+        if (step == MasterIndex::BuildStep::Scanning && fail.exchange(false)) {
+            throw std::runtime_error("disk on fire");
+        }
+    });
+    ASSERT_TRUE(server.start());
+    ASSERT_TRUE(wait_until([&] { return !server.index_error().empty(); },
+                           std::chrono::milliseconds(20000)));
+
+    // The next build stops the last one first, and forgets its failure.
+    auto cli = test::make_test_http_client(server.socket_path());
+    ASSERT_TRUE(cli.Post("/reindex", "{}", "application/json"));
+    EXPECT_TRUE(server.index_error().empty()) << server.index_error();
+    EXPECT_TRUE(wait_until([&] { return server.is_ready(); },
+                           std::chrono::milliseconds(20000)));
+    EXPECT_TRUE(server.shutdown());
+}
+
+// What a build has half written is no index to answer from.
+TEST(FailedBuildTest, AReindexThatThrowsHalfWayIsNotServed) {
+    TempDir tmp;
+    tmp.write_file("a.go", "package main\nfunc Kept() {}\n");
+    Config config;
+    config.project.root = tmp.path().string();
+    config.index.watch_mode = false;
+    IndexServer server(config);
+    server.set_socket_path(test::next_test_server_address());
+    ASSERT_TRUE(server.start());
+    ASSERT_TRUE(wait_until([&] { return server.is_ready(); },
+                           std::chrono::milliseconds(20000)));
+    std::string error;
+    EXPECT_TRUE(server.index_is_whole(error));
+
+    std::atomic<bool> fail{true};
+    server.index().set_build_step_hook([&](MasterIndex::BuildStep step) {
+        if (step == MasterIndex::BuildStep::Committing && fail.exchange(false)) {
+            throw std::runtime_error("out of memory");
+        }
+    });
+    auto cli = test::make_test_http_client(server.socket_path());
+    ASSERT_TRUE(cli.Post("/reindex", "{}", "application/json"));
+    ASSERT_TRUE(wait_until([&] { return !server.index_error().empty(); },
+                           std::chrono::milliseconds(20000)));
+    EXPECT_FALSE(server.is_ready());
+    EXPECT_FALSE(server.index_is_whole(error));
+    EXPECT_NE(error.find("out of memory"), std::string::npos) << error;
+    auto res = cli.Post("/search", R"({"pattern":"Kept"})", "application/json");
+    ASSERT_TRUE(res);
+    EXPECT_EQ(res->status, 503);
+
+    ASSERT_TRUE(cli.Post("/reindex", "{}", "application/json"));
+    ASSERT_TRUE(wait_until([&] { return server.is_ready(); },
+                           std::chrono::milliseconds(20000)));
+    EXPECT_TRUE(server.index_is_whole(error));
+    res = cli.Post("/search", R"({"pattern":"Kept"})", "application/json");
+    ASSERT_TRUE(res);
+    EXPECT_EQ(res->status, 200);
+    EXPECT_NE(res->body.find("a.go"), std::string::npos);
     EXPECT_TRUE(server.shutdown());
 }
 

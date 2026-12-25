@@ -404,8 +404,8 @@ int run_mcp(const GlobalFlags& flags, const McpOptions& options) {
     // 20s-timeout gate made a cold one-shot client — pipe requests, close
     // stdin — unable to ever succeed on a large corpus: every retry was a
     // fresh process paying for a full rebuild it then discarded.)
-    mcp_server.set_readiness_gate([&warmup](std::string& error) {
-        return warmup.wait(error);
+    mcp_server.set_readiness_gate([&](std::string& error) {
+        return warmup.wait(error) && index_server.index_is_whole(error);
     });
 
     // Host mode also answers POST /mcp, so CONCURRENT `lci mcp` one-shots
@@ -448,8 +448,8 @@ int run_mcp(const GlobalFlags& flags, const McpOptions& options) {
         std::string failure;
         try {
             if (!runtime_index.index_directory(cfg.project.root)) {
-                failure = "the index build failed; this process's error "
-                          "output says why";
+                failure = "the index build failed: " +
+                          runtime_index.build_error();
             }
         } catch (const std::exception& e) {
             failure = std::string("the index build failed: ") + e.what();
@@ -459,6 +459,14 @@ int run_mcp(const GlobalFlags& flags, const McpOptions& options) {
             // instead answered every query with "no matches".
             index_server.set_index_error(failure);
             warmup.finish(std::move(failure));
+            // A /reindex can still succeed. It publishes an engine of its own.
+            while (index_server.is_running() && !index_server.is_ready()) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(200));
+            }
+            if (index_server.is_ready()) {
+                runtime.warmup(runtime_index);
+                warmup.finish({});
+            }
             return;
         }
 

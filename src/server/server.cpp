@@ -423,13 +423,18 @@ void IndexServer::set_index_error(std::string reason) {
     if (failed) indexing_active_.store(false, std::memory_order_release);
 }
 
+bool IndexServer::index_is_whole(std::string& error) const {
+    if (!indexer_->incomplete()) return true;
+    error = index_error();
+    if (error.empty()) error = "index not ready - still indexing";
+    return false;
+}
+
 bool IndexServer::run_build(const std::function<bool()>& build,
                             std::string& error) {
     try {
         if (build()) return true;
-        error = "the index build failed; the server's error output says why "
-                "(a background server writes it to its socket's path plus "
-                "\".log\")";
+        error = "the index build failed: " + indexer_->build_error();
     } catch (const std::exception& e) {
         error = std::string("the index build failed: ") + e.what();
     }
@@ -1005,6 +1010,10 @@ void IndexServer::swap_indexing_thread(std::function<void()> body) {
         indexing_thread_.join();
     }
     if (!body || !running_.load(std::memory_order_acquire)) return;
+    // The prior run may have reported its failure after the caller said that a
+    // build runs: that is not the new one's.
+    indexing_active_.store(true, std::memory_order_release);
+    set_index_error({});
     indexing_thread_ = std::thread(std::move(body));
 }
 

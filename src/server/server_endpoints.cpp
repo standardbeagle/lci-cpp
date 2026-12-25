@@ -461,7 +461,9 @@ void IndexServer::handle_reindex(const httplib::Request& req,
         if (!indexed) {
             // The scan refused the corpus, the build threw, or another bulk
             // run holds an externally managed index. The previous generation
-            // is untouched: keep serving it and say so, loudly.
+            // is untouched, unless the build threw while it wrote the new
+            // one: keep serving it and say so, loudly.
+            if (indexer_->incomplete()) publish_engine(nullptr);
             if (!engine_published()) {
                 set_index_error(std::move(error));
                 return;
