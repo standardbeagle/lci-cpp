@@ -158,7 +158,9 @@ inline std::optional<LimitedPattern> decode_limited_pattern(
 inline bool is_within_root(const std::filesystem::path& root,
                            const std::filesystem::path& target) {
     const auto rel = target.lexically_relative(root);
-    return rel.empty() || *rel.begin() != "..";
+    // Empty means that no relative path exists (another drive on Windows);
+    // the root itself gives ".".
+    return !rel.empty() && *rel.begin() != "..";
 }
 
 }  // namespace lci::server_request
