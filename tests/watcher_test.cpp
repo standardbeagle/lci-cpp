@@ -599,7 +599,10 @@ TEST(FileWatcherTest, EventUnderResolvedRootIsDispatchedUnderConfiguredRoot) {
     fs::remove(link_root, ec);
 
     ASSERT_EQ(events.size(), 1u);
-    EXPECT_EQ(events[0].first, (link_root / "kept.go").string());
+    // The separator is not part of the contract: WatchPipeline looks paths up
+    // in their generic form, and this event joins its directory with a '/'.
+    EXPECT_EQ(fs::path(events[0].first).generic_string(),
+              (link_root / "kept.go").generic_string());
     EXPECT_EQ(events[0].second, FileEventType::Write);
 }
 
