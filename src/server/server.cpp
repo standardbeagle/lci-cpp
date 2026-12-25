@@ -496,6 +496,10 @@ void IndexServer::set_search_engine(SearchEngine* engine) {
     }
 }
 
+bool IndexServer::serving() const {
+    return engine_published() && !indexer_->incomplete();
+}
+
 bool IndexServer::is_running() const {
     return running_.load(std::memory_order_acquire);
 }

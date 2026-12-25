@@ -493,9 +493,7 @@ class IndexServer {
     /// An engine is there and what it reads is one generation. An engine alone
     /// is not enough: a build that breaks off publishes what it has written
     /// before its thread can withdraw the engine.
-    bool serving() const {
-        return engine_published() && !indexer_->incomplete();
-    }
+    bool serving() const;
 
     /// Runs a build of indexer_. False when it failed, with `error` saying why.
     /// An exception is such a failure: the build runs on its own thread, where
