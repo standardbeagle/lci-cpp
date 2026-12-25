@@ -3,9 +3,9 @@
 // publishes in that moment takes the build for running and leaves the flag to it, and the build has no
 // more to say: the server would answer "not ready" for good.
 //
-// The protection: the owner leaves a note before it looks whether the build is over, and the build looks for
-// the note after it said so (IndexServer::set_search_engine, swap_indexing_thread). unprotected/ holds the
-// same model without the note.
+// The protection: the owner leaves a note with the build it takes for running, and the build looks for it
+// when it says that it is over. Each side does its part under one lock, so it is one step here
+// (IndexServer::set_search_engine, swap_indexing_thread). unprotected/ holds the same model without the note.
 //
 //   statewalk check models/races/late-engine-race.kdl               no violation
 //   statewalk check models/races/unprotected/late-engine-race.kdl   breaks the invariant
@@ -17,9 +17,8 @@ actor "owner" role="owner"
 
 machine "Build" {
     state "Building" initial=#true observe="a /reindex runs"
-    state "Cleared" observe="has said that nothing is being built"
-    state "Ended" observe="counts as over"
-    state "Done" terminal=#true observe="its thread has ended"
+    state "Cleared" observe="has said that nothing is being built, and still counts as running"
+    state "Over" terminal=#true observe="counts as over"
     instance "b"
 
     action "clear" environment=#true description="the new index serves" {
@@ -28,76 +27,71 @@ machine "Build" {
         requires "a is Yes" bound=#true
         effect instance="a" from="Yes" to="No"
     }
-    action "end" environment=#true description="says that it is over" {
-        move from="Cleared" to="Ended"
-        roles "build"
-    }
-    action "look-counts" environment=#true description="finds the note, and the flag is up" {
-        move from="Ended" to="Done"
+    action "end-counts" environment=#true description="finds the note, and the flag is up" {
+        move from="Cleared" to="Over"
         roles "build"
         requires "n is Yes and a is Yes" bound=#true
         effect instance="n" from="Yes" to="No"
         effect instance="a" from="Yes" to="No"
     }
-    action "look-nothing-left" environment=#true description="finds the note, and the flag is down" {
-        move from="Ended" to="Done"
+    action "end-nothing-left" environment=#true description="finds the note, and the flag is down" {
+        move from="Cleared" to="Over"
         roles "build"
         requires "n is Yes and a is No" bound=#true
         effect instance="n" from="Yes" to="No"
     }
-    action "look-no-note" environment=#true description="finds no note" {
-        move from="Ended" to="Done"
+    action "end-no-note" environment=#true description="finds no note" {
+        move from="Cleared" to="Over"
         roles "build"
         requires "n is No" bound=#true
     }
 }
 
 machine "Owner" {
-    state "Has" initial=#true terminal=#true observe="its engine is published"
+    state "Published" initial=#true terminal=#true observe="its engine is published"
     state "Withdrawn" observe="took its engine back"
-    state "Noted" observe="has left the note"
-    state "Published" terminal=#true observe="its next engine is published"
     instance "o"
 
-    action "withdraw-up" environment=#true description="the flag is up already" {
-        move from="Has" to="Withdrawn"
+    action "withdraw-flag-up-noted" environment=#true description="puts the flag up and takes its note back" {
+        move from="Published" to="Withdrawn"
         roles "owner"
-        requires "a is Yes" bound=#true
+        requires "a is Yes and n is Yes" bound=#true
+        effect instance="n" from="Yes" to="No"
     }
-    action "withdraw-down" environment=#true description="puts the flag up" {
-        move from="Has" to="Withdrawn"
+    action "withdraw-flag-up" environment=#true description="puts the flag up and takes its note back" {
+        move from="Published" to="Withdrawn"
         roles "owner"
-        requires "a is No" bound=#true
+        requires "a is Yes and n is No" bound=#true
+    }
+    action "withdraw-flag-down-noted" environment=#true description="puts the flag up and takes its note back" {
+        move from="Published" to="Withdrawn"
+        roles "owner"
+        requires "a is No and n is Yes" bound=#true
+        effect instance="a" from="No" to="Yes"
+        effect instance="n" from="Yes" to="No"
+    }
+    action "withdraw-flag-down" environment=#true description="puts the flag up and takes its note back" {
+        move from="Published" to="Withdrawn"
+        roles "owner"
+        requires "a is No and n is No" bound=#true
         effect instance="a" from="No" to="Yes"
     }
-    action "note" environment=#true description="leaves the note" {
-        move from="Withdrawn" to="Noted"
+    action "publish-build-runs" environment=#true description="leaves a note with the build" {
+        move from="Withdrawn" to="Published"
         roles "owner"
-        requires "n is No" bound=#true
+        requires "b in (Building, Cleared) and n is No" bound=#true
         effect instance="n" from="No" to="Yes"
     }
-    action "publish-build-runs" environment=#true description="leaves the flag to the build" {
-        move from="Noted" to="Published"
+    action "publish-flag-up" environment=#true description="the build is over: takes the flag down" {
+        move from="Withdrawn" to="Published"
         roles "owner"
-        requires "b in (Building, Cleared)" bound=#true
-    }
-    action "publish-flag-up" environment=#true description="the build is over: takes note and flag down" {
-        move from="Noted" to="Published"
-        roles "owner"
-        requires "b in (Ended, Done) and n is Yes and a is Yes" bound=#true
-        effect instance="n" from="Yes" to="No"
+        requires "b is Over and a is Yes" bound=#true
         effect instance="a" from="Yes" to="No"
     }
     action "publish-flag-down" environment=#true description="the build is over and the flag is down" {
-        move from="Noted" to="Published"
+        move from="Withdrawn" to="Published"
         roles "owner"
-        requires "b in (Ended, Done) and n is Yes and a is No" bound=#true
-        effect instance="n" from="Yes" to="No"
-    }
-    action "publish-seen" environment=#true description="the build has seen the note" {
-        move from="Noted" to="Published"
-        roles "owner"
-        requires "b in (Ended, Done) and n is No and a is No" bound=#true
+        requires "b is Over and a is No" bound=#true
     }
 }
 
@@ -113,5 +107,5 @@ machine "Note" {
     instance "n"
 }
 
-invariant "ready-when-both-are-done" "b in (Building, Cleared, Ended) or o in (Has, Withdrawn, Noted) or a is No"
-invariant "never-ready-while-it-builds" "b in (Cleared, Ended, Done) or a is Yes"
+invariant "ready-once-published-and-over" "b in (Building, Cleared) or o is Withdrawn or a is No"
+invariant "never-ready-while-it-builds" "b in (Cleared, Over) or a is Yes"
