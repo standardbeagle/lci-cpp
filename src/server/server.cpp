@@ -481,17 +481,12 @@ void IndexServer::set_search_engine(SearchEngine* engine) {
     // Publishing a live engine means the external index build finished;
     // clearing one means a rebuild is in flight again. A build of the server's
     // own (a /reindex since) says itself when it is over.
-    if (engine == nullptr) {
-        engine_waits_for_build_.store(false);
-        indexing_active_.store(true, std::memory_order_release);
-    } else {
-        std::lock_guard<std::mutex> lock(indexing_thread_mu_);
-        // The note first, then the look; the build ends the other way round.
-        // Both sequentially consistent, so at least one sees the other.
-        engine_waits_for_build_.store(true);
-        if (!own_build_running_.load()) {
-            engine_waits_for_build_.store(false);
-            indexing_active_.store(false, std::memory_order_release);
+    {
+        std::lock_guard<std::mutex> lock(build_end_mu_);
+        engine_waits_for_build_ = engine != nullptr && own_build_running_;
+        if (!engine_waits_for_build_) {
+            indexing_active_.store(engine == nullptr,
+                                   std::memory_order_release);
         }
     }
     if (engine != nullptr) {
@@ -1056,14 +1051,19 @@ void IndexServer::swap_indexing_thread(std::function<void()> body) {
     if (!body || !running_.load(std::memory_order_acquire)) return;
     // The prior run may have reported its failure after the caller said that a
     // build runs: that is not the new one's.
-    indexing_active_.store(true, std::memory_order_release);
+    {
+        std::lock_guard<std::mutex> build_lock(build_end_mu_);
+        engine_waits_for_build_ = false;
+        own_build_running_ = true;
+        indexing_active_.store(true, std::memory_order_release);
+    }
     set_index_error({});
-    engine_waits_for_build_.store(false);
-    own_build_running_.store(true);
     indexing_thread_ = std::thread([this, body = std::move(body)] {
         body();
-        own_build_running_.store(false);
-        if (engine_waits_for_build_.exchange(false)) {
+        std::lock_guard<std::mutex> build_lock(build_end_mu_);
+        own_build_running_ = false;
+        if (engine_waits_for_build_) {
+            engine_waits_for_build_ = false;
             indexing_active_.store(false, std::memory_order_release);
         }
     });
