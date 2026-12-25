@@ -25,7 +25,8 @@ inline constexpr int kAllRows = 0;
 /// the first occurrence wins, so the first pattern's ranking is kept. `limit`
 /// bounds the rows asked for per pattern. A caller that filters, counts or
 /// groups the rows passes kAllRows: a limit before a filter reports what lies
-/// past it as absent.
+/// past it as absent. The answer holds `"truncated": true` when the server's
+/// own ceiling cut it.
 std::optional<nlohmann::json> search_patterns(
     Client& client, const std::vector<std::string>& patterns, int limit,
     bool case_insensitive, std::string& error,

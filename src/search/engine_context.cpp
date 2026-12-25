@@ -122,6 +122,41 @@ SearchContext ContextExtractor::extract_line_context(
     return ctx;
 }
 
+SearchContext ContextExtractor::extract_lines_at(std::string_view content,
+                                                 size_t match_offset,
+                                                 int match_line,
+                                                 int num_lines) {
+    SearchContext ctx;
+    if (match_offset >= content.size() || match_line < 1) return ctx;
+    // Split as in extract_line_context: an even window's spare line trails.
+    if (num_lines < 1) num_lines = 1;
+    const int before = std::min((num_lines - 1) / 2, match_line - 1);
+    const int after = num_lines - 1 - (num_lines - 1) / 2;
+
+    auto line_start = [&](size_t pos) {
+        const size_t newline =
+            pos == 0 ? std::string_view::npos : content.rfind('\n', pos - 1);
+        return newline == std::string_view::npos ? size_t{0} : newline + 1;
+    };
+    size_t pos = line_start(match_offset);
+    int first = match_line;
+    while (first > match_line - before && pos > 0) {
+        pos = line_start(pos - 1);
+        --first;
+    }
+
+    ctx.start_line = first;
+    ctx.is_complete = true;
+    int line = first;
+    for (; line <= match_line + after && pos < content.size(); ++line) {
+        const size_t end = std::min(content.find('\n', pos), content.size());
+        ctx.lines.emplace_back(content.substr(pos, end - pos));
+        pos = end + 1;
+    }
+    ctx.end_line = line - 1;
+    return ctx;
+}
+
 SearchContext ContextExtractor::extract_block_context(
     FileID file_id,
     const std::vector<BlockBoundary>& blocks,

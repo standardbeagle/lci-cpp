@@ -416,9 +416,8 @@ int run_grep(const GlobalFlags& flags, const GrepCommandOptions& options) {
                                                max_count_per_file);
     }
 
-    // The last step before the output, for matches as for the files of -c and
-    // -l. Inverted rows are never cut: -n counts matches.
-    bool cut_short = false;
+    // The last step before the output, for lines as for the files of -c and -l.
+    bool cut_short = j.contains("truncated");
     auto apply_limit = [&](nlohmann::json& rows, const char* what) {
         if (max_results <= 0 ||
             rows.size() <= static_cast<size_t>(max_results)) {
@@ -430,8 +429,8 @@ int run_grep(const GlobalFlags& flags, const GrepCommandOptions& options) {
                   << " are shown, there are more (raise -n, or -n 0 for "
                      "all).\n";
     };
-    if (!invert_match && !count_per_file && !files_only) {
-        apply_limit(results_arr, "matches");
+    if (!count_per_file && !files_only) {
+        apply_limit(results_arr, invert_match ? "lines" : "matches");
     }
 
     // Widen the per-result `context` block when the user requests extra

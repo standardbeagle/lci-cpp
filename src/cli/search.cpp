@@ -165,6 +165,7 @@ std::optional<nlohmann::json> search_all_pages(
             std::cerr << "Warning: result set reaches the server's "
                       << kSearchServerCeiling
                       << "-row ceiling; output beyond it is truncated\n";
+            (*page)["truncated"] = true;
             return page;
         }
         request = std::min(request * 2, kSearchServerCeiling);
@@ -178,20 +179,21 @@ std::optional<nlohmann::json> search_patterns(
     bool case_insensitive, std::string& error,
     const std::vector<std::string>& paths) {
     auto rows_of = [&](const std::string& pattern) {
-        return limit == kAllRows
+        return limit == kAllRows || limit > kSearchServerCeiling
                    ? search_all_pages(client, pattern, case_insensitive, error,
                                       paths)
-                   : client.search(pattern,
-                                   std::min(limit, kSearchServerCeiling),
-                                   case_insensitive, false, error, paths);
+                   : client.search(pattern, limit, case_insensitive, false,
+                                   error, paths);
     };
     if (patterns.size() == 1) return rows_of(patterns.front());
 
+    nlohmann::json merged;
     nlohmann::json all = nlohmann::json::array();
     std::set<std::pair<std::string, int>> seen;
     for (const auto& pattern : patterns) {
         auto page = rows_of(pattern);
         if (!page) return std::nullopt;
+        if (page->contains("truncated")) merged["truncated"] = true;
         auto rows = page->find("results");
         if (rows == page->end() || !rows->is_array()) continue;
         for (auto& row : *rows) {
@@ -200,7 +202,6 @@ std::optional<nlohmann::json> search_patterns(
             if (seen.insert(key).second) all.push_back(std::move(row));
         }
     }
-    nlohmann::json merged;
     merged["results"] = std::move(all);
     return merged;
 }
@@ -668,6 +669,29 @@ int run_search(const GlobalFlags& flags, const SearchCommandOptions& options) {
         }
     }
 
+    // -- Word boundary filter (grep -w, Go honors on `lci search`) ----------
+    //
+    // Go's `findAllMatchesWithOptions` rewrites a non-regex word-boundary
+    // search into `\b<quoted>\b` regex (engine.go:314). We post-filter rows
+    // already returned by the literal-match engine, checking byte boundaries
+    // on the matched line. Byte-level, no std::regex. See Karpathy rule:
+    // word_boundary checks must be byte-level not regex.
+    //
+    // Runs before the comment/code/string filters: it may move a row to a
+    // later match of its line, and they judge the place the row points at.
+    if (word_boundary) {
+        auto raw = j.value("results", nlohmann::json::array());
+        // Use the first non-empty pattern as the boundary check target.
+        // When `--patterns` are present, each row's own `match` field is the
+        // authoritative match text; apply_word_boundary falls back to that
+        // per-row, so we only need a default for the column-missing path.
+        std::string boundary_pat =
+            all_patterns.empty() ? pattern : all_patterns.front();
+        j["results"] =
+            apply_word_boundary(std::move(raw), boundary_pat, case_insensitive,
+                                regex_filter.get());
+    }
+
     // -- AST-aware content filters -----------------------------------------
     //
     // Heuristic post-filter pass for `--comments-only`, `--code-only`, and
@@ -709,25 +733,6 @@ int run_search(const GlobalFlags& flags, const SearchCommandOptions& options) {
         auto raw = j.value("results", nlohmann::json::array());
         j["results"] = apply_path_filters(std::move(raw), exclude_pattern,
                                           include_pattern);
-    }
-
-    // -- Word boundary filter (grep -w, Go honors on `lci search`) ----------
-    //
-    // Go's `findAllMatchesWithOptions` rewrites a non-regex word-boundary
-    // search into `\b<quoted>\b` regex (engine.go:314). We post-filter rows
-    // already returned by the literal-match engine, checking byte boundaries
-    // on the matched line. Byte-level, no std::regex. See Karpathy rule:
-    // word_boundary checks must be byte-level not regex.
-    if (word_boundary) {
-        auto raw = j.value("results", nlohmann::json::array());
-        // Use the first non-empty pattern as the boundary check target.
-        // When `--patterns` are present, each row's own `match` field is the
-        // authoritative match text; apply_word_boundary falls back to that
-        // per-row, so we only need a default for the column-missing path.
-        std::string boundary_pat =
-            all_patterns.empty() ? pattern : all_patterns.front();
-        j["results"] = apply_word_boundary(std::move(raw), boundary_pat,
-                                           case_insensitive);
     }
 
     // -- Object ID toggle (--ids / --no-ids, Go honors on `lci search`) ------

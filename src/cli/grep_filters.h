@@ -92,9 +92,11 @@ nlohmann::json invert_match_rows(const nlohmann::json& results,
                                  const std::vector<std::string>& patterns,
                                  bool case_insensitive,
                                  int max_count_per_file);
+/// `regex` is the compiled pattern of a regex search, null for a literal one.
 nlohmann::json apply_word_boundary(nlohmann::json results,
                                    const std::string& pattern,
-                                   bool case_insensitive);
+                                   bool case_insensitive,
+                                   const RE2* regex = nullptr);
 /// "invalid --exclude regex '<p>': <reason>" (or --include) for the first
 /// pattern RE2 cannot compile; empty when both compile or are empty.
 /// Commands call it before searching so a bad filter fails the command

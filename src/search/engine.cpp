@@ -858,8 +858,15 @@ std::vector<SearchResult> SearchEngine::search_one_generation(
                                static_cast<size_t>(c.match_end - c.match_start)));
         }
         if (options.max_context_lines > 0) {
-            r.context = context_extractor_.extract(
-                c.file_id, {}, c.line, options.max_context_lines, content);
+            r.context =
+                c.match_end > c.match_start &&
+                        static_cast<int>(content.size()) >= c.match_end
+                    ? ContextExtractor::extract_lines_at(
+                          content, static_cast<size_t>(c.match_start), c.line,
+                          options.max_context_lines)
+                    : context_extractor_.extract(c.file_id, {}, c.line,
+                                                 options.max_context_lines,
+                                                 content);
         }
         // Stamp the innermost enclosing symbol so `context.block_type` /
         // `context.block_name` are populated. This is the search row

@@ -35,6 +35,7 @@
 #include "../src/cli/name_aggregation.h"
 #include "../src/cli/query_parser.h"
 #include "../src/cli/rank_options.h"
+#include "../src/cli/search_shared.h"
 #include "../src/cli/symbol_filters.h"
 #include "../src/cli/tree_formatter.h"
 #include "lci_binary.h"
@@ -3161,6 +3162,29 @@ TEST(ColumnContract, WordBoundaryLooksAtEveryMatchOfTheLine) {
     EXPECT_TRUE(kept("foobar = foobaz;", false).empty());
 }
 
+// The text of the first match says nothing about the next one of a regex.
+TEST(ColumnContract, WordBoundaryAsksTheRegexForEveryMatch) {
+    auto column = [](const std::string& line, const std::string& pattern) {
+        nlohmann::json row;
+        row["path"] = "/no/such/file";
+        row["line"] = 1;
+        row["column"] = 0;
+        row["match"] = "foo";
+        row["context"] = {{"start_line", 1}, {"lines", {line}}};
+        const RE2 re("(?m)" + pattern);
+        auto rows = grep_filters::apply_word_boundary(
+            nlohmann::json::array({row}), pattern, false, &re);
+        return rows.empty() ? -1 : rows[0]["column"].get<int>();
+    };
+    EXPECT_EQ(column("foobar foo", "^foo"), -1);
+    EXPECT_EQ(column("foobaz bar", "foo|bar"), 7);
+    EXPECT_EQ(column("foobar", "x*"), -1);
+}
+
+TEST(CliJsonText, ReplacesBytesThatAreNotUtf8) {
+    EXPECT_EQ(json_text(nlohmann::json("caf\xE9")), "\"caf\xEF\xBF\xBD\"");
+}
+
 TEST(ColumnContract, AstCommentClassifierIsZeroBased) {
     // "int y; // c": the `//` opener is at byte offset 7 (0-based). The
     // classifier used to treat the column as 1-based and inspected offset 6.
@@ -4656,7 +4680,6 @@ TEST(CliGrepLimitTest, FiltersAndCountsSeeEveryMatch) {
     write_corpus_file(root, "big_test.cpp", many);
     write_corpus_file(root, "other_test.cpp", many);
     write_corpus_file(root, "alpha.cpp", "int needle_here_alpha = 1;\n");
-    write_corpus_file(root, "latin.cpp", "int latin_one = 1;  // caf\xE9\n");
 
     auto grep = [&](std::vector<std::string> flags) {
         std::vector<std::string> args = {"grep", "needle_here"};
@@ -4688,17 +4711,6 @@ TEST(CliGrepLimitTest, FiltersAndCountsSeeEveryMatch) {
         EXPECT_FALSE(has(out, "there are more")) << out;
     }
 
-    // A source file need not be UTF-8.
-    for (const char* command : {"grep", "search"}) {
-        EXPECT_EQ(run_cli_merged(lci_bin,
-                                 {command, "latin_one", "--json", "-r",
-                                  root.string()},
-                                 out),
-                  0)
-            << out;
-        EXPECT_TRUE(has(out, "caf\xEF\xBF\xBD")) << out;
-    }
-
     // A cut list says so.
     out = grep({"-n", "5"});
     EXPECT_TRUE(has(out, "Found 5 matches")) << out;
@@ -4710,6 +4722,14 @@ TEST(CliGrepLimitTest, FiltersAndCountsSeeEveryMatch) {
     EXPECT_FALSE(has(out, "there are more")) << out;
     out = grep({"-n", "0"});
     EXPECT_TRUE(has(out, "Found 1401 matches")) << out;
+    EXPECT_EQ(run_cli_merged(lci_bin,
+                             {"grep", "needle_here_1 =", "-v", "-n", "1", "-r",
+                              root.string()},
+                             out),
+              0)
+        << out;
+    EXPECT_TRUE(has(out, "Found 1 matches")) << out;
+    EXPECT_TRUE(has(out, "only the first 1 lines are shown")) << out;
 
     shutdown_lci_server(lci_bin, root);
     std::error_code ec;

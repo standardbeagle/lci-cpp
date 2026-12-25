@@ -209,7 +209,7 @@ bool match_at_word_boundary(std::string_view line, size_t col_start,
 /// returned by the literal-match engine instead — same effect, no regex.
 nlohmann::json apply_word_boundary(nlohmann::json results,
                                    const std::string& pattern,
-                                   bool case_insensitive) {
+                                   bool case_insensitive, const RE2* regex) {
     nlohmann::json out = nlohmann::json::array();
     for (auto& r : results) {
         std::string path = r.value("path", "");
@@ -227,10 +227,31 @@ nlohmann::json apply_word_boundary(nlohmann::json results,
         // The engine records the first match of a line only, and that one may
         // stand inside a word while a later one is a word of its own:
         // `foobar = foo` for `-w foo`.
-        if (column == kColumnUnknown ||
-            !match_at_word_boundary(
-                text, static_cast<size_t>(column),
-                static_cast<size_t>(column) + match_str.size())) {
+        if (regex != nullptr) {
+            // Every match is asked of the expression itself: the text of one
+            // match says nothing about another (`^foo`, `foo|bar`).
+            const re2::StringPiece line(text);
+            re2::StringPiece found;
+            size_t from = 0;
+            bool kept = false;
+            while (!kept && from <= text.size() &&
+                   regex->Match(line, from, text.size(), RE2::UNANCHORED,
+                                &found, 1)) {
+                const auto at =
+                    static_cast<size_t>(found.data() - line.data());
+                kept = !found.empty() &&
+                       match_at_word_boundary(text, at, at + found.size());
+                if (kept) {
+                    r["column"] = static_cast<int>(at);
+                    r["match"] = text.substr(at, found.size());
+                }
+                from = at + 1;
+            }
+            if (!kept) continue;
+        } else if (column == kColumnUnknown ||
+                   !match_at_word_boundary(
+                       text, static_cast<size_t>(column),
+                       static_cast<size_t>(column) + match_str.size())) {
             const std::string line =
                 case_insensitive ? ascii_lower(text) : text;
             const std::string word =
