@@ -15,6 +15,7 @@
 
 #pragma once
 
+#include <functional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -88,13 +89,21 @@ std::string to_relative_display_path(const std::string& path);
 std::string read_line_from_file(const std::string& path, int line_number);
 std::string read_match_line(const nlohmann::json& result,
                             const std::string& path, int line_no);
+/// Whether a line (without its line ending) matches.
+using LineMatcher = std::function<bool(std::string_view)>;
+/// `regex` is the compiled pattern of a regex search, which must outlive the
+/// matcher, and null for a literal one. A regex search must not be judged by
+/// its patterns' text or by the literal seeds it was looked up with.
+LineMatcher line_matcher(std::vector<std::string> patterns,
+                         bool case_insensitive, const RE2* regex);
+/// One row per line that does not match, for every file in `results`.
+/// `max_rows` (0 = no limit) ends the work once that many rows are found.
 nlohmann::json invert_match_rows(const nlohmann::json& results,
-                                 const std::vector<std::string>& patterns,
-                                 bool case_insensitive,
-                                 int max_count_per_file);
-/// `regex` is the compiled pattern of a regex search, null for a literal one.
+                                 const LineMatcher& line_matches,
+                                 int max_count_per_file, size_t max_rows = 0);
+/// `regex` as for line_matcher.
 nlohmann::json apply_word_boundary(nlohmann::json results,
-                                   const std::string& pattern,
+                                   const std::vector<std::string>& patterns,
                                    bool case_insensitive,
                                    const RE2* regex = nullptr);
 /// "invalid --exclude regex '<p>': <reason>" (or --include) for the first

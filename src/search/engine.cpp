@@ -1417,40 +1417,28 @@ int SearchEngine::process_file(
     std::vector<const EnhancedSymbol*> symbol_at_line;
     bool symbol_at_line_built = false;
 
-    // The worst retained slot is cached and recomputed only after a
-    // replacement. Every occurrence in the file reaches keep_pending, so a
-    // per-call rescan would cost O(occurrences x per_file_cap) on a dense
-    // file; quality takes a handful of discrete values, so replacements --
-    // the only rescans -- are bounded by per_file_cap x those levels.
+    // Once full, the rows are a heap with the worst on top, so a better row
+    // replaces it in O(log n): every occurrence in the file gets here, and the
+    // cap may be as large as the server's ceiling.
     // Worst = lowest quality, and among equals the LATEST line: equal-score
     // rows rank earlier lines first (candidate_before), so that is the row a
-    // capped answer gives up. Slots hold rows out of line order once
-    // replacements happen, so the tie compares lines, not positions.
-    size_t worst_slot = 0;
-    auto rescan_worst = [&]() {
-        worst_slot = 0;
-        for (size_t i = 1; i < pending.size(); ++i) {
-            const PendingRow& w = pending[worst_slot];
-            if (pending[i].quality < w.quality ||
-                (pending[i].quality == w.quality && pending[i].line > w.line)) {
-                worst_slot = i;
-            }
-        }
+    // capped answer gives up.
+    auto better = [](const PendingRow& a, const PendingRow& b) {
+        return a.quality != b.quality ? a.quality > b.quality
+                                      : a.line < b.line;
     };
     auto keep_pending = [&](PendingRow row) {
-        if (per_file_cap <= 0) {
+        const auto cap = static_cast<size_t>(per_file_cap);
+        if (per_file_cap <= 0 || pending.size() < cap) {
             pending.push_back(row);
+            if (per_file_cap > 0 && pending.size() == cap)
+                std::make_heap(pending.begin(), pending.end(), better);
             return;
         }
-        if (pending.size() < static_cast<size_t>(per_file_cap)) {
-            pending.push_back(row);
-            if (pending.size() == static_cast<size_t>(per_file_cap))
-                rescan_worst();
-            return;
-        }
-        if (row.quality > pending[worst_slot].quality) {
-            pending[worst_slot] = row;
-            rescan_worst();
+        if (row.quality > pending.front().quality) {
+            std::pop_heap(pending.begin(), pending.end(), better);
+            pending.back() = row;
+            std::push_heap(pending.begin(), pending.end(), better);
         }
     };
 
@@ -1595,8 +1583,7 @@ int SearchEngine::process_file(
         keep_pending(PendingRow{line, col, match.start, match.end, quality});
     }
 
-    // Offer the file's retained rows, in ascending line order. The exact order
-    // does not matter because the global collector re-orders survivors.
+    // Offer the file's retained rows. Their order does not matter because the global collector re-orders survivors.
     out.reserve(out.size() + pending.size());
     for (auto& row : pending) {
         out.push_back(CandidateRow{

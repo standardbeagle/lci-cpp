@@ -397,8 +397,18 @@ int run_grep(const GlobalFlags& flags, const GrepCommandOptions& options) {
     }
 
     if (invert_match) {
-        results_arr = invert_match_rows(results_arr, all_patterns,
-                                        case_insensitive, max_count_per_file);
+        // One more than -n shows, to know whether there are more; every row
+        // when something after this still filters or counts them.
+        const size_t max_rows =
+            max_results > 0 && !count_per_file && !files_only &&
+                    !exclude_comments
+                ? static_cast<size_t>(max_results) + 1
+                : 0;
+        results_arr = invert_match_rows(
+            results_arr,
+            line_matcher(all_patterns, case_insensitive,
+                         grep_regex_filter.get()),
+            max_count_per_file, max_rows);
         // Re-apply --exclude-comments after invert: the pre-invert pass only
         // saw matched lines, but invert synthesizes rows for *all* non-match
         // lines in the same files — many of which are themselves comment-only

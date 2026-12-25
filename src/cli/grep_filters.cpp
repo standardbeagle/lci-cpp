@@ -16,6 +16,7 @@
 #include <filesystem>
 #include <fstream>
 #include <map>
+#include <memory>
 #include <optional>
 #include <set>
 #include <stdexcept>
@@ -110,6 +111,20 @@ bool any_pattern_matches(std::string_view haystack,
     return false;
 }
 
+LineMatcher line_matcher(std::vector<std::string> patterns,
+                         bool case_insensitive, const RE2* regex) {
+    if (regex != nullptr) {
+        return [regex](std::string_view line) {
+            return RE2::PartialMatch(
+                re2::StringPiece(line.data(), line.size()), *regex);
+        };
+    }
+    return [patterns = std::move(patterns),
+            case_insensitive](std::string_view line) {
+        return any_pattern_matches(line, patterns, case_insensitive);
+    };
+}
+
 /// Iterates files in `results` (preserving first-seen order) and produces a
 /// new array of synthetic "non-match" rows for invert-match mode.
 ///
@@ -119,9 +134,8 @@ bool any_pattern_matches(std::string_view haystack,
 /// downstream JSON consumers (`--json`) and text formatters happy without
 /// special-casing the inverted output.
 nlohmann::json invert_match_rows(const nlohmann::json& results,
-                                 const std::vector<std::string>& patterns,
-                                 bool case_insensitive,
-                                 int max_count_per_file) {
+                                 const LineMatcher& line_matches,
+                                 int max_count_per_file, size_t max_rows) {
     // Preserve file-ordering as it appeared in `results` so output is stable
     // across runs and matches the natural ordering callers expect.
     std::vector<std::string> ordered_paths;
@@ -135,6 +149,7 @@ nlohmann::json invert_match_rows(const nlohmann::json& results,
 
     nlohmann::json inverted = nlohmann::json::array();
     for (const auto& path : ordered_paths) {
+        if (max_rows > 0 && inverted.size() >= max_rows) break;
         std::ifstream in(path);
         if (!in) continue;
 
@@ -143,7 +158,8 @@ nlohmann::json invert_match_rows(const nlohmann::json& results,
         int kept = 0;
         while (std::getline(in, line)) {
             ++line_no;
-            if (any_pattern_matches(line, patterns, case_insensitive)) {
+            line.resize(without_line_ending(line).size());
+            if (line_matches(line)) {
                 continue;  // line matched -> excluded from invert output
             }
             nlohmann::json r;
@@ -163,7 +179,8 @@ nlohmann::json invert_match_rows(const nlohmann::json& results,
             inverted.push_back(std::move(r));
             ++kept;
 
-            if (max_count_per_file > 0 && kept >= max_count_per_file) {
+            if ((max_count_per_file > 0 && kept >= max_count_per_file) ||
+                (max_rows > 0 && inverted.size() >= max_rows)) {
                 break;
             }
         }
@@ -204,12 +221,23 @@ bool match_at_word_boundary(std::string_view line, size_t col_start,
 /// taken from the row's `match` field when present, falling back to looking
 /// for `pattern` on the matched line.
 ///
-/// Mirrors Go semantics: `findAllMatchesWithOptions` converts a non-regex
-/// word-boundary search into a `\b<quoted>\b` regex. We post-filter rows
-/// returned by the literal-match engine instead — same effect, no regex.
+/// The engine records the first match of a line only, and that one may stand
+/// inside a word while a later one, or one of another pattern, is a word of its
+/// own: `foobar = foo` for `-w foo`, `foobar bar` for `-w "foo|bar"`.
 nlohmann::json apply_word_boundary(nlohmann::json results,
-                                   const std::string& pattern,
+                                   const std::vector<std::string>& patterns,
                                    bool case_insensitive, const RE2* regex) {
+    // The boundaries are part of the expression, so that RE2 tries the other
+    // ways to match at one place too: `foo|foobar` on `foobar`.
+    std::unique_ptr<RE2> bounded;
+    if (regex != nullptr) {
+        bounded = std::make_unique<RE2>(
+            "(?:^|\\W)(" + regex->pattern() + ")(?:\\W|$)", regex->options());
+        if (!bounded->ok()) {
+            throw std::invalid_argument("regex cannot be used with -w: " +
+                                        bounded->error());
+        }
+    }
     nlohmann::json out = nlohmann::json::array();
     for (auto& r : results) {
         std::string path = r.value("path", "");
@@ -221,49 +249,54 @@ nlohmann::json apply_word_boundary(nlohmann::json results,
             continue;
         }
         std::string text = read_match_line(r, path, line_no);
-        std::string match_str = r.value("match", pattern);
-        if (match_str.empty()) match_str = pattern;
+        text.resize(without_line_ending(text).size());
 
-        // The engine records the first match of a line only, and that one may
-        // stand inside a word while a later one is a word of its own:
-        // `foobar = foo` for `-w foo`.
-        if (regex != nullptr) {
-            // Every match is asked of the expression itself: the text of one
-            // match says nothing about another (`^foo`, `foo|bar`).
+        if (bounded) {
             const re2::StringPiece line(text);
-            re2::StringPiece found;
+            re2::StringPiece found[2];
             size_t from = 0;
             bool kept = false;
             while (!kept && from <= text.size() &&
-                   regex->Match(line, from, text.size(), RE2::UNANCHORED,
-                                &found, 1)) {
-                const auto at =
-                    static_cast<size_t>(found.data() - line.data());
-                kept = !found.empty() &&
-                       match_at_word_boundary(text, at, at + found.size());
-                if (kept) {
-                    r["column"] = static_cast<int>(at);
-                    r["match"] = text.substr(at, found.size());
-                }
-                from = at + 1;
+                   bounded->Match(line, from, text.size(), RE2::UNANCHORED,
+                                  found, 2)) {
+                kept = !found[1].empty();
+                from = static_cast<size_t>(found[0].data() - line.data()) + 1;
             }
             if (!kept) continue;
-        } else if (column == kColumnUnknown ||
-                   !match_at_word_boundary(
-                       text, static_cast<size_t>(column),
-                       static_cast<size_t>(column) + match_str.size())) {
+            const auto at =
+                static_cast<size_t>(found[1].data() - line.data());
+            r["column"] = static_cast<int>(at);
+            r["match"] = text.substr(at, found[1].size());
+            out.push_back(std::move(r));
+            continue;
+        }
+
+        const std::string match_str = r.value("match", std::string{});
+        if (column == kColumnUnknown || match_str.empty() ||
+            !match_at_word_boundary(
+                text, static_cast<size_t>(column),
+                static_cast<size_t>(column) + match_str.size())) {
             const std::string line =
                 case_insensitive ? ascii_lower(text) : text;
-            const std::string word =
-                case_insensitive ? ascii_lower(match_str) : match_str;
-            size_t pos = line.find(word);
-            while (pos != std::string::npos &&
-                   !match_at_word_boundary(text, pos, pos + word.size())) {
-                pos = line.find(word, pos + 1);
+            size_t best = std::string::npos;
+            size_t best_size = 0;
+            for (const auto& pattern : patterns) {
+                if (pattern.empty()) continue;
+                const std::string word =
+                    case_insensitive ? ascii_lower(pattern) : pattern;
+                size_t pos = line.find(word);
+                while (pos != std::string::npos &&
+                       !match_at_word_boundary(text, pos, pos + word.size())) {
+                    pos = line.find(word, pos + 1);
+                }
+                if (pos < best) {
+                    best = pos;
+                    best_size = word.size();
+                }
             }
-            if (pos == std::string::npos) continue;
-            r["column"] = static_cast<int>(pos);
-            r["match"] = text.substr(pos, word.size());
+            if (best == std::string::npos) continue;
+            r["column"] = static_cast<int>(best);
+            r["match"] = text.substr(best, best_size);
         }
         out.push_back(std::move(r));
     }

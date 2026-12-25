@@ -206,61 +206,6 @@ std::optional<nlohmann::json> search_patterns(
     return merged;
 }
 
-namespace {
-
-// Regex-aware invert-match: synthesizes one row per line that does NOT
-// match `re`, for every file in `results` (first-seen order). The literal
-// invert_match_rows cannot serve regex mode — it would invert against the
-// trigram seeds, not the pattern. Honors the per-file cap like grep -m.
-nlohmann::json invert_match_rows_regex(const nlohmann::json& results,
-                                       const RE2& re,
-                                       int max_count_per_file) {
-    std::vector<std::string> ordered_paths;
-    std::set<std::string> seen;
-    for (const auto& r : results) {
-        std::string p = r.value("path", "");
-        if (p.empty() || seen.contains(p)) continue;
-        seen.insert(p);
-        ordered_paths.push_back(std::move(p));
-    }
-
-    nlohmann::json inverted = nlohmann::json::array();
-    for (const auto& path : ordered_paths) {
-        std::ifstream in(path);
-        if (!in) continue;
-        std::string line;
-        int line_no = 0;
-        int kept = 0;
-        while (std::getline(in, line)) {
-            ++line_no;
-            line.resize(grep_filters::without_line_ending(line).size());
-            re2::StringPiece sp(line.data(), line.size());
-            if (RE2::PartialMatch(sp, re)) continue;
-            nlohmann::json row;
-            row["path"] = path;
-            row["line"] = line_no;
-            row["column"] = kColumnUnknown;
-            row["match"] = line;
-            nlohmann::json ctx;
-            ctx["block_type"] = "lines";
-            ctx["start_line"] = line_no;
-            ctx["end_line"] = line_no;
-            ctx["is_complete"] = true;
-            ctx["lines"] = nlohmann::json::array({line});
-            ctx["matched_lines"] = nlohmann::json::array({line_no});
-            ctx["match_count"] = 1;
-            row["context"] = std::move(ctx);
-            inverted.push_back(std::move(row));
-            if (max_count_per_file > 0 && ++kept >= max_count_per_file) {
-                break;
-            }
-        }
-    }
-    return inverted;
-}
-
-}  // namespace
-
 int run_search(const GlobalFlags& flags, const SearchCommandOptions& options) {
     if (!validate_search_options(options)) return 1;
     emit_search_compatibility_notices(options);
@@ -681,15 +626,9 @@ int run_search(const GlobalFlags& flags, const SearchCommandOptions& options) {
     // later match of its line, and they judge the place the row points at.
     if (word_boundary) {
         auto raw = j.value("results", nlohmann::json::array());
-        // Use the first non-empty pattern as the boundary check target.
-        // When `--patterns` are present, each row's own `match` field is the
-        // authoritative match text; apply_word_boundary falls back to that
-        // per-row, so we only need a default for the column-missing path.
-        std::string boundary_pat =
-            all_patterns.empty() ? pattern : all_patterns.front();
-        j["results"] =
-            apply_word_boundary(std::move(raw), boundary_pat, case_insensitive,
-                                regex_filter.get());
+        j["results"] = apply_word_boundary(std::move(raw), all_patterns,
+                                           case_insensitive,
+                                           regex_filter.get());
     }
 
     // -- AST-aware content filters -----------------------------------------
@@ -763,14 +702,10 @@ int run_search(const GlobalFlags& flags, const SearchCommandOptions& options) {
     // wrong-row-count bug.
     if (invert_match) {
         auto raw = j.value("results", nlohmann::json::array());
-        if (regex_filter) {
-            j["results"] = invert_match_rows_regex(
-                std::move(raw), *regex_filter, max_count_per_file);
-        } else {
-            j["results"] = invert_match_rows(std::move(raw), all_patterns,
-                                             case_insensitive,
-                                             max_count_per_file);
-        }
+        j["results"] = invert_match_rows(
+            raw,
+            line_matcher(all_patterns, case_insensitive, regex_filter.get()),
+            max_count_per_file);
     } else if (max_count_per_file > 0) {
         auto raw = j.value("results", nlohmann::json::array());
         j["results"] = apply_max_count_per_file(std::move(raw),
