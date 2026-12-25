@@ -294,7 +294,12 @@ bool MasterIndex::index_directory(const std::string& root) {
     // every later reindex returned false for the life of the process.
     bool bulk_window_open = false;
     bool side_effect_staging_open = false;
+    bool writing_generation = false;
     auto unwind = make_scope_exit([&] {
+        // Before the window closes: that publishes the half-written staging.
+        if (writing_generation) {
+            incomplete_.store(true, std::memory_order_release);
+        }
         if (side_effect_staging_open && side_effect_sink_) {
             side_effect_sink_->abort_staging();
         }
@@ -401,8 +406,9 @@ bool MasterIndex::index_directory(const std::string& root) {
     // Past this point the run is known to succeed. Clearing here only
     // empties the unpublished staging snapshots; readers still see the old
     // generation until the window closes below. Should something throw all the
-    // same (out of memory), the unwind guard publishes what there is.
-    incomplete_.store(true, std::memory_order_release);
+    // same (out of memory), the unwind guard marks the index incomplete and
+    // publishes what there is.
+    writing_generation = true;
     trigram_index_.clear();
     ref_tracker_.clear();
     postings_index_.clear();
@@ -473,6 +479,7 @@ bool MasterIndex::index_directory(const std::string& root) {
         set_bulk_indexing(false);
         bulk_window_open = false;
     }
+    writing_generation = false;
     incomplete_.store(false, std::memory_order_release);
 
     // New generation is live: drop content entries that did not survive it

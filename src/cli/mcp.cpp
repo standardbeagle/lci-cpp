@@ -457,16 +457,22 @@ int run_mcp(const GlobalFlags& flags, const McpOptions& options) {
         if (!failure.empty()) {
             // Tool calls answer with the reason. Serving the empty index
             // instead answered every query with "no matches".
-            index_server.set_index_error(failure);
-            warmup.finish(std::move(failure));
-            // A /reindex can still succeed. It publishes an engine of its own.
+            index_server.report_first_build_failure(failure);
+            // A /reindex can still succeed, or has stopped this build to take
+            // its place. It publishes an engine of its own; until then only a
+            // failure that stands is an answer.
             while (index_server.is_running() && !index_server.is_ready()) {
+                if (std::string e = index_server.index_error(); !e.empty()) {
+                    warmup.finish(std::move(e));
+                }
                 std::this_thread::sleep_for(std::chrono::milliseconds(200));
             }
-            if (index_server.is_ready()) {
-                runtime.warmup(runtime_index);
-                warmup.finish({});
+            if (!index_server.is_ready()) {
+                warmup.finish(std::move(failure));
+                return;
             }
+            runtime.warmup(runtime_index);
+            warmup.finish({});
             return;
         }
 

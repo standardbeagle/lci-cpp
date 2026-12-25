@@ -395,14 +395,23 @@ void IndexServer::enable_instance_registry(const std::string& dir) {
 }
 
 void IndexServer::publish_engine(std::shared_ptr<SearchEngine> engine) {
-    if (engine != nullptr) set_index_error({});
+    // Over a half-written index the reason stands: nothing is served.
+    if (engine != nullptr && !indexer_->incomplete()) set_index_error({});
     std::unique_lock engine_lock(mu_);
     search_engine_.store(std::move(engine), std::memory_order_release);
 }
 
 std::string IndexServer::index_error() const {
-    std::lock_guard lock(index_error_mu_);
-    return index_error_;
+    {
+        std::lock_guard lock(index_error_mu_);
+        if (!index_error_.empty()) return index_error_;
+    }
+    // An engine published just as a build broke off can have wiped its reason.
+    if (indexer_->incomplete() &&
+        !indexing_active_.load(std::memory_order_acquire)) {
+        return "the index build failed and left the index incomplete";
+    }
+    return {};
 }
 
 void IndexServer::set_index_error(std::string reason) {
@@ -421,6 +430,13 @@ void IndexServer::set_index_error(std::string reason) {
     // After the reason is readable: a caller that sees no build running must
     // also see why.
     if (failed) indexing_active_.store(false, std::memory_order_release);
+}
+
+void IndexServer::report_first_build_failure(std::string reason) {
+    // swap_indexing_thread holds this lock from the cancel to the new thread.
+    std::lock_guard<std::mutex> lock(indexing_thread_mu_);
+    if (indexing_thread_.joinable()) return;
+    set_index_error(std::move(reason));
 }
 
 bool IndexServer::index_is_whole(std::string& error) const {
@@ -1559,7 +1575,7 @@ bool IndexServer::require_ready(httplib::Response& res) {
     // Lock-free readiness gate: the engine pointer is an atomic
     // publication flag; index reads below it go through MasterIndex's RCU
     // snapshots (see /callers), so no handler on the read path takes mu_.
-    if (!engine_published()) {
+    if (!serving()) {
         const std::string failed = index_error();
         error_response(res, 503,
                        failed.empty() ? "index not ready - still indexing"
