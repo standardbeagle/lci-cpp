@@ -224,28 +224,25 @@ nlohmann::json apply_word_boundary(nlohmann::json results,
         std::string match_str = r.value("match", pattern);
         if (match_str.empty()) match_str = pattern;
 
-        // `column` follows the one column contract (lci/cli/column.h):
-        // a 0-based byte offset into the matched line, kColumnUnknown
-        // when the engine didn't record a position.
-        if (column == kColumnUnknown) {
-            // Server didn't record column. Fall back to scanning for the
-            // first occurrence on the line.
-            size_t pos = std::string::npos;
-            if (case_insensitive) {
-                std::string lower_line = ascii_lower(text);
-                std::string lower_pat = ascii_lower(match_str);
-                pos = lower_line.find(lower_pat);
-            } else {
-                pos = text.find(match_str);
+        // The engine records the first match of a line only, and that one may
+        // stand inside a word while a later one is a word of its own:
+        // `foobar = foo` for `-w foo`.
+        if (column == kColumnUnknown ||
+            !match_at_word_boundary(
+                text, static_cast<size_t>(column),
+                static_cast<size_t>(column) + match_str.size())) {
+            const std::string line =
+                case_insensitive ? ascii_lower(text) : text;
+            const std::string word =
+                case_insensitive ? ascii_lower(match_str) : match_str;
+            size_t pos = line.find(word);
+            while (pos != std::string::npos &&
+                   !match_at_word_boundary(text, pos, pos + word.size())) {
+                pos = line.find(word, pos + 1);
             }
             if (pos == std::string::npos) continue;
-            if (!match_at_word_boundary(text, pos, pos + match_str.size())) {
-                continue;
-            }
-        } else {
-            size_t start = static_cast<size_t>(column);
-            size_t end = start + match_str.size();
-            if (!match_at_word_boundary(text, start, end)) continue;
+            r["column"] = static_cast<int>(pos);
+            r["match"] = text.substr(pos, word.size());
         }
         out.push_back(std::move(r));
     }

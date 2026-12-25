@@ -1452,7 +1452,11 @@ void IndexServer::register_handlers() {
 
 void IndexServer::json_response(httplib::Response& res,
                                 const nlohmann::json& body) {
-    res.set_content(body.dump(), "application/json");
+    // Results quote the user's files, and those need not be UTF-8: one Latin-1
+    // line must not turn a whole search into an error.
+    res.set_content(
+        body.dump(-1, ' ', false, nlohmann::json::error_handler_t::replace),
+        "application/json");
     res.status = 200;
 }
 
@@ -1460,7 +1464,9 @@ void IndexServer::error_response(httplib::Response& res, int status,
                                  const std::string& message) {
     nlohmann::json j;
     j["error"] = message;
-    res.set_content(j.dump(), "application/json");
+    res.set_content(
+        j.dump(-1, ' ', false, nlohmann::json::error_handler_t::replace),
+        "application/json");
     res.status = status;
 }
 

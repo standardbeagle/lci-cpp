@@ -3138,6 +3138,29 @@ TEST(ColumnContract, WordBoundaryAfterRegexRowIsNotOffByOne) {
     EXPECT_TRUE(kept2.empty());
 }
 
+// The engine records the first match of a line only.
+TEST(ColumnContract, WordBoundaryLooksAtEveryMatchOfTheLine) {
+    auto kept = [](const std::string& line, bool case_insensitive) {
+        nlohmann::json row;
+        row["path"] = "/no/such/file";
+        row["line"] = 1;
+        row["column"] = 0;
+        row["match"] = "foo";
+        row["context"] = {{"start_line", 1}, {"lines", {line}}};
+        return grep_filters::apply_word_boundary(
+            nlohmann::json::array({row}), "foo", case_insensitive);
+    };
+    auto rows = kept("foobar = foo;", false);
+    ASSERT_EQ(rows.size(), 1u);
+    EXPECT_EQ(rows[0]["column"].get<int>(), 9);
+    EXPECT_EQ(rows[0]["match"].get<std::string>(), "foo");
+    EXPECT_TRUE(kept("foobar = FOO;", false).empty());
+    rows = kept("foobar = FOO;", true);
+    ASSERT_EQ(rows.size(), 1u);
+    EXPECT_EQ(rows[0]["match"].get<std::string>(), "FOO");
+    EXPECT_TRUE(kept("foobar = foobaz;", false).empty());
+}
+
 TEST(ColumnContract, AstCommentClassifierIsZeroBased) {
     // "int y; // c": the `//` opener is at byte offset 7 (0-based). The
     // classifier used to treat the column as 1-based and inspected offset 6.
@@ -4613,6 +4636,80 @@ TEST(CliPathFilterTest, InvalidPathRegexFailsTheCommand) {
         EXPECT_EQ(out.find("src/alpha.cpp"), std::string::npos)
             << "no unfiltered rows\n" << out;
     }
+
+    shutdown_lci_server(lci_bin, root);
+    std::error_code ec;
+    fs::remove_all(root, ec);
+}
+// `lci grep` asked the server for -n rows (500 without it) and only then
+// filtered and counted them: wrong counts, missing files, false "0 matches".
+TEST(CliGrepLimitTest, FiltersAndCountsSeeEveryMatch) {
+    namespace fs = std::filesystem;
+    const auto lci_bin = lci::test::lci_binary_path();
+    ASSERT_TRUE(fs::exists(lci_bin)) << lci_bin;
+    const auto root = lci::test::unique_temp_dir("lci_grep_limit_");
+    fs::create_directories(root);
+    std::string many;
+    for (int i = 0; i < 700; ++i) {
+        many += "int needle_here_" + std::to_string(i) + " = 1;\n";
+    }
+    write_corpus_file(root, "big_test.cpp", many);
+    write_corpus_file(root, "other_test.cpp", many);
+    write_corpus_file(root, "alpha.cpp", "int needle_here_alpha = 1;\n");
+    write_corpus_file(root, "latin.cpp", "int latin_one = 1;  // caf\xE9\n");
+
+    auto grep = [&](std::vector<std::string> flags) {
+        std::vector<std::string> args = {"grep", "needle_here"};
+        args.insert(args.end(), flags.begin(), flags.end());
+        args.insert(args.end(), {"-r", root.string()});
+        std::string out;
+        EXPECT_EQ(run_cli_merged(lci_bin, args, out), 0) << out;
+        return out;
+    };
+    auto has = [](const std::string& out, const std::string& text) {
+        return out.find(text) != std::string::npos;
+    };
+
+    std::string out = grep({"-c"});
+    EXPECT_TRUE(has(out, "big_test.cpp: 700")) << out;
+    EXPECT_TRUE(has(out, "other_test.cpp: 700")) << out;
+    EXPECT_TRUE(has(out, "alpha.cpp: 1")) << out;
+
+    out = grep({"-l", "-n", "2"});
+    EXPECT_TRUE(has(out, "only the first 2 files are shown")) << out;
+
+    // The filters leave one match, wherever it stands among all of them.
+    for (const std::vector<std::string>& flags :
+         {std::vector<std::string>{"--exclude-tests", "-n", "1"},
+          {"--exclude", "_test", "-n", "1"},
+          {"-M", "1", "-l", "-n", "0"}}) {
+        out = grep(flags);
+        EXPECT_TRUE(has(out, "alpha.cpp")) << out;
+        EXPECT_FALSE(has(out, "there are more")) << out;
+    }
+
+    // A source file need not be UTF-8.
+    for (const char* command : {"grep", "search"}) {
+        EXPECT_EQ(run_cli_merged(lci_bin,
+                                 {command, "latin_one", "--json", "-r",
+                                  root.string()},
+                                 out),
+                  0)
+            << out;
+        EXPECT_TRUE(has(out, "caf\xEF\xBF\xBD")) << out;
+    }
+
+    // A cut list says so.
+    out = grep({"-n", "5"});
+    EXPECT_TRUE(has(out, "Found 5 matches")) << out;
+    EXPECT_TRUE(has(out, "there are more")) << out;
+    out = grep({"-n", "5", "--json"});
+    EXPECT_TRUE(has(out, "\"truncated\": true")) << out;
+    out = grep({"-n", "1401"});
+    EXPECT_TRUE(has(out, "Found 1401 matches")) << out;
+    EXPECT_FALSE(has(out, "there are more")) << out;
+    out = grep({"-n", "0"});
+    EXPECT_TRUE(has(out, "Found 1401 matches")) << out;
 
     shutdown_lci_server(lci_bin, root);
     std::error_code ec;
