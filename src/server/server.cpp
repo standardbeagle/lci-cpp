@@ -396,7 +396,15 @@ void IndexServer::enable_instance_registry(const std::string& dir) {
 
 void IndexServer::publish_engine(std::shared_ptr<SearchEngine> engine) {
     // Over a half-written index the reason stands: nothing is served.
-    if (engine != nullptr && !indexer_->incomplete()) set_index_error({});
+    // Asked under the lock: a build marks the index first and reports after, so
+    // its reason comes either after this or with the mark already set.
+    if (engine != nullptr) {
+        std::lock_guard lock(index_error_mu_);
+        if (!indexer_->incomplete()) {
+            index_error_.clear();
+            index_failed_at_ns_.store(0, std::memory_order_release);
+        }
+    }
     std::unique_lock engine_lock(mu_);
     search_engine_.store(std::move(engine), std::memory_order_release);
 }
@@ -406,7 +414,7 @@ std::string IndexServer::index_error() const {
         std::lock_guard lock(index_error_mu_);
         if (!index_error_.empty()) return index_error_;
     }
-    // An engine published just as a build broke off can have wiped its reason.
+    // The build has broken off and its reason is about to follow.
     if (indexer_->incomplete() &&
         !indexing_active_.load(std::memory_order_acquire)) {
         return "the index build failed and left the index incomplete";
@@ -422,11 +430,12 @@ void IndexServer::set_index_error(std::string reason) {
     {
         std::lock_guard lock(index_error_mu_);
         index_error_ = std::move(reason);
+        index_failed_at_ns_.store(
+            failed
+                ? std::chrono::steady_clock::now().time_since_epoch().count()
+                : 0,
+            std::memory_order_release);
     }
-    index_failed_at_ns_.store(
-        failed ? std::chrono::steady_clock::now().time_since_epoch().count()
-               : 0,
-        std::memory_order_release);
     // After the reason is readable: a caller that sees no build running must
     // also see why.
     if (failed) indexing_active_.store(false, std::memory_order_release);
