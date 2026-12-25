@@ -2468,6 +2468,26 @@ TEST(ServerLifecycleTest, EditDuringStartupBuildReachesTheIndex) {
 // empty engine with ready:true (nonexistent root indexed "successfully") or
 // rebuilt an arbitrary directory outside the project.
 
+TEST(ReindexFolderTest, OnlyTheRootAndFoldersBelowItAreWithin) {
+    using server_request::is_within_root;
+#ifdef _WIN32
+    const std::filesystem::path root = "C:/work/project";
+    // Another drive: there is no relative path between the two.
+    EXPECT_FALSE(is_within_root(root, "D:/work/project"));
+    EXPECT_FALSE(is_within_root(root, "D:/"));
+#else
+    const std::filesystem::path root = "/work/project";
+#endif
+    EXPECT_TRUE(is_within_root(root, root));
+    EXPECT_TRUE(is_within_root(root, root / "src"));
+    // A folder whose name only starts with two dots is an ordinary one.
+    EXPECT_TRUE(is_within_root(root, root / "..cache"));
+    EXPECT_FALSE(is_within_root(root, root.parent_path()));
+    EXPECT_FALSE(is_within_root(root, root.parent_path() / "project2"));
+    // No relative path exists here either, on every platform.
+    EXPECT_FALSE(is_within_root(root, "work/project"));
+}
+
 TEST_F(ServerTest, ReindexRejectsPathOutsideProjectRoot) {
     TempDir outside;
     outside.write_file("x.go", "package main\n");
