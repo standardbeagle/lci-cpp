@@ -37,6 +37,14 @@ jobs:
         working-directory: docs
         run: npm run build
 
+      # The edge cache serves pages for hours after a deploy; they still ask for the script files of their own deploy.
+      - name: Keep the script and style files of the last 14 days (20 MB at most)
+        uses: standardbeagle/standardbeagle.github.io/.github/actions/keep-old-assets@297b241f016d6a4b35c924ff02ba4e4dd4606d6f
+        with:
+          site-dir: docs/dist
+          site-url: https://dev.standardbeagle.com/lci-cpp/
+          assets-dir: _astro
+
       - uses: actions/upload-pages-artifact@v3
         with:
           path: docs/dist
