@@ -218,8 +218,10 @@ jobs:
     runs-on: [self-hosted, windows, lci-windows]
     # Ceiling vs a cold MSVC build (12 vcpkg ports, the fetched deps and lci
     # from scratch); prevents a hung vcpkg/log step from wedging the Windows
-    # runner (as happened: a 2h+ hung log-dump step).
-    timeout-minutes: 120
+    # runner (as happened: a 2h+ hung log-dump step). The wait for room on the
+    # runner (up to 45 minutes) counts too, and the build alone took an hour
+    # with six threads; it now has three.
+    timeout-minutes: 210
     # Cap parallelism on the shared self-hosted runner — see the linux job.
     env:
       CMAKE_BUILD_PARALLEL_LEVEL: "3"
