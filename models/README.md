@@ -20,6 +20,7 @@ index's consistency under a file watcher and concurrent queries is a hand-writte
 | `statewalk/freshness-watched.kdl` | the same with watch mode on, where the index must follow the disk |
 | `races/failed-build-race.kdl` | a failing build that a /reindex replaces; checked only, not driven; its variant in `unprotected/` must break |
 | `races/half-written-index-race.kdl` | a build that breaks off while it writes, against a query; checked only, not driven; its variant in `unprotected/` must break |
+| `races/late-engine-race.kdl` | an owner that publishes another engine while a /reindex ends; checked only, not driven; its variant in `unprotected/` must break |
 | `tla/IndexConsistency.tla` | the index under a file watcher, reindexing, crashes and several concurrent clients |
 | `tla/MC.tla`, `tla/*.cfg` | the finite instance TLC checks, one configuration per question |
 | `tla/tlc.sh` | runs TLC on one configuration in a container |

@@ -2593,15 +2593,12 @@ TEST(FailedBuildTest, AReindexThatThrowsHalfWayIsNotServed) {
     EXPECT_NE(res->body.find("a.go"), std::string::npos);
 
     // With that build over, the owner can take its engine back and publish
-    // another. The thread needs a moment more to end than its build.
+    // another, once: the thread needs a moment more to end than its build.
     SearchEngine next(server.index());
-    EXPECT_TRUE(wait_until(
-        [&] {
-            server.set_search_engine(nullptr);
-            server.set_search_engine(&next);
-            return server.is_ready();
-        },
-        std::chrono::milliseconds(5000)));
+    server.set_search_engine(nullptr);
+    server.set_search_engine(&next);
+    EXPECT_TRUE(wait_until([&] { return server.is_ready(); },
+                           std::chrono::milliseconds(5000)));
     EXPECT_TRUE(server.shutdown());
 }
 

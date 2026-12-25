@@ -608,6 +608,9 @@ class IndexServer {
     std::mutex indexing_thread_mu_;
     // The thread's body has not returned: it alone says when its build is over.
     std::atomic<bool> own_build_running_{false};
+    // The owner published an engine; whoever comes second, the owner or the end
+    // of the build, makes it count (models/races/late-engine-race.kdl).
+    std::atomic<bool> engine_waits_for_build_{false};
 
     // Cancels and joins any background indexing thread. Safe to call
     // multiple times. Called from shutdown().

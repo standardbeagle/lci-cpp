@@ -482,10 +482,15 @@ void IndexServer::set_search_engine(SearchEngine* engine) {
     // clearing one means a rebuild is in flight again. A build of the server's
     // own (a /reindex since) says itself when it is over.
     if (engine == nullptr) {
+        engine_waits_for_build_.store(false);
         indexing_active_.store(true, std::memory_order_release);
     } else {
         std::lock_guard<std::mutex> lock(indexing_thread_mu_);
-        if (!own_build_running_.load(std::memory_order_acquire)) {
+        // The note first, then the look; the build ends the other way round.
+        // Both sequentially consistent, so at least one sees the other.
+        engine_waits_for_build_.store(true);
+        if (!own_build_running_.load()) {
+            engine_waits_for_build_.store(false);
             indexing_active_.store(false, std::memory_order_release);
         }
     }
@@ -1053,10 +1058,14 @@ void IndexServer::swap_indexing_thread(std::function<void()> body) {
     // build runs: that is not the new one's.
     indexing_active_.store(true, std::memory_order_release);
     set_index_error({});
-    own_build_running_.store(true, std::memory_order_release);
+    engine_waits_for_build_.store(false);
+    own_build_running_.store(true);
     indexing_thread_ = std::thread([this, body = std::move(body)] {
         body();
-        own_build_running_.store(false, std::memory_order_release);
+        own_build_running_.store(false);
+        if (engine_waits_for_build_.exchange(false)) {
+            indexing_active_.store(false, std::memory_order_release);
+        }
     });
 }
 
