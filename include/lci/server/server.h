@@ -419,6 +419,10 @@ class IndexServer {
     /// builds it (set_search_engine reports the successful one).
     void set_index_error(std::string reason);
 
+    /// False, with the reason, when a failed build left the index a mix of two
+    /// generations. For readers that go to it without the engine (MCP).
+    bool index_is_whole(std::string& error) const;
+
     /// Starts listening on the Unix socket. Returns false on failure.
     bool start();
 
@@ -482,11 +486,10 @@ class IndexServer {
     }
     void publish_engine(std::shared_ptr<SearchEngine> engine);
 
-    /// Runs an index build. False when it failed, with `error` saying why. An
-    /// exception is such a failure: the build runs on its own thread, where
+    /// Runs a build of indexer_. False when it failed, with `error` saying why.
+    /// An exception is such a failure: the build runs on its own thread, where
     /// one that escaped would end the process.
-    static bool run_build(const std::function<bool()>& build,
-                          std::string& error);
+    bool run_build(const std::function<bool()>& build, std::string& error);
     mutable std::mutex index_error_mu_;
     std::string index_error_;  // Guarded by index_error_mu_.
     std::atomic<int64_t> index_failed_at_ns_{0};  // 0 = no failed build.
