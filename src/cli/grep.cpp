@@ -408,7 +408,7 @@ int run_grep(const GlobalFlags& flags, const GrepCommandOptions& options) {
             results_arr,
             line_matcher(all_patterns, case_insensitive,
                          grep_regex_filter.get()),
-            max_count_per_file, max_rows);
+            exclude_comments ? 0 : max_count_per_file, max_rows);
         // Re-apply --exclude-comments after invert: the pre-invert pass only
         // saw matched lines, but invert synthesizes rows for *all* non-match
         // lines in the same files — many of which are themselves comment-only
@@ -418,8 +418,13 @@ int run_grep(const GlobalFlags& flags, const GrepCommandOptions& options) {
         if (exclude_comments) {
             // For invert rows the synthesized `match` is the line text, and
             // `read_match_line()` correctly extracts it from the embedded
-            // single-line context block, so the same helper applies.
+            // single-line context block, so the same helper applies. -M
+            // counts what is left: a comment must not use up a file's share.
             results_arr = apply_exclude_comments(std::move(results_arr));
+            if (max_count_per_file > 0) {
+                results_arr = apply_max_count_per_file(std::move(results_arr),
+                                                       max_count_per_file);
+            }
         }
     } else if (max_count_per_file > 0) {
         results_arr = apply_max_count_per_file(std::move(results_arr),

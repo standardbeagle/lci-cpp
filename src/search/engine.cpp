@@ -16,6 +16,7 @@
 #include <limits>
 #include <cctype>
 #include <memory>
+#include <optional>
 #include <string>
 #include <string_view>
 
@@ -825,6 +826,8 @@ std::vector<SearchResult> SearchEngine::search_one_generation(
     std::vector<CandidateRow> survivors = topk.take_sorted();
     std::vector<SearchResult> results;
     results.reserve(survivors.size());
+    std::string reloaded;
+    std::optional<FileID> reloaded_file;
     for (auto& c : survivors) {
         SearchResult r;
         r.file_id = c.file_id;
@@ -840,12 +843,16 @@ std::vector<SearchResult> SearchEngine::search_one_generation(
         // latter silently produced an empty context block).
         const bool need_content =
             c.match_end > c.match_start || options.max_context_lines > 0;
-        std::string reloaded;
         std::string_view content;
         if (need_content) {
             auto stored = index_.file_content_store().get_content(c.file_id);
             if (stored.empty()) {
-                reloaded = index_.reload_evicted_content(*file_snap, c.file_id);
+                // One read for a run of rows of the same file, not one a row.
+                if (!reloaded_file || *reloaded_file != c.file_id) {
+                    reloaded =
+                        index_.reload_evicted_content(*file_snap, c.file_id);
+                    reloaded_file = c.file_id;
+                }
                 content = reloaded;
             } else {
                 content = stored;

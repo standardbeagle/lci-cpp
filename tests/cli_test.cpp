@@ -3387,14 +3387,1348 @@ class SearchFlagEffectTest : public ::testing::Test {
                           "int token_alpha_one;\n"
                           "int token_alpha_two;\n"
                           "plain alpha line\n");
-        EXPECT_EQ(run_cli_merged(lci_bin,
-                             {"grep", "needle_here_[1-9]", "-E", "-v", "-n",
-                              "0", "-r", root.string()},
-                             out),
-              0)
+        write_corpus_file(root, "beta.cpp",
+                          "int token_beta_one;\n"
+                          "plain beta line\n");
+    }
+
+    void TearDown() override {
+        shutdown_lci_server(lci_bin, root);
+        std::error_code ec;
+        std::filesystem::remove_all(root, ec);
+    }
+
+    nlohmann::json search_json(std::vector<std::string> extra) {
+        std::vector<std::string> args = {lci_bin.string(), "search", "token",
+                                         "--json"};
+        args.insert(args.end(), extra.begin(), extra.end());
+        std::string out;
+        EXPECT_TRUE(run_lci_search(lci_bin, root, args, out));
+        return nlohmann::json::parse(out);
+    }
+};
+
+TEST_F(SearchFlagEffectTest, IncludeFiltersResults) {
+    auto j = search_json({"--include", "alpha"});
+    ASSERT_TRUE(j.contains("results"));
+    EXPECT_EQ(j.value("count", -1), 2) << j.dump();
+    for (const auto& row : j["results"]) {
+        const std::string path = row["result"].value("path", "");
+        EXPECT_NE(path.find("alpha.cpp"), std::string::npos) << path;
+    }
+}
+
+TEST_F(SearchFlagEffectTest, InvertMatchChangesOutput) {
+    auto j = search_json({"--invert-match"});
+    EXPECT_EQ(j.value("mode", ""), "invert-match") << j.dump();
+    bool saw_plain = false;
+    for (const auto& row : j["results"]) {
+        if (row.value("match", "").find("plain") != std::string::npos) {
+            saw_plain = true;
+        }
+    }
+    EXPECT_TRUE(saw_plain) << j.dump();
+}
+
+TEST_F(SearchFlagEffectTest, CountChangesOutput) {
+    auto j = search_json({"--count"});
+    EXPECT_EQ(j.value("mode", ""), "count") << j.dump();
+    int total = 0;
+    for (const auto& row : j["results"]) {
+        ASSERT_TRUE(row.contains("count")) << row.dump();
+        total += row.value("count", 0);
+    }
+    EXPECT_EQ(total, 3) << j.dump();
+}
+
+TEST_F(SearchFlagEffectTest, FilesWithMatchesChangesOutput) {
+    auto j = search_json({"-l"});
+    EXPECT_EQ(j.value("mode", ""), "files-with-matches") << j.dump();
+    EXPECT_EQ(j["results"].size(), 2u) << j.dump();
+    for (const auto& row : j["results"]) {
+        EXPECT_TRUE(row.contains("path")) << row.dump();
+        EXPECT_FALSE(row.contains("line")) << row.dump();
+    }
+}
+
+TEST_F(SearchFlagEffectTest, MaxCountCapsPerFile) {
+    auto baseline = search_json({});
+    EXPECT_EQ(baseline.value("count", -1), 3) << baseline.dump();
+    auto j = search_json({"--max-count", "1"});
+    EXPECT_EQ(j.value("count", -1), 2) << j.dump();  // one per file
+}
+
+TEST(SearchPagingTest, MatchBeyondRow500IsReturned) {
+    namespace fs = std::filesystem;
+    const auto lci_bin =
+        lci::test::lci_binary_path();
+    ASSERT_TRUE(fs::exists(lci_bin)) << lci_bin;
+    const auto root = lci::test::unique_temp_dir("lci_search_paging_");
+    fs::create_directories(root);
+
+    // 600 filler hits push the unique-tail hit to row 601 — past the old
+    // hard 500-row client cap.
+    std::string content;
+    for (int i = 0; i < 600; ++i) {
+        content += "needle filler line " + std::to_string(i) + "\n";
+    }
+    content += "needle_unique_tail\n";
+    write_corpus_file(root, "big.cpp", content);
+
+    std::string out;
+    ASSERT_TRUE(run_lci_search(
+        lci_bin, root,
+        {lci_bin.string(), "search", "needle", "--json"}, out));
+    auto j = nlohmann::json::parse(out);
+    EXPECT_EQ(j.value("count", -1), 601) << out.substr(0, 400);
+    EXPECT_NE(out.find("needle_unique_tail"), std::string::npos);
+
+    shutdown_lci_server(lci_bin, root);
+    std::error_code ec;
+    fs::remove_all(root, ec);
+}
+
+// -- S12.6: alternation branch without a literal seed --------------------------
+//
+// `lci search -E 'foobar|ab'`: the "ab" branch has no >=3-char literal, so
+// trigram seed extraction yields {"foobar"} only. Pre-fix, lines matching
+// only the "ab" branch were silently absent from -E results with no
+// diagnostic (certified-absence class: wrong answer, not slow). The fix
+// must either fail loudly or fall back to a full scan for the pattern.
+
+TEST(AlternationSeedTest, UnseededBranchMatchesRgSemantics) {
+    // rg is NOT installed on this host, so the expected line set is pinned
+    // from rg's documented semantics: `rg -e 'foobar|ab'` reports every
+    // line matching either alternative — one row per matching line, so
+    // both alpha.cpp:1 (foobar branch) and beta.cpp:1 (ab branch only).
+    namespace fs = std::filesystem;
+    const auto lci_bin =
+        lci::test::lci_binary_path();
+    ASSERT_TRUE(fs::exists(lci_bin)) << lci_bin;
+    const auto root = lci::test::unique_temp_dir("lci_alt_seed_");
+    fs::create_directories(root);
+    write_corpus_file(root, "alpha.cpp", "int foobar_alpha = 1;\n");
+    write_corpus_file(root, "beta.cpp",
+                      "ab short branch hit\n"
+                      "plain line\n");
+
+    std::string out;
+    ASSERT_TRUE(run_lci_search(
+        lci_bin, root,
+        {lci_bin.string(), "search", "-E", "foobar|ab", "--json"}, out));
+    auto j = nlohmann::json::parse(out);
+    ASSERT_TRUE(j.contains("results")) << out;
+
+    std::set<std::pair<std::string, int>> hits;
+    for (const auto& row : j["results"]) {
+        const auto& r = row.contains("result") ? row["result"] : row;
+        // Rows carry cwd-relative paths; compare on the filename so the
+        // pinned set reads as the rg-equivalent (file, line) pairs.
+        hits.emplace(
+            std::filesystem::path(r.value("path", "")).filename().string(),
+            r.value("line", 0));
+    }
+    const std::set<std::pair<std::string, int>> expected = {
+        {"alpha.cpp", 1}, {"beta.cpp", 1}};
+    EXPECT_EQ(hits, expected)
+        << "the 'ab' branch has no trigram seed; its match must still be "
+           "reported (full-scan fallback), not silently dropped\n"
         << out;
-    EXPECT_TRUE(has(out, "needle_here_0 ")) << out;
-    EXPECT_FALSE(has(out, "needle_here_1 ")) << out;
+
+    shutdown_lci_server(lci_bin, root);
+    std::error_code ec;
+    fs::remove_all(root, ec);
+}
+
+// -- INC-4: `search --context-filter function|class` -------------------------
+//
+// Drives the built binary end to end (server + /search + CLI post-filter).
+// At HEAD every row carried block_type="lines", so the post-filter kept
+// nothing and `--context-filter function` returned 0 rows. The rows must
+// carry the innermost enclosing block kind for the filter to have anything
+// to match.
+
+TEST(SearchContextFilterTest, FunctionKeepsFunctionBodyDropsTopLevel) {
+    namespace fs = std::filesystem;
+    const auto lci_bin =
+        lci::test::lci_binary_path();
+    ASSERT_TRUE(fs::exists(lci_bin)) << lci_bin;
+    const auto root = lci::test::unique_temp_dir("lci_ctxfilter_fn_");
+    fs::create_directories(root);
+    write_corpus_file(root, "w.cpp",
+                      "class Widget {\n"
+                      "public:\n"
+                      "  int compute() {\n"
+                      "    return MAGIC_TOKEN;\n"
+                      "  }\n"
+                      "};\n"
+                      "\n"
+                      "int free_fn() {\n"
+                      "  return MAGIC_TOKEN;\n"
+                      "}\n"
+                      "\n"
+                      "int g_top = MAGIC_TOKEN;\n");
+
+    // Baseline: no filter -> all three MAGIC_TOKEN hits.
+    std::string out;
+    ASSERT_TRUE(run_lci_search(
+        lci_bin, root, {lci_bin.string(), "search", "--json",
+                        "MAGIC_TOKEN"},
+        out));
+    auto base = nlohmann::json::parse(out);
+    EXPECT_EQ(base.value("count", 0), 3) << out;
+
+    // function keeps the method body (line 4) and the free function body
+    // (line 9) and drops the top-level line 12.
+    ASSERT_TRUE(run_lci_search(
+        lci_bin, root,
+        {lci_bin.string(), "search", "--json", "--context-filter",
+         "function", "MAGIC_TOKEN"},
+        out));
+    auto fn = nlohmann::json::parse(out);
+    EXPECT_EQ(fn.value("count", 0), 2) << out;
+    for (const auto& row : fn["results"]) {
+        const auto& r = row.contains("result") ? row["result"] : row;
+        const std::string bt = r.at("context").value("block_type", "");
+        EXPECT_TRUE(bt == "function" || bt == "method")
+            << "function filter kept a non-function block_type: " << bt;
+    }
+
+    // class drops every hit: the class-body match is the method, not the
+    // class itself. This is the discrimination arm — a block_type that
+    // claimed "class" for a method body would wrongly keep it.
+    ASSERT_TRUE(run_lci_search(
+        lci_bin, root,
+        {lci_bin.string(), "search", "--json", "--context-filter", "class",
+         "MAGIC_TOKEN"},
+        out));
+    auto cls = nlohmann::json::parse(out);
+    EXPECT_EQ(cls.value("count", 0), 0) << out;
+
+    // top-level keeps only the line outside any function/class.
+    ASSERT_TRUE(run_lci_search(
+        lci_bin, root,
+        {lci_bin.string(), "search", "--json", "--context-filter",
+         "top-level", "MAGIC_TOKEN"},
+        out));
+    auto top = nlohmann::json::parse(out);
+    EXPECT_EQ(top.value("count", 0), 1) << out;
+
+    shutdown_lci_server(lci_bin, root);
+    std::error_code ec;
+    fs::remove_all(root, ec);
+}
+
+// -- S12.5: real JSON output, honest --stats, guarded lookups, paged symbols --
+
+TEST(CommandsJsonTest, RefsJsonPrintsValidJsonAndExitsZero) {
+    namespace fs = std::filesystem;
+    const auto lci_bin =
+        lci::test::lci_binary_path();
+    ASSERT_TRUE(fs::exists(lci_bin)) << lci_bin;
+    const auto root = lci::test::unique_temp_dir("lci_refs_json_");
+    fs::create_directories(root);
+    write_corpus_file(root, "helper.cpp", "int helper_fn() { return 7; }\n");
+    write_corpus_file(root, "user.cpp",
+                      "int use_it() { return helper_fn(); }\n");
+
+    std::string out;
+    EXPECT_TRUE(run_lci_search(
+        lci_bin, root,
+        {lci_bin.string(), "refs", "helper_fn", "--json"}, out))
+        << "refs --json must exit 0";
+    nlohmann::json j;
+    EXPECT_NO_THROW(j = nlohmann::json::parse(out)) << out;
+    ASSERT_TRUE(j.is_object()) << out;
+    ASSERT_TRUE(j.contains("references") && j["references"].is_array())
+        << out;
+    EXPECT_FALSE(j["references"].empty()) << out;
+
+    shutdown_lci_server(lci_bin, root);
+    std::error_code ec;
+    fs::remove_all(root, ec);
+}
+
+TEST(CommandsJsonTest, BrowseStatsReportsStats) {
+    namespace fs = std::filesystem;
+    const auto lci_bin =
+        lci::test::lci_binary_path();
+    ASSERT_TRUE(fs::exists(lci_bin)) << lci_bin;
+    const auto root = lci::test::unique_temp_dir("lci_browse_stats_");
+    fs::create_directories(root);
+    write_corpus_file(root, "alpha.cpp",
+                      "int alpha_one() { return 1; }\n"
+                      "int alpha_two() { return 2; }\n");
+
+    std::string out;
+    ASSERT_TRUE(run_lci_search(
+        lci_bin, root,
+        {lci_bin.string(), "browse", "alpha.cpp", "--stats"}, out));
+    EXPECT_NE(out.find("Stats:"), std::string::npos) << out;
+
+    shutdown_lci_server(lci_bin, root);
+    std::error_code ec;
+    fs::remove_all(root, ec);
+}
+
+TEST(CommandsJsonTest, MissingDefinitionsKeyIsClearErrorNotException) {
+    // A callers report missing "definitions" must be reported as a clear
+    // error, not crash with a nlohmann::json exception.
+    const nlohmann::json report = {{"total_callers", 0},
+                                   {"total_call_sites", 0},
+                                   {"callers", nlohmann::json::array()}};
+    std::string error;
+    EXPECT_FALSE(callers_report_valid(report, error));
+    EXPECT_NE(error.find("definitions"), std::string::npos) << error;
+
+    const nlohmann::json ok = {{"definitions", nlohmann::json::array()},
+                               {"total_callers", 0},
+                               {"total_call_sites", 0},
+                               {"callers", nlohmann::json::array()}};
+    error.clear();
+    EXPECT_TRUE(callers_report_valid(ok, error)) << error;
+}
+
+TEST(SymbolsPagingTest, FileGlobReturnsAllMatchesBeyondFirstServerPage) {
+    namespace fs = std::filesystem;
+    const auto lci_bin =
+        lci::test::lci_binary_path();
+    ASSERT_TRUE(fs::exists(lci_bin)) << lci_bin;
+    const auto root = lci::test::unique_temp_dir("lci_symbols_paging_");
+    fs::create_directories(root);
+
+    // 2000 symbols in one .ts file: four full 500-row server pages. A
+    // client that reads only the first page reports 1500 of them absent.
+    std::string content;
+    for (int i = 0; i < 2000; ++i) {
+        content += "export function sym_page_" + std::to_string(i) +
+                   "(): void {}\n";
+    }
+    write_corpus_file(root, "many.ts", content);
+
+    std::string out;
+    ASSERT_TRUE(run_lci_search(
+        lci_bin, root,
+        {lci_bin.string(), "symbols", "--file", "*.ts", "--json", "-m",
+         "5000"},
+        out));
+    auto j = nlohmann::json::parse(out);
+    EXPECT_EQ(j.value("total", -1), 2000) << out.substr(0, 400);
+    ASSERT_TRUE(j.contains("symbols") && j["symbols"].is_array()) << out;
+    EXPECT_EQ(j["symbols"].size(), 2000u) << out.substr(0, 400);
+    bool saw_last = false;
+    for (const auto& s : j["symbols"]) {
+        if (s.value("name", "") == "sym_page_1999") saw_last = true;
+    }
+    EXPECT_TRUE(saw_last) << "symbol past the 500-row page must be returned";
+
+    shutdown_lci_server(lci_bin, root);
+    std::error_code ec;
+    fs::remove_all(root, ec);
+}
+
+TEST(MemProfileTest, SizeTCountsFormatWithZu) {
+    // Compile-time contract: size_t counts print with %zu, never %d/%ld.
+    // -Wformat (in -Wall) rejects a mismatched conversion, so a %d/%ld
+    // regression against a size_t argument fails the build, not the test.
+    char buf[32];
+    const size_t n = 42;
+    std::snprintf(buf, sizeof(buf), "%zu", n);
+    EXPECT_STREQ(buf, "42");
+}
+
+// -- S9: debug/status must report only numbers from the running server -------
+//
+// These tests drive the built `lci` binary. The defects they pin: `debug
+// info` printed hardcoded zeros as measurements, and `status` read the CLI's
+// own /proc/self instead of the server and auto-spawned one when absent.
+
+// Starts (or reuses) the index server for `root` by running one search, so
+// the follow-up debug/status invocation observes a populated index.
+void ensure_lci_server_indexed(const std::filesystem::path& lci_bin,
+                               const std::filesystem::path& root) {
+    write_corpus_file(root, "main.go",
+                      "package main\n\nfunc main() { helper() }\n\nfunc "
+                      "helper() {}\n");
+    std::string out;
+    ASSERT_TRUE(run_lci_search(lci_bin, root,
+                               {lci_bin.string(), "search", "helper"}, out))
+        << out;
+}
+
+TEST(CliDebugInfoTest, NeverPrintsFabricatedZerosAgainstPopulatedIndex) {
+    namespace fs = std::filesystem;
+    const auto lci_bin =
+        lci::test::lci_binary_path();
+    ASSERT_TRUE(fs::exists(lci_bin)) << lci_bin;
+    const auto root = lci::test::unique_temp_dir("lci_s9_debug_zeros_");
+    fs::create_directories(root);
+    ensure_lci_server_indexed(lci_bin, root);
+
+    std::string out;
+    ASSERT_TRUE(run_lci_search(lci_bin, root,
+                               {lci_bin.string(), "debug", "info"}, out))
+        << out;
+    // Hardcoded-zero fabrication banned outright: these strings must never
+    // appear against a populated index.
+    EXPECT_EQ(out.find("Total Symbols: 0"), std::string::npos) << out;
+    EXPECT_EQ(out.find("0 files processed"), std::string::npos) << out;
+
+    shutdown_lci_server(lci_bin, root);
+    std::error_code ec;
+    fs::remove_all(root, ec);
+}
+
+TEST(CliDebugInfoTest, NoServerExitsNonZeroWithServerNotRunning) {
+    namespace fs = std::filesystem;
+    const auto lci_bin =
+        lci::test::lci_binary_path();
+    ASSERT_TRUE(fs::exists(lci_bin)) << lci_bin;
+    const auto root = lci::test::unique_temp_dir("lci_s9_debug_nosrv_");
+    fs::create_directories(root);
+
+    std::string out;
+    EXPECT_FALSE(run_lci_search(lci_bin, root,
+                                {lci_bin.string(), "debug", "info"}, out))
+        << out;
+    EXPECT_NE(out.find("server not running"), std::string::npos) << out;
+
+    std::error_code ec;
+    fs::remove_all(root, ec);
+}
+
+TEST(CliDebugValidateTest, NeverClaimsAllChecksPassedAgainstPopulatedIndex) {
+    namespace fs = std::filesystem;
+    const auto lci_bin =
+        lci::test::lci_binary_path();
+    ASSERT_TRUE(fs::exists(lci_bin)) << lci_bin;
+    const auto root = lci::test::unique_temp_dir("lci_s9_validate_srv_");
+    fs::create_directories(root);
+    ensure_lci_server_indexed(lci_bin, root);
+
+    std::string out;
+    // The pre-fix command printed "All consistency checks passed!" for EVERY
+    // reachable server: it branched on status->error.empty(), and /status
+    // never emits an error field on a 200, so the verdict was unconditional
+    // — fabricated. The command must fail fast instead.
+    EXPECT_FALSE(run_lci_search(lci_bin, root,
+                                {lci_bin.string(), "debug", "validate"}, out))
+        << out;
+    EXPECT_EQ(out.find("All consistency checks passed"), std::string::npos)
+        << out;
+
+    shutdown_lci_server(lci_bin, root);
+    std::error_code ec;
+    fs::remove_all(root, ec);
+}
+
+TEST(CliDebugExportTest, NoServerExitsNonZeroWithServerNotRunning) {
+    namespace fs = std::filesystem;
+    const auto lci_bin =
+        lci::test::lci_binary_path();
+    ASSERT_TRUE(fs::exists(lci_bin)) << lci_bin;
+    const auto root = lci::test::unique_temp_dir("lci_s9_export_nosrv_");
+    fs::create_directories(root);
+
+    std::string out;
+    EXPECT_FALSE(run_lci_search(
+        lci_bin, root,
+        {lci_bin.string(), "debug", "export", "-o",
+         (root / "export.json").string()},
+        out))
+        << out;
+    EXPECT_NE(out.find("server not running"), std::string::npos) << out;
+    // A zeroed "local snapshot" record must not be written either.
+    EXPECT_FALSE(fs::exists(root / "export.json"));
+
+    std::error_code ec;
+    fs::remove_all(root, ec);
+}
+
+TEST(CliStatusTest, NoServerPrintsNotRunningAndSpawnsNothing) {
+    namespace fs = std::filesystem;
+    const auto lci_bin =
+        lci::test::lci_binary_path();
+    ASSERT_TRUE(fs::exists(lci_bin)) << lci_bin;
+    const auto root = lci::test::unique_temp_dir("lci_s9_status_nosrv_");
+    fs::create_directories(root);
+
+    const std::string socket_path =
+        lci::get_socket_path_for_root(fs::absolute(root).string());
+    std::error_code ec;
+    fs::remove(socket_path, ec);  // no stale socket from an earlier run
+
+    std::string out;
+    EXPECT_TRUE(run_lci_search(lci_bin, root,
+                               {lci_bin.string(), "status"}, out))
+        << out;
+    EXPECT_NE(out.find("not running"), std::string::npos) << out;
+    // `lci status` is a query, not a supervisor: it must not spawn a server.
+    EXPECT_FALSE(fs::exists(socket_path))
+        << "status spawned a server socket at " << socket_path;
+
+    fs::remove_all(root, ec);
+}
+
+TEST(CliStatusTest, ThreadsAndRssMatchServerStatusJson) {
+    namespace fs = std::filesystem;
+    const auto lci_bin =
+        lci::test::lci_binary_path();
+    ASSERT_TRUE(fs::exists(lci_bin)) << lci_bin;
+    const auto root = lci::test::unique_temp_dir("lci_s9_status_srv_");
+    fs::create_directories(root);
+    ensure_lci_server_indexed(lci_bin, root);
+
+    // Reference values come from the SERVER ITSELF, queried in-process over
+    // its socket — never through the CLI under test. The previous version
+    // compared the text against `lci status --json`, which is
+    // non-discriminating: pre-S9 both code paths read the CLI's own
+    // /proc/self numbers, so the old test PASSED on the buggy binary.
+    lci::Client client(
+        lci::get_socket_path_for_root(fs::absolute(root).string()));
+    std::string stats_err;
+    const auto stats = client.get_stats(stats_err);
+    ASSERT_TRUE(stats.has_value()) << stats_err;
+    const int server_threads = stats->num_threads;
+    const double server_rss_mb = stats->memory_rss_mb;
+
+    std::string text_out;
+    ASSERT_TRUE(run_lci_search(lci_bin, root,
+                               {lci_bin.string(), "status"}, text_out))
+        << text_out;
+    const auto threads_pos = text_out.find("Threads:");
+    ASSERT_NE(threads_pos, std::string::npos) << text_out;
+    const auto rss_pos = text_out.find("RSS:");
+    ASSERT_NE(rss_pos, std::string::npos) << text_out;
+    const double text_rss_mb = std::atof(text_out.c_str() + rss_pos + 4);
+
+#ifdef _WIN32
+    // live_thread_count() has no cheap reading on Windows, and a made-up number
+    // would be worse than saying so: both sides must report it as absent.
+    EXPECT_EQ(server_threads, -1);
+    EXPECT_EQ(text_out.compare(text_out.find_first_not_of(" ", threads_pos + 8),
+                               11, "unavailable"),
+              0)
+        << text_out;
+#else
+    const int text_threads = std::atoi(text_out.c_str() + threads_pos + 8);
+    // The server is live, so a sanitizer's background thread or a worker can
+    // appear between the two reads: compare within a small tolerance, as RSS
+    // does below. The floor is what keeps this discriminating: the server runs
+    // at least kMinServerWorkerThreads workers and the CLI's own process runs
+    // a handful.
+    EXPECT_NEAR(text_threads, server_threads, 4)
+        << "text Threads: must be the server's /stats value\nserver threads: "
+        << server_threads << "\ntext: " << text_out;
+    EXPECT_GE(text_threads, static_cast<int>(lci::kMinServerWorkerThreads))
+        << "text Threads: read the CLI's own /proc/self instead of the "
+           "server's /stats\ntext: "
+        << text_out;
+#endif
+    // Text prints RSS with %.1f and the live server's RSS can drift between
+    // the in-process query and the CLI run; the tolerance covers display
+    // rounding plus drift, while remaining far tighter than the CLI-vs-server
+    // gap the bug produced (16 MB client vs hundreds of MB server).
+    EXPECT_NEAR(text_rss_mb, server_rss_mb, 8.0)
+        << "text RSS: must be the server's /stats value\nserver rss: "
+        << server_rss_mb << "\ntext: " << text_out;
+
+    shutdown_lci_server(lci_bin, root);
+    std::error_code ec;
+    fs::remove_all(root, ec);
+}
+
+// -- Context CLI (save/load through the real Unix-socket bridge) -------------
+//
+// These drive the built `lci` binary against a fresh randomized root. The
+// first command in a test is a cold start: no server is running, so the CLI
+// must spawn one and reach the MCP `context` tool over POST /mcp. The CLI is
+// a thin client — it never parses, hydrates, persists or budget-accounts a
+// manifest itself; those live in the MCP handlers.
+
+namespace {
+
+std::string read_file_to_string(const std::filesystem::path& path) {
+    std::ifstream in(path, std::ios::binary);
+    return std::string((std::istreambuf_iterator<char>(in)),
+                       std::istreambuf_iterator<char>());
+}
+
+}  // namespace
+
+#ifndef _WIN32
+namespace {
+
+std::string shell_quote(const std::string& value) {
+    std::string quoted = "'";
+    for (char c : value) {
+        if (c == '\'') {
+            quoted += "'\\''";
+        } else {
+            quoted += c;
+        }
+    }
+    quoted += "'";
+    return quoted;
+}
+
+// Runs the CLI with stderr merged into stdout so a test can assert on the
+// stderr diagnostic a nonzero exit carries. Returns the process exit code,
+// or -1 when it could not be run. POSIX-only (popen reads the shell's status).
+int run_cli_merged(const std::filesystem::path& lci_bin,
+                   const std::vector<std::string>& args, std::string& out) {
+    std::string command = shell_quote(lci_bin.string());
+    for (const auto& arg : args) command += " " + shell_quote(arg);
+    command += " 2>&1";
+
+    FILE* pipe = ::popen(command.c_str(), "r");
+    if (!pipe) return -1;
+    std::array<char, 4096> buffer{};
+    size_t read = 0;
+    out.clear();
+    while ((read = std::fread(buffer.data(), 1, buffer.size(), pipe)) > 0) {
+        out.append(buffer.data(), read);
+    }
+    const int status = ::pclose(pipe);
+    if (status == -1) return -1;
+    if (WIFEXITED(status)) return WEXITSTATUS(status);
+    return -1;
+}
+
+}  // namespace
+#endif
+
+class CliContextTest : public ::testing::Test {
+  protected:
+    std::filesystem::path lci_bin;
+    std::filesystem::path root;
+
+    void SetUp() override {
+        lci_bin = lci::test::lci_binary_path();
+        ASSERT_TRUE(std::filesystem::exists(lci_bin)) << lci_bin;
+        root = lci::test::unique_temp_dir("lci_context_cli_");
+        std::filesystem::create_directories(root);
+        // A tiny real corpus so the hydrate path has an indexed namespace-
+        // qualified symbol to resolve.
+        write_corpus_file(root, "src/alpha.cpp",
+                          "namespace demo {\n"
+                          "int alpha() { return 1; }\n"
+                          "int beta() { return alpha(); }\n"
+                          "}  // namespace demo\n");
+    }
+
+    void TearDown() override {
+        shutdown_lci_server(lci_bin, root);
+        std::error_code ec;
+        std::filesystem::remove_all(root, ec);
+    }
+
+    std::vector<std::string> context_args(
+        const std::string& sub, std::vector<std::string> extra = {}) {
+        std::vector<std::string> args = {lci_bin.string(), "context", sub};
+        args.insert(args.end(), extra.begin(), extra.end());
+        return args;
+    }
+};
+
+// Cold start: the first save spawns the daemon; a repeated --ref-json with a
+// namespace-qualified symbol and a colon-containing path is authoritative
+// (passed through verbatim, never re-split). The saved file is the compact
+// Go-shape manifest, and the load over the same bridge returns JSON on stdout.
+TEST_F(CliContextTest, SaveLoadRoundTripThroughSocketBridge) {
+    const auto manifest = root / "round-trip.json";
+    std::string out;
+    ASSERT_TRUE(subprocess::run_capture(
+        context_args(
+            "save",
+            {"--task", "resume demo work",
+             "--ref-json",
+             R"({"f":"src/alpha.cpp","s":"demo::alpha","role":"modify"})",
+             "--ref-json",
+             R"({"f":"dir:with:colons/x.cpp","role":"contract"})", "-o",
+             manifest.string(), "-r", root.string()}),
+        "", out))
+        << out;
+
+    // stdout is valid JSON suitable for piping.
+    auto save_result = nlohmann::json::parse(out);
+    EXPECT_EQ(save_result.value("saved", ""), manifest.string());
+    EXPECT_EQ(save_result.value("ref_count", -1), 2);
+    ASSERT_TRUE(std::filesystem::exists(manifest));
+
+    auto body = nlohmann::json::parse(read_file_to_string(manifest));
+    ASSERT_TRUE(body.contains("r")) << body.dump();
+    ASSERT_EQ(body["r"].size(), 2u);
+    EXPECT_EQ(body["r"][0].value("f", ""), "src/alpha.cpp");
+    EXPECT_EQ(body["r"][0].value("s", ""), "demo::alpha");
+    EXPECT_EQ(body["r"][0].value("role", ""), "modify");
+    // The colon-containing path survives whole: --ref-json is authoritative.
+    EXPECT_EQ(body["r"][1].value("f", ""), "dir:with:colons/x.cpp");
+
+    // Root selection: the manifest records the root the command selected.
+    ASSERT_TRUE(body.contains("p")) << body.dump();
+    EXPECT_EQ(std::filesystem::weakly_canonical(body.value("p", "")).string(),
+              std::filesystem::weakly_canonical(root).string());
+
+    out.clear();
+    ASSERT_TRUE(subprocess::run_capture(
+        context_args("load",
+                     {manifest.string(), "-r", root.string()}),
+        "", out))
+        << out;
+    auto loaded = nlohmann::json::parse(out);
+    EXPECT_NE(loaded.value("available", true), false);
+    ASSERT_TRUE(loaded.contains("stats")) << loaded.dump();
+    EXPECT_GE(loaded["stats"].value("refs_loaded", -1), 0);
+}
+
+// The --ref path:symbol:role shorthand is accepted only in its unambiguous
+// three-non-empty-field form.
+TEST_F(CliContextTest, RefShorthandAcceptsExactlyThreeFields) {
+    const auto manifest = root / "shorthand.json";
+    std::string out;
+    ASSERT_TRUE(subprocess::run_capture(
+        context_args("save",
+                     {"--task", "t", "--ref", "src/alpha.cpp:alpha:verify",
+                      "-o", manifest.string(), "-r", root.string()}),
+        "", out))
+        << out;
+    auto body = nlohmann::json::parse(read_file_to_string(manifest));
+    ASSERT_TRUE(body.contains("r"));
+    ASSERT_EQ(body["r"].size(), 1u);
+    EXPECT_EQ(body["r"][0].value("f", ""), "src/alpha.cpp");
+    EXPECT_EQ(body["r"][0].value("s", ""), "alpha");
+    EXPECT_EQ(body["r"][0].value("role", ""), "verify");
+}
+
+// Malformed --ref-json is refused before any server is contacted, and never
+// silently dropped from the saved manifest.
+TEST_F(CliContextTest, SaveRejectsMalformedRefJson) {
+#ifndef _WIN32
+    const auto manifest = root / "malformed.json";
+    std::string merged;
+    const int rc = run_cli_merged(
+        lci_bin,
+        {"context", "save", "--task", "t", "--ref-json", "{not json", "-o",
+         manifest.string(), "-r", root.string()},
+        merged);
+    EXPECT_NE(rc, 0) << merged;
+    EXPECT_NE(merged.find("--ref-json"), std::string::npos) << merged;
+    EXPECT_FALSE(std::filesystem::exists(manifest));
+#else
+    std::string out;
+    EXPECT_FALSE(subprocess::run_capture(
+        context_args("save", {"--task", "t", "--ref-json", "{not json", "-o",
+                              (root / "malformed.json").string(), "-r",
+                              root.string()}),
+        "", out));
+#endif
+}
+
+// Ambiguous shorthand (a qualified `ns::name`, or any colon count other than
+// the exact three-field form) is refused with guidance to --ref-json, and no
+// manifest is written.
+TEST_F(CliContextTest, RefShorthandRejectsAmbiguousValuesWithGuidance) {
+#ifndef _WIN32
+    const auto manifest = root / "ambiguous.json";
+    for (const std::string& bad :
+         {std::string("src/alpha.cpp:demo::alpha:modify"),
+          std::string("src/alpha.cpp:alpha")}) {
+        std::string merged;
+        const int rc = run_cli_merged(
+            lci_bin,
+            {"context", "save", "--task", "t", "--ref", bad, "-o",
+             manifest.string(), "-r", root.string()},
+            merged);
+        EXPECT_NE(rc, 0) << bad << "\n" << merged;
+        EXPECT_NE(merged.find("--ref-json"), std::string::npos)
+            << bad << "\n" << merged;
+        EXPECT_FALSE(std::filesystem::exists(manifest)) << bad;
+    }
+#else
+    GTEST_SKIP() << "merged stderr capture is POSIX-only";
+#endif
+}
+
+// An invalid budget is rejected before any server is contacted.
+TEST_F(CliContextTest, LoadRejectsNonPositiveBudget) {
+#ifndef _WIN32
+    std::string merged;
+    const int rc = run_cli_merged(
+        lci_bin,
+        {"context", "load", "whatever.json", "--max-tokens", "0", "-r",
+         root.string()},
+        merged);
+    EXPECT_NE(rc, 0) << merged;
+    EXPECT_NE(merged.find("--max-tokens"), std::string::npos) << merged;
+    // The budget is rejected before any server is contacted.
+    EXPECT_EQ(merged.find("Index server not running"), std::string::npos)
+        << merged;
+#else
+    std::string out;
+    EXPECT_FALSE(subprocess::run_capture(
+        context_args("load", {"whatever.json", "--max-tokens", "0", "-r",
+                              root.string()}),
+        "", out));
+#endif
+}
+
+// Root confinement: an output path outside the project root is refused and no
+// file is created there; a failed save leaves an existing file untouched.
+TEST_F(CliContextTest, SaveRefusesEscapingOutputAndPreservesExistingFile) {
+#ifndef _WIN32
+    const auto outside = std::filesystem::temp_directory_path() /
+                         (root.filename().string() + "-outside.json");
+    std::error_code ec;
+    std::filesystem::remove(outside, ec);
+
+    std::string merged;
+    int rc = run_cli_merged(
+        lci_bin,
+        {"context", "save", "--task", "t", "--ref-json",
+         R"({"f":"src/alpha.cpp"})", "-o", outside.string(), "-r",
+         root.string()},
+        merged);
+    EXPECT_NE(rc, 0) << merged;
+    EXPECT_NE(merged.find("Error:"), std::string::npos) << merged;
+    EXPECT_FALSE(std::filesystem::exists(outside));
+
+    // A failed save (selector-less ref) must not clobber an existing manifest.
+    const auto manifest = root / "keep.json";
+    {
+        std::ofstream f(manifest);
+        f << "SENTINEL";
+    }
+    merged.clear();
+    rc = run_cli_merged(
+        lci_bin,
+        {"context", "save", "--task", "t", "--ref-json", R"({"role":"modify"})",
+         "-o", manifest.string(), "-r", root.string()},
+        merged);
+    EXPECT_NE(rc, 0) << merged;
+    EXPECT_EQ(read_file_to_string(manifest), "SENTINEL");
+#else
+    GTEST_SKIP() << "merged stderr capture is POSIX-only";
+#endif
+}
+
+// A missing manifest is a nonzero failure with a diagnostic on stderr.
+TEST_F(CliContextTest, LoadMissingManifestExitsNonZero) {
+#ifndef _WIN32
+    std::string merged;
+    const int rc = run_cli_merged(
+        lci_bin,
+        {"context", "load", "does-not-exist.json", "-r", root.string()},
+        merged);
+    EXPECT_NE(rc, 0) << merged;
+    EXPECT_NE(merged.find("Error:"), std::string::npos) << merged;
+#else
+    std::string out;
+    EXPECT_FALSE(subprocess::run_capture(
+        context_args("load",
+                     {"does-not-exist.json", "-r", root.string()}),
+        "", out));
+#endif
+}
+
+// A load whose refs do not resolve is still a successful structured response:
+// exit 0 with an `unresolved` array and matching stats.
+TEST_F(CliContextTest, LoadUnresolvedRefsIsSuccessfulStructuredResponse) {
+    const auto manifest = root / "unresolved.json";
+    std::string out;
+    ASSERT_TRUE(subprocess::run_capture(
+        context_args("save",
+                     {"--task", "t", "--ref-json",
+                      R"({"f":"src/nope.cpp","s":"missing_symbol"})", "-o",
+                      manifest.string(), "-r", root.string()}),
+        "", out))
+        << out;
+
+    out.clear();
+    ASSERT_TRUE(subprocess::run_capture(
+        context_args("load",
+                     {manifest.string(), "-r", root.string()}),
+        "", out))
+        << out;
+    auto loaded = nlohmann::json::parse(out);
+    ASSERT_TRUE(loaded.contains("unresolved")) << loaded.dump();
+    ASSERT_GT(loaded["unresolved"].size(), 0u);
+    EXPECT_EQ(loaded["stats"].value("unresolved_count", -1),
+              static_cast<int>(loaded["unresolved"].size()));
+}
+
+// A daemon that answers for a DIFFERENT root is unavailable for the requested
+// one: the command must fail loudly rather than silently use the wrong index.
+// The wrong-root guard is exercised deterministically by pointing this root's
+// socket at another live server's socket (a symlink), which is exactly what a
+// hash collision presents as.
+TEST(CliContextDaemonTest, WrongRootDaemonExitsNonZeroWithDiagnostic) {
+#ifndef _WIN32
+    namespace fs = std::filesystem;
+    const auto lci_bin =
+        lci::test::lci_binary_path();
+    ASSERT_TRUE(fs::exists(lci_bin)) << lci_bin;
+    const auto root_a = lci::test::unique_temp_dir("lci_ctx_daemon_a_");
+    const auto root_b = lci::test::unique_temp_dir("lci_ctx_daemon_b_");
+    fs::create_directories(root_a);
+    fs::create_directories(root_b);
+    ensure_lci_server_indexed(lci_bin, root_a);
+
+    const std::string sock_a =
+        lci::get_socket_path_for_root(fs::absolute(root_a).string());
+    const std::string sock_b =
+        lci::get_socket_path_for_root(fs::absolute(root_b).string());
+    std::error_code ec;
+    ASSERT_NE(sock_a, sock_b) << "root hashes collided; test setup invalid";
+    fs::remove(sock_b, ec);
+    fs::create_symlink(sock_a, sock_b, ec);
+    ASSERT_FALSE(ec) << ec.message();
+
+    std::string merged;
+    const int rc = run_cli_merged(
+        lci_bin,
+        {"context", "load", "missing.json", "-r", root_b.string()}, merged);
+    EXPECT_NE(rc, 0) << merged;
+    EXPECT_NE(merged.find("Error:"), std::string::npos) << merged;
+
+    fs::remove(sock_b, ec);
+    shutdown_lci_server(lci_bin, root_a);
+    fs::remove_all(root_a, ec);
+    fs::remove_all(root_b, ec);
+#else
+    GTEST_SKIP() << "merged stderr capture is POSIX-only";
+#endif
+}
+
+// -- lci mcp --tools: a session sees and calls only the tools it names -------
+// A client that grants a turn three tools still paid for all of them on every
+// request: tools/list carried every schema, and the Claude CLI cannot narrow
+// MCP tools by allowlist. These drive the built binary down both serving
+// paths — in-process (--include forces it) and the bridge to the per-root
+// index server — because the filter is applied separately on each.
+
+#ifndef _WIN32
+struct McpSession {
+    int exit_code{-1};
+    std::vector<nlohmann::json> frames;  // stdout, one JSON-RPC frame a line
+    std::string stderr_text;
+};
+
+class CliMcpToolsTest : public ::testing::Test {
+  protected:
+    std::filesystem::path lci_bin;
+    std::filesystem::path root;
+    std::filesystem::path io_dir;  // stdin/stderr files, outside the root
+
+    void SetUp() override {
+        lci_bin = lci::test::lci_binary_path();
+        ASSERT_TRUE(std::filesystem::exists(lci_bin)) << lci_bin;
+        root = lci::test::unique_temp_dir("lci_mcp_tools_");
+        io_dir = lci::test::unique_temp_dir("lci_mcp_tools_io_");
+        std::filesystem::create_directories(io_dir);
+        write_corpus_file(root, "a.cpp",
+                          "int alpha() { return 1; }\n"
+                          "int beta() { return alpha(); }\n");
+    }
+
+    void TearDown() override {
+        shutdown_lci_server(lci_bin, root);
+        std::error_code ec;
+        std::filesystem::remove_all(root, ec);
+        std::filesystem::remove_all(io_dir, ec);
+    }
+
+    std::vector<std::string> in_process_args(const std::string& tools) const {
+        return {"mcp", "--tools", tools, "--include", "*.cpp", "-r",
+                root.string()};
+    }
+
+    std::vector<std::string> bridge_args(const std::string& tools) const {
+        return {"mcp", "--tools", tools, "-r", root.string()};
+    }
+
+    // Pipes `requests` to `lci <args>` and collects its stdout frames, stderr
+    // and exit code. XDG_CONFIG_HOME points away from this host's user config,
+    // whose error_report "capture" default would add stderr and files.
+    McpSession run_session(const std::vector<std::string>& args,
+                           const std::vector<nlohmann::json>& requests) {
+        const auto stdin_path = io_dir / "stdin.jsonl";
+        const auto stderr_path = io_dir / "stderr.txt";
+        {
+            std::ofstream in(stdin_path);
+            for (const auto& r : requests) in << r.dump() << '\n';
+        }
+        std::string command =
+            "XDG_CONFIG_HOME=/nonexistent/lci-test-xdg " +
+            shell_quote(lci_bin.string());
+        for (const auto& a : args) command += " " + shell_quote(a);
+        command += " < " + shell_quote(stdin_path.string()) + " 2> " +
+                   shell_quote(stderr_path.string());
+
+        McpSession session;
+        FILE* pipe = ::popen(command.c_str(), "r");
+        if (!pipe) return session;
+        std::string out;
+        std::array<char, 4096> buffer{};
+        size_t n = 0;
+        while ((n = std::fread(buffer.data(), 1, buffer.size(), pipe)) > 0) {
+            out.append(buffer.data(), n);
+        }
+        const int status = ::pclose(pipe);
+        if (status != -1 && WIFEXITED(status)) {
+            session.exit_code = WEXITSTATUS(status);
+        }
+        std::istringstream lines(out);
+        for (std::string line; std::getline(lines, line);) {
+            if (!line.empty()) {
+                session.frames.push_back(nlohmann::json::parse(line));
+            }
+        }
+        std::ifstream err(stderr_path);
+        session.stderr_text.assign(std::istreambuf_iterator<char>(err), {});
+        // A bridge session whose server cannot start falls back to an
+        // in-process index with only a stderr warning, so the *OverTheBridge
+        // tests would pass on the in-process path. No session here may take
+        // that fallback.
+        EXPECT_EQ(session.stderr_text.find("falling back"), std::string::npos)
+            << session.stderr_text;
+        return session;
+    }
+};
+
+nlohmann::json mcp_request(int id, const std::string& method,
+                           nlohmann::json params = nlohmann::json::object()) {
+    return {{"jsonrpc", "2.0"}, {"id", id}, {"method", method},
+            {"params", std::move(params)}};
+}
+
+// initialize, tools/list (id 2), a call outside the allowlist (id 3) and a
+// call inside it (id 4).
+std::vector<nlohmann::json> narrowing_requests() {
+    return {
+        mcp_request(1, "initialize", {{"protocolVersion", "2025-06-18"}}),
+        {{"jsonrpc", "2.0"}, {"method", "notifications/initialized"}},
+        mcp_request(2, "tools/list"),
+        mcp_request(3, "tools/call",
+                    {{"name", "browse_file"},
+                     {"arguments", nlohmann::json::object()}}),
+        mcp_request(4, "tools/call",
+                    {{"name", "info"}, {"arguments", nlohmann::json::object()}}),
+    };
+}
+
+// Tool calls answer from a worker thread, so frames are matched by id.
+std::map<int, nlohmann::json> frames_by_id(const McpSession& session) {
+    std::map<int, nlohmann::json> by_id;
+    for (const auto& f : session.frames) {
+        if (f.contains("id") && f["id"].is_number_integer()) {
+            by_id[f["id"].get<int>()] = f;
+        }
+    }
+    return by_id;
+}
+
+void expect_session_serves_only_info_and_search(const McpSession& session) {
+    ASSERT_EQ(session.exit_code, 0) << session.stderr_text;
+    auto by_id = frames_by_id(session);
+
+    ASSERT_TRUE(by_id.count(2)) << session.stderr_text;
+    std::vector<std::string> listed;
+    for (const auto& t : by_id[2]["result"]["tools"]) {
+        listed.push_back(t["name"].get<std::string>());
+        EXPECT_TRUE(t.contains("inputSchema")) << t.dump();
+    }
+    EXPECT_EQ(listed, (std::vector<std::string>{"info", "search"}));
+
+    ASSERT_TRUE(by_id.count(3)) << session.stderr_text;
+    ASSERT_TRUE(by_id[3].contains("error")) << by_id[3].dump();
+    EXPECT_EQ(by_id[3]["error"]["code"].get<int>(), -32602);
+    const auto message = by_id[3]["error"]["message"].get<std::string>();
+    EXPECT_NE(message.find("browse_file"), std::string::npos) << message;
+    EXPECT_NE(message.find("--tools"), std::string::npos) << message;
+
+    ASSERT_TRUE(by_id.count(4)) << session.stderr_text;
+    ASSERT_TRUE(by_id[4].contains("result")) << by_id[4].dump();
+    EXPECT_FALSE(by_id[4]["result"].value("isError", false));
+}
+
+void expect_unknown_tool_refused_at_startup(const McpSession& session) {
+    EXPECT_NE(session.exit_code, 0);
+    EXPECT_TRUE(session.frames.empty()) << "a refused --tools must not serve";
+    // Names the offender and lists what does exist, so the caller can fix it.
+    EXPECT_NE(session.stderr_text.find("nope"), std::string::npos)
+        << session.stderr_text;
+    EXPECT_NE(session.stderr_text.find("callers"), std::string::npos)
+        << session.stderr_text;
+}
+
+TEST_F(CliMcpToolsTest, NarrowsListAndCallsInProcess) {
+    expect_session_serves_only_info_and_search(
+        run_session(in_process_args(" search , info "), narrowing_requests()));
+}
+
+TEST_F(CliMcpToolsTest, NarrowsListAndCallsOverTheBridge) {
+    expect_session_serves_only_info_and_search(
+        run_session(bridge_args("search,info"), narrowing_requests()));
+}
+
+TEST_F(CliMcpToolsTest, UnknownToolNameFailsAtStartupInProcess) {
+    expect_unknown_tool_refused_at_startup(
+        run_session(in_process_args("search,nope"), narrowing_requests()));
+}
+
+TEST_F(CliMcpToolsTest, UnknownToolNameFailsAtStartupOverTheBridge) {
+    expect_unknown_tool_refused_at_startup(
+        run_session(bridge_args("search,nope"), narrowing_requests()));
+}
+
+// The MCP handshake must never wait on the corpus: a client gives up on a
+// server whose `initialize` outlives its connect deadline. The in-process path
+// already answers it before indexing; the default bridge path waited for the
+// spawned server's whole index build first, and then held every frame behind
+// a tool call that was itself waiting on the index, liveness pings included. LCI_DEBUG_INDEX_DELAY_MS holds the
+// spawned server's build back, so the window is wide and deterministic; the
+// tool call that follows must still wait the index out and answer from it.
+TEST_F(CliMcpToolsTest, BridgeAnswersInitializeBeforeTheIndexIsReady) {
+    constexpr int kIndexDelayMs = 6000;
+    const auto stdin_path = io_dir / "stdin_handshake.jsonl";
+    const auto stderr_path = io_dir / "stderr_handshake.txt";
+    {
+        std::ofstream in(stdin_path);
+        in << mcp_request(1, "initialize", {{"protocolVersion", "2025-06-18"}})
+                  .dump()
+           << '\n';
+        in << mcp_request(2, "tools/call",
+                          {{"name", "search"},
+                           {"arguments", {{"pattern", "alpha"}}}})
+                  .dump()
+           << '\n';
+        // A liveness ping sent while the tool call still waits on the index.
+        in << mcp_request(3, "ping", nlohmann::json::object()).dump() << '\n';
+    }
+    const std::string command =
+        "XDG_CONFIG_HOME=/nonexistent/lci-test-xdg LCI_DEBUG_INDEX_DELAY_MS=" +
+        std::to_string(kIndexDelayMs) + " " + shell_quote(lci_bin.string()) +
+        " mcp -r " + shell_quote(root.string()) + " < " +
+        shell_quote(stdin_path.string()) + " 2> " +
+        shell_quote(stderr_path.string());
+
+    const auto started = std::chrono::steady_clock::now();
+    FILE* pipe = ::popen(command.c_str(), "r");
+    ASSERT_NE(pipe, nullptr);
+    std::map<int, nlohmann::json> by_id;
+    std::map<int, long long> answered_ms;
+    std::array<char, 1 << 16> line{};
+    while (std::fgets(line.data(), static_cast<int>(line.size()), pipe)) {
+        const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                            std::chrono::steady_clock::now() - started)
+                            .count();
+        auto frame = nlohmann::json::parse(line.data(), nullptr, false);
+        if (frame.is_object() && frame.contains("id") &&
+            frame["id"].is_number_integer()) {
+            by_id[frame["id"].get<int>()] = frame;
+            answered_ms[frame["id"].get<int>()] = ms;
+        }
+    }
+    ::pclose(pipe);
+    std::ifstream err(stderr_path);
+    const std::string stderr_text{std::istreambuf_iterator<char>(err), {}};
+    ASSERT_EQ(stderr_text.find("falling back"), std::string::npos)
+        << stderr_text;
+
+    ASSERT_TRUE(by_id.count(1)) << stderr_text;
+    EXPECT_TRUE(by_id[1].contains("result")) << by_id[1].dump();
+    EXPECT_LT(answered_ms[1], kIndexDelayMs - 2000)
+        << "initialize waited for the index build; stderr: " << stderr_text;
+
+    ASSERT_TRUE(by_id.count(2)) << stderr_text;
+    ASSERT_TRUE(by_id[2].contains("result")) << by_id[2].dump();
+    EXPECT_FALSE(by_id[2]["result"].value("isError", false))
+        << by_id[2].dump();
+    EXPECT_NE(by_id[2].dump().find("alpha"), std::string::npos)
+        << "the tool call must answer from the finished index: "
+        << by_id[2].dump();
+
+    ASSERT_TRUE(by_id.count(3)) << stderr_text;
+    EXPECT_TRUE(by_id[3].contains("result")) << by_id[3].dump();
+    EXPECT_LT(answered_ms[3], kIndexDelayMs - 2000)
+        << "the ping queued behind a tool call waiting on the index";
+}
+
+// An empty allowlist would serve nothing; "every tool" is spelled by leaving
+// --tools out. Both an empty value and an empty name inside a list refuse.
+TEST_F(CliMcpToolsTest, EmptyToolsValueOrNameIsRefused) {
+    for (const std::string spec : {"", " ", "search,,info", "search,"}) {
+        auto session = run_session(in_process_args(spec), narrowing_requests());
+        EXPECT_NE(session.exit_code, 0) << "spec '" << spec << "'";
+        EXPECT_TRUE(session.frames.empty()) << "spec '" << spec << "'";
+        EXPECT_NE(session.stderr_text.find("--tools"), std::string::npos)
+            << "spec '" << spec << "': " << session.stderr_text;
+    }
+}
+
+// `info` describes the session, not the binary: its overview lists only the
+// served tools, and help for a tool the session does not serve answers the
+// same unknown-tool error a call to it would.
+std::vector<nlohmann::json> info_requests() {
+    auto info_call = [](int id, nlohmann::json arguments) {
+        return mcp_request(id, "tools/call",
+                           {{"name", "info"}, {"arguments", std::move(arguments)}});
+    };
+    return {
+        mcp_request(1, "initialize", {{"protocolVersion", "2025-06-18"}}),
+        {{"jsonrpc", "2.0"}, {"method", "notifications/initialized"}},
+        info_call(2, nlohmann::json::object()),
+        info_call(3, {{"tool", "browse_file"}}),
+        info_call(4, {{"tool", "files"}}),  // historic alias of find_files
+        info_call(5, {{"tool", "search"}}),
+        info_call(6, {{"tool", "version"}}),
+    };
+}
+
+void expect_info_describes_only_info_and_search(const McpSession& session) {
+    ASSERT_EQ(session.exit_code, 0) << session.stderr_text;
+    auto by_id = frames_by_id(session);
+
+    ASSERT_TRUE(by_id.count(2)) << session.stderr_text;
+    ASSERT_TRUE(by_id[2].contains("result")) << by_id[2].dump();
+    auto overview = nlohmann::json::parse(
+        by_id[2]["result"]["content"][0]["text"].get<std::string>());
+    std::vector<std::string> listed;
+    for (const auto& entry : overview["available_tools"]) {
+        const auto text = entry.get<std::string>();
+        listed.push_back(text.substr(0, text.find(' ')));
+    }
+    EXPECT_EQ(listed, (std::vector<std::string>{"search", "info"}))
+        << overview.dump();
+
+    for (int refused : {3, 4}) {
+        ASSERT_TRUE(by_id.count(refused)) << session.stderr_text;
+        ASSERT_TRUE(by_id[refused].contains("error")) << by_id[refused].dump();
+        EXPECT_EQ(by_id[refused]["error"]["code"].get<int>(), -32602);
+        EXPECT_NE(by_id[refused]["error"]["message"].get<std::string>().find(
+                      "--tools"),
+                  std::string::npos)
+            << by_id[refused].dump();
+    }
+
+    for (int served : {5, 6}) {
+        ASSERT_TRUE(by_id.count(served)) << session.stderr_text;
+        ASSERT_TRUE(by_id[served].contains("result")) << by_id[served].dump();
+        EXPECT_FALSE(by_id[served]["result"].value("isError", false));
+    }
+}
+
+TEST_F(CliMcpToolsTest, InfoDescribesOnlyServedToolsInProcess) {
+    expect_info_describes_only_info_and_search(
+        run_session(in_process_args("search,info"), info_requests()));
+}
+
+TEST_F(CliMcpToolsTest, InfoDescribesOnlyServedToolsOverTheBridge) {
+    expect_info_describes_only_info_and_search(
+        run_session(bridge_args("search,info"), info_requests()));
+}
+
+TEST_F(CliMcpToolsTest, WithoutToolsFlagEveryToolIsServed) {
+    auto session = run_session(
+        {"mcp", "--include", "*.cpp", "-r", root.string()},
+        {mcp_request(2, "tools/list")});
+    ASSERT_EQ(session.exit_code, 0) << session.stderr_text;
+    auto by_id = frames_by_id(session);
+    ASSERT_TRUE(by_id.count(2)) << session.stderr_text;
+    std::set<std::string> listed;
+    for (const auto& t : by_id[2]["result"]["tools"]) {
+        listed.insert(t["name"].get<std::string>());
+    }
+    EXPECT_TRUE(listed.count("browse_file"));
+    EXPECT_TRUE(listed.count("callers"));
+    EXPECT_TRUE(listed.count("search"));
+}
+
+// An --include/--exclude regex that does not compile used to print a
+// warning and return every row unfiltered with exit 0: a script asking for
+// "only src/" got the whole repo and no failure to notice.
+TEST(CliPathFilterTest, InvalidPathRegexFailsTheCommand) {
+    namespace fs = std::filesystem;
+    const auto lci_bin = lci::test::lci_binary_path();
+    ASSERT_TRUE(fs::exists(lci_bin)) << lci_bin;
+    const auto root = lci::test::unique_temp_dir("lci_bad_path_re_");
+    fs::create_directories(root);
+    write_corpus_file(root, "src/alpha.cpp", "int needle_here = 1;\n");
+
+    struct Case {
+        std::vector<std::string> args;
+        std::string flag;
+    };
+    const std::vector<Case> cases = {
+        {{"search", "needle_here", "--include", "(", "-r", root.string()},
+         "--include"},
+        {{"search", "needle_here", "--exclude", "(", "-r", root.string()},
+         "--exclude"},
+        {{"grep", "needle_here", "--exclude", "(", "-r", root.string()},
+         "--exclude"},
+    };
+    for (const auto& c : cases) {
+        std::string out;
+        const int code = run_cli_merged(lci_bin, c.args, out);
+        EXPECT_NE(code, 0) << c.args[0] << " " << c.flag << "\n" << out;
+        EXPECT_NE(out.find("invalid " + c.flag + " regex"), std::string::npos)
+            << out;
+        EXPECT_EQ(out.find("src/alpha.cpp"), std::string::npos)
+            << "no unfiltered rows\n" << out;
+    }
+
+    shutdown_lci_server(lci_bin, root);
+    std::error_code ec;
+    fs::remove_all(root, ec);
+}
+// `lci grep` asked the server for -n rows (500 without it) and only then
+// filtered and counted them: wrong counts, missing files, false "0 matches".
+TEST(CliGrepLimitTest, FiltersAndCountsSeeEveryMatch) {
+    namespace fs = std::filesystem;
+    const auto lci_bin = lci::test::lci_binary_path();
+    ASSERT_TRUE(fs::exists(lci_bin)) << lci_bin;
+    const auto root = lci::test::unique_temp_dir("lci_grep_limit_");
+    fs::create_directories(root);
+    std::string many;
+    for (int i = 0; i < 700; ++i) {
+        many += "int needle_here_" + std::to_string(i) + " = 1;\n";
+    }
+    write_corpus_file(root, "big_test.cpp", many);
+    write_corpus_file(root, "other_test.cpp", many);
+    write_corpus_file(root, "alpha.cpp", "int needle_here_alpha = 1;\n");
+    write_corpus_file(root, "beta.cpp",
+                      "int beta_token = 1;\n// a comment\nint kept_line = 2;\n");
+
+    auto grep = [&](std::vector<std::string> flags) {
+        std::vector<std::string> args = {"grep", "needle_here"};
+        args.insert(args.end(), flags.begin(), flags.end());
+        args.insert(args.end(), {"-r", root.string()});
+        std::string out;
+        EXPECT_EQ(run_cli_merged(lci_bin, args, out), 0) << out;
+        return out;
+    };
+    auto has = [](const std::string& out, const std::string& text) {
+        return out.find(text) != std::string::npos;
+    };
+
+    std::string out = grep({"-c"});
+    EXPECT_TRUE(has(out, "big_test.cpp: 700")) << out;
+    EXPECT_TRUE(has(out, "other_test.cpp: 700")) << out;
+    EXPECT_TRUE(has(out, "alpha.cpp: 1")) << out;
+
+    out = grep({"-l", "-n", "2"});
+    EXPECT_TRUE(has(out, "only the first 2 files are shown")) << out;
+
+    // The filters leave one match, wherever it stands among all of them.
+    for (const std::vector<std::string>& flags :
+         {std::vector<std::string>{"--exclude-tests", "-n", "1"},
+          {"--exclude", "_test", "-n", "1"},
+          {"-M", "1", "-l", "-n", "0"}}) {
+        out = grep(flags);
+        EXPECT_TRUE(has(out, "alpha.cpp")) << out;
+        EXPECT_FALSE(has(out, "there are more")) << out;
+    }
 
     // A cut list says so.
     out = grep({"-n", "5"});
@@ -3407,6 +4741,26 @@ class SearchFlagEffectTest : public ::testing::Test {
     EXPECT_FALSE(has(out, "there are more")) << out;
     out = grep({"-n", "0"});
     EXPECT_TRUE(has(out, "Found 1401 matches")) << out;
+
+    // Inverted, a line is out when the expression matches it.
+    EXPECT_EQ(run_cli_merged(lci_bin,
+                             {"grep", "needle_here_[1-9]", "-E", "-v", "-n",
+                              "0", "-r", root.string()},
+                             out),
+              0)
+        << out;
+    EXPECT_TRUE(has(out, "needle_here_0 ")) << out;
+    EXPECT_FALSE(has(out, "needle_here_1 ")) << out;
+
+    // A comment does not use up the share of its file.
+    EXPECT_EQ(run_cli_merged(lci_bin,
+                             {"grep", "beta_token", "-v", "--exclude-comments",
+                              "-M", "1", "-r", root.string()},
+                             out),
+              0)
+        << out;
+    EXPECT_TRUE(has(out, "kept_line")) << out;
+
     EXPECT_EQ(run_cli_merged(lci_bin,
                              {"grep", "needle_here_1 =", "-v", "-n", "1", "-r",
                               root.string()},
