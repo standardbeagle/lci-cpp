@@ -41,15 +41,17 @@ jobs:
     # Hard ceiling so a hung step (e.g. a wedged vcpkg/dep download) can never
     # occupy the self-hosted runner indefinitely — GitHub kills the job and
     # frees the runner. A cold leg (no vcpkg archives, no fetched deps, a
-    # cold ccache) builds ~350 steps from scratch on the runner's six booked
+    # cold ccache) builds ~350 steps from scratch on the runner's three booked
     # cores; the instrumented legs run the whole suite at two jobs and need more.
     timeout-minutes: ${{ matrix.timeout_minutes || 120 }}
     # Cap parallelism: this self-hosted runner's 12 cores share a memory-capped
-    # WSL VM; an uncapped `--parallel` compile spiked RAM and froze the VM. 6
-    # halves peak memory. cmake/ctest honor these when --parallel has no number.
+    # WSL VM; an uncapped `--parallel` compile spiked RAM and froze the VM. 3 is
+    # what a job books there: jobs that asked for more waited their whole budget
+    # for room and failed before a step ran. cmake/ctest honor these when
+    # --parallel has no number.
     env:
-      CMAKE_BUILD_PARALLEL_LEVEL: "6"
-      CTEST_PARALLEL_LEVEL: "6"
+      CMAKE_BUILD_PARALLEL_LEVEL: "3"
+      CTEST_PARALLEL_LEVEL: "3"
     strategy:
       fail-fast: false
       matrix:
@@ -220,8 +222,8 @@ jobs:
     timeout-minutes: 120
     # Cap parallelism on the shared self-hosted runner — see the linux job.
     env:
-      CMAKE_BUILD_PARALLEL_LEVEL: "6"
-      CTEST_PARALLEL_LEVEL: "6"
+      CMAKE_BUILD_PARALLEL_LEVEL: "3"
+      CTEST_PARALLEL_LEVEL: "3"
     name: windows msvc / release
     steps:
       - uses: actions/checkout@v4
@@ -428,8 +430,8 @@ jobs:
     timeout-minutes: 60
     # Cap parallelism on the shared self-hosted runner — see the linux job.
     env:
-      CMAKE_BUILD_PARALLEL_LEVEL: "6"
-      CTEST_PARALLEL_LEVEL: "6"
+      CMAKE_BUILD_PARALLEL_LEVEL: "3"
+      CTEST_PARALLEL_LEVEL: "3"
     name: benchmarks
     steps:
       - uses: actions/checkout@v4
