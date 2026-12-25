@@ -429,7 +429,9 @@ jobs:
     # 1.5-5x).
     needs: linux
     runs-on: [self-hosted, linux, lci-linux]
-    timeout-minutes: 60
+    # The wait for room on the runner (up to 45 minutes) and for a quiet machine
+    # (up to 10) count too, and the build has three threads.
+    timeout-minutes: 120
     # Cap parallelism on the shared self-hosted runner — see the linux job.
     env:
       CMAKE_BUILD_PARALLEL_LEVEL: "3"
