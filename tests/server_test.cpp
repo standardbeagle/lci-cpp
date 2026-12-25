@@ -2565,6 +2565,17 @@ TEST(FailedBuildTest, AReindexThatThrowsHalfWayIsNotServed) {
     ASSERT_TRUE(res);
     EXPECT_EQ(res->status, 503);
 
+    // Nor when an engine is published over it: the engine is withdrawn only
+    // after the build's thread has seen the failure, and the owner of an
+    // in-process index may publish its own at that moment.
+    SearchEngine late(server.index());
+    server.set_search_engine(&late);
+    EXPECT_FALSE(server.is_ready());
+    res = cli.Post("/search", R"({"pattern":"Kept"})", "application/json");
+    ASSERT_TRUE(res);
+    EXPECT_EQ(res->status, 503);
+    EXPECT_NE(res->body.find("out of memory"), std::string::npos) << res->body;
+
     ASSERT_TRUE(cli.Post("/reindex", "{}", "application/json"));
     ASSERT_TRUE(wait_until([&] { return server.is_ready(); },
                            std::chrono::milliseconds(20000)));
@@ -2573,6 +2584,81 @@ TEST(FailedBuildTest, AReindexThatThrowsHalfWayIsNotServed) {
     ASSERT_TRUE(res);
     EXPECT_EQ(res->status, 200);
     EXPECT_NE(res->body.find("a.go"), std::string::npos);
+    EXPECT_TRUE(server.shutdown());
+}
+
+// The old generation stays readable until a reindex commits, so nothing may be
+// refused while it writes the new one.
+TEST(FailedBuildTest, AnOrdinaryReindexInterruptsNobody) {
+    TempDir tmp;
+    tmp.write_file("a.go", "package main\nfunc Kept() {}\n");
+    Config config;
+    config.project.root = tmp.path().string();
+    config.index.watch_mode = false;
+    IndexServer server(config);
+    server.set_socket_path(test::next_test_server_address());
+    ASSERT_TRUE(server.start());
+    ASSERT_TRUE(wait_until([&] { return server.is_ready(); },
+                           std::chrono::milliseconds(20000)));
+
+    std::atomic<bool> writing{false};
+    std::atomic<bool> go_on{false};
+    server.index().set_build_step_hook([&](MasterIndex::BuildStep step) {
+        if (step != MasterIndex::BuildStep::Committing) return;
+        writing.store(true);
+        (void)wait_until([&] { return go_on.load(); },
+                         std::chrono::milliseconds(20000));
+    });
+    auto cli = test::make_test_http_client(server.socket_path());
+    ASSERT_TRUE(cli.Post("/reindex", "{}", "application/json"));
+    ASSERT_TRUE(wait_until([&] { return writing.load(); },
+                           std::chrono::milliseconds(20000)));
+    std::string error;
+    EXPECT_TRUE(server.index_is_whole(error)) << error;
+    auto res = cli.Post("/search", R"({"pattern":"Kept"})", "application/json");
+    go_on.store(true);
+    ASSERT_TRUE(res);
+    EXPECT_EQ(res->status, 200) << res->body;
+    EXPECT_TRUE(wait_until([&] { return server.is_ready(); },
+                           std::chrono::milliseconds(20000)));
+    EXPECT_TRUE(server.shutdown());
+}
+
+// A /reindex stops the first build of an in-process owner. That build then
+// reports itself as failed, on a thread the server cannot join.
+TEST(FailedBuildTest, AReplacedFirstBuildDoesNotReportForItsSuccessor) {
+    TempDir tmp;
+    tmp.write_file("a.go", "package main\nfunc Kept() {}\n");
+    Config config;
+    config.project.root = tmp.path().string();
+    config.index.watch_mode = false;
+    MasterIndex index(config);
+    IndexServer server(config, index, nullptr);
+    server.set_socket_path(test::next_test_server_address());
+    std::atomic<bool> scanning{false};
+    std::atomic<bool> go_on{false};
+    index.set_build_step_hook([&](MasterIndex::BuildStep step) {
+        if (step != MasterIndex::BuildStep::Scanning) return;
+        scanning.store(true);
+        (void)wait_until([&] { return go_on.load(); },
+                         std::chrono::milliseconds(20000));
+    });
+    ASSERT_TRUE(server.start());
+    auto cli = test::make_test_http_client(server.socket_path());
+    ASSERT_TRUE(cli.Post("/reindex", "{}", "application/json"));
+    ASSERT_TRUE(wait_until([&] { return scanning.load(); },
+                           std::chrono::milliseconds(20000)));
+
+    server.report_first_build_failure("index cancelled");
+    EXPECT_TRUE(server.index_error().empty()) << server.index_error();
+    auto status = cli.Get("/status");
+    go_on.store(true);
+    ASSERT_TRUE(status);
+    EXPECT_TRUE(nlohmann::json::parse(status->body).value("indexing_active",
+                                                          false))
+        << status->body;
+    EXPECT_TRUE(wait_until([&] { return server.is_ready(); },
+                           std::chrono::milliseconds(20000)));
     EXPECT_TRUE(server.shutdown());
 }
 

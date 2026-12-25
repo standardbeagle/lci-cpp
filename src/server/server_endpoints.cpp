@@ -142,7 +142,7 @@ void IndexServer::handle_ping(const httplib::Request& /*req*/,
 void IndexServer::handle_status(const httplib::Request& /*req*/,
                                  httplib::Response& res) {
     bool active = indexing_active_.load(std::memory_order_acquire);
-    const bool ready = engine_published();
+    const bool ready = serving();
 
     int fc = 0;
     int sc = 0;

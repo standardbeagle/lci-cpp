@@ -1,0 +1,50 @@
+// A build that breaks off while it writes the new generation (out of memory) publishes what it has:
+// a mix of two generations. A query may read the old generation while the build writes, and none may
+// start on the mix.
+//
+// UNPROTECTED on purpose: the mix is published first and marked afterwards. Must break the invariant.
+model "half-written-index-race"
+fixture "server-with-a-reindex-running"
+
+actor "server" role="server"
+
+machine "Index" {
+    state "Writing" initial=#true observe="answers from the old generation while the new one is written"
+    state "Unmarked" observe="a mix of two generations, and nothing says so"
+    state "Broken" terminal=#true observe="a mix of two generations, marked incomplete"
+    state "New" terminal=#true observe="answers from the new generation"
+    instance "index"
+
+    action "commit" environment=#true description="the build succeeds" {
+        move from="Writing" to="New"
+        roles "server"
+    }
+    action "break-off" environment=#true description="the build throws and what was written is published" {
+        move from="Writing" to="Unmarked"
+        roles "server"
+    }
+    action "mark" environment=#true description="the build's thread sees the failure" {
+        move from="Unmarked" to="Broken"
+        roles "server"
+    }
+}
+
+machine "Query" {
+    state "Waiting" initial=#true terminal=#true observe="has not been let in"
+    state "OnOneGeneration" terminal=#true observe="was let in and reads one generation"
+    state "OnTheMix" terminal=#true observe="was let in and reads the mix"
+    instance "query"
+
+    action "ask" environment=#true description="let in: the index is not marked" {
+        move from="Waiting" to="OnOneGeneration"
+        roles "server"
+        requires "index in (Writing, New)" bound=#true
+    }
+    action "ask-of-the-mix" environment=#true description="let in: the index is not marked yet" {
+        move from="Waiting" to="OnTheMix"
+        roles "server"
+        requires "index is Unmarked" bound=#true
+    }
+}
+
+invariant "no-query-starts-on-a-mix" "query in (Waiting, OnOneGeneration)"

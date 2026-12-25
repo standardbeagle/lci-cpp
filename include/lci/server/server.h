@@ -406,8 +406,7 @@ class IndexServer {
     /// True once the index is built and the search engine is published
     /// (the same condition /status reports as ready).
     bool is_ready() const {
-        return engine_published() &&
-               !indexing_active_.load(std::memory_order_acquire);
+        return serving() && !indexing_active_.load(std::memory_order_acquire);
     }
 
     /// Why the last index build failed, with no index to serve instead.
@@ -418,6 +417,11 @@ class IndexServer {
     /// Reports the failed build of an externally-managed index, whose owner
     /// builds it (set_search_engine reports the successful one).
     void set_index_error(std::string reason);
+
+    /// The same for the first build of an in-process owner, which runs on the
+    /// owner's thread: ignored once a /reindex has taken that build's place,
+    /// whose own outcome counts.
+    void report_first_build_failure(std::string reason);
 
     /// False, with the reason, when a failed build left the index a mix of two
     /// generations. For readers that go to it without the engine (MCP).
@@ -485,6 +489,13 @@ class IndexServer {
         return search_engine_.load(std::memory_order_acquire) != nullptr;
     }
     void publish_engine(std::shared_ptr<SearchEngine> engine);
+
+    /// An engine is there and what it reads is one generation. An engine alone
+    /// is not enough: a build that breaks off publishes what it has written
+    /// before its thread can withdraw the engine.
+    bool serving() const {
+        return engine_published() && !indexer_->incomplete();
+    }
 
     /// Runs a build of indexer_. False when it failed, with `error` saying why.
     /// An exception is such a failure: the build runs on its own thread, where
