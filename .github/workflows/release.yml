@@ -282,6 +282,11 @@ jobs:
     timeout-minutes: 30
     name: publish
     steps:
+      - name: Only on GitHub's machines
+        if: runner.environment != 'github-hosted'
+        run: |
+          echo "::error::A job that can publish runs on GitHub's machines only."
+          exit 1
       - uses: actions/checkout@v4
 
       - name: Download all artifacts
