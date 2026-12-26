@@ -122,11 +122,8 @@ def current_load() -> float | None:
         return None  # platform without loadavg — gate normally
 
 
-def cmd_check(baseline: dict, current: dict, threshold: float,
-              max_load: float) -> None:
-    if baseline.get("format") != BASELINE_FORMAT:
-        fail(f"baseline format {baseline.get('format')} != {BASELINE_FORMAT}", code=2)
-
+def check_load(max_load: float) -> tuple[bool, float | None]:
+    """Whether the machine is quiet enough to judge, and its load."""
     load = current_load()
     gate_active = load is None or load <= max_load
     if not gate_active:
@@ -145,10 +142,17 @@ def cmd_check(baseline: dict, current: dict, threshold: float,
             # otherwise a green job reads as "no regression".
             print(f"::warning title=bench_gate skipped::load {load:.2f} > "
                   f"{max_load:.2f}; regressions were not enforced")
+    return gate_active, load
 
-    base = baseline["benchmarks"]
-    cur = extract_times_ns(current)
 
+def stored_times(baseline: dict) -> dict:
+    if baseline.get("format") != BASELINE_FORMAT:
+        fail(f"baseline format {baseline.get('format')} != {BASELINE_FORMAT}", code=2)
+    return baseline["benchmarks"]
+
+
+def check_names(base: dict, cur: dict) -> None:
+    """Fail unless the run has exactly the benchmarks of the baseline."""
     missing = sorted(set(base) - set(cur))
     added = sorted(set(cur) - set(base))
     if missing:
@@ -163,6 +167,14 @@ def cmd_check(baseline: dict, current: dict, threshold: float,
             "--update on the runner and commit the baseline):\n  "
             + "\n  ".join(added)
         )
+
+
+def cmd_check(baseline: dict, current: dict, threshold: float,
+              max_load: float) -> None:
+    base = stored_times(baseline)
+    gate_active, load = check_load(max_load)
+    cur = extract_times_ns(current)
+    check_names(base, cur)
 
     regressions = []
     improvements = []

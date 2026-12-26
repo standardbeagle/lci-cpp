@@ -44,8 +44,8 @@ jobs:
     # builds the vcpkg ports, the fetched deps and ~350 steps from scratch; the
     # instrumented legs run the whole suite at two jobs and need more.
     timeout-minutes: ${{ matrix.timeout_minutes || 120 }}
-    # The machine has 4 cores and 16 GB. cmake/ctest honor these when --parallel
-    # has no number.
+    # The machine has 4 cores and 16 GB. cmake --build honors this only without
+    # --parallel: with a bare --parallel the build tool takes its own default.
     env:
       CMAKE_BUILD_PARALLEL_LEVEL: "4"
       CTEST_PARALLEL_LEVEL: "4"
@@ -130,7 +130,7 @@ jobs:
 
       - name: Build
         if: ${{ !matrix.main_only || github.ref == 'refs/heads/main' }}
-        run: cmake --build build/${{ matrix.preset }} --parallel
+        run: cmake --build build/${{ matrix.preset }}
 
       - name: Test
         if: ${{ !matrix.main_only || github.ref == 'refs/heads/main' }}
@@ -188,7 +188,7 @@ jobs:
 
       - name: Build diff-engine unit tests
         if: matrix.preset == 'release'
-        run: cmake --build build/release --target parity_unit_tests --parallel
+        run: cmake --build build/release --target parity_unit_tests
 
       - name: Prep test corpora
         if: matrix.preset == 'release'
@@ -375,18 +375,20 @@ jobs:
         run: ./build/release/tests/lci_tests
 
   # ---------------------------------------------------------------------------
-  # Benchmarks — self-hosted Linux, main only. Numbers go to the job log; no
-  # artifact upload (was retention 30 — pure GH storage).
+  # Benchmarks — self-hosted Linux, main only. This commit against the previous
+  # one and the last release, built and measured in the same job: times stored
+  # on another day said more about the machine than about the code. Numbers go
+  # to the job log; no artifact upload (was retention 30 — pure GH storage).
   # ---------------------------------------------------------------------------
   benchmarks:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    # Our own machine, not GitHub's: the gate compares wall-clock times with a
-    # baseline measured there. Only a commit whose Linux legs passed is measured.
+    # Our own machine, not GitHub's: wall-clock times need one that does nothing
+    # else meanwhile. Only a commit whose Linux legs passed is measured.
     needs: linux
     runs-on: [self-hosted, linux, lci-linux]
     # The wait for room on the runner (up to 45 minutes) and for a quiet machine
-    # (up to 10) count too, and the build has three threads.
-    timeout-minutes: 120
+    # (up to 10) count too, and the three builds have three threads.
+    timeout-minutes: 180
     # Cap parallelism on the shared self-hosted runner: 3 cores is what a job
     # books there, and jobs that asked for more waited for room until they failed.
     env:
@@ -394,7 +396,10 @@ jobs:
       CTEST_PARALLEL_LEVEL: "3"
     name: benchmarks
     steps:
+      # The whole history with its tags: earlier commits are built too.
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Set up vcpkg
         uses: lukka/run-vcpkg@v11
@@ -411,17 +416,29 @@ jobs:
           echo "VCPKG_BINARY_SOURCES=clear;files,$archives,readwrite" >> "$GITHUB_ENV"
           echo "LCI_DEPS_DIR=${{ runner.tool_cache }}/lci-cpp/deps" >> "$GITHUB_ENV"
 
-      - name: Configure
+      # The previous commit and this one share a clone, so the second build only
+      # builds what changed. The release gets its own clone and dependencies.
+      - name: Build benchmarks
         env:
           CC: gcc-13
           CXX: g++-13
+          BEFORE: ${{ github.event.before }}
         run: |
-          cmake --preset release \
-            -G Ninja \
-            -DFETCHCONTENT_BASE_DIR=$LCI_DEPS_DIR/release-gcc-13 \
-            -DCMAKE_C_COMPILER_LAUNCHER=ccache \
-            -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
-            -DCMAKE_TOOLCHAIN_FILE=$VCPKG_ROOT/scripts/buildsystems/vcpkg.cmake
+          release=$(git describe --tags --abbrev=0 --match 'v*' "$BEFORE")
+          bench="$RUNNER_TEMP/bench"
+          mkdir -p "$bench"
+          build() { # <clone> <dependencies> <commit> <program>
+            scripts/bench_build.sh "$bench/$1" "$3" "$bench/bin/$4" \
+              -G Ninja \
+              -DFETCHCONTENT_BASE_DIR="$2" \
+              -DCMAKE_C_COMPILER_LAUNCHER=ccache \
+              -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
+              -DCMAKE_TOOLCHAIN_FILE="$VCPKG_ROOT/scripts/buildsystems/vcpkg.cmake"
+          }
+          build release "$bench/deps-release" "$release" "$release"
+          build main "$LCI_DEPS_DIR/release-gcc-13" "$BEFORE" previous
+          build main "$LCI_DEPS_DIR/release-gcc-13" "$GITHUB_SHA" current
+          echo "BENCH_RELEASE=$release" >> "$GITHUB_ENV"
 
       - name: Dump vcpkg logs on failure
         if: failure()
@@ -429,7 +446,7 @@ jobs:
         continue-on-error: true
         run: |
           echo "===== vcpkg-manifest-install.log ====="
-          cat build/release/vcpkg-manifest-install.log 2>/dev/null || true
+          cat "$RUNNER_TEMP"/bench/*/build/release/vcpkg-manifest-install.log 2>/dev/null || true
           for f in "$VCPKG_ROOT"/buildtrees/*/install-*-out.log \
                    "$VCPKG_ROOT"/buildtrees/*/config-*-out.log; do
             [ -f "$f" ] || continue
@@ -437,14 +454,10 @@ jobs:
             tail -n 200 "$f"
           done
 
-      - name: Build benchmarks
-        run: cmake --build build/release --target lci_benchmarks --parallel
-
       # Bounded quiet-down BEFORE the run: the runner is a shared dev box and
       # benchmarks executed under load fake regressions. Wait up to 10 min for
-      # loadavg < 2, then proceed either way. The pre-run load is snapshotted
-      # for the gate — the benchmark run itself inflates the 1-min average, so
-      # a post-run reading would demote the gate to informational every time.
+      # loadavg < 2, then proceed either way. The gate reads the load before its
+      # first round: above 2 it reports, but fails nothing.
       - name: Wait for quiet machine
         run: |
           for i in $(seq 1 20); do
@@ -453,30 +466,22 @@ jobs:
             echo "load $load too high, waiting (attempt $i/20)"
             sleep 30
           done
-          echo "BENCH_GATE_LOAD=$(cut -d' ' -f1 /proc/loadavg)" >> "$GITHUB_ENV"
 
       # RealProject benches are excluded: their corpora are untracked local
       # clones (scripts/add-real-projects.sh) that actions/checkout wipes, so
-      # on CI they can only error. The synthetic suite is gated against the
-      # checked-in baseline; regenerate it on this runner with
-      # scripts/bench_gate.py --update when benchmarks change.
-      - name: Run benchmarks
-        run: |
-          ./build/release/tests/lci_benchmarks \
-            --benchmark_filter=-RealProject \
-            --benchmark_repetitions=3 \
-            --benchmark_report_aggregates_only=true \
-            --benchmark_min_time=0.1s \
-            --benchmark_out=benchmark_results.json \
-            --benchmark_out_format=json
-
+      # on CI they can only error. The previous commit shows which change was
+      # slow; the release shows many small slowdowns that passed one by one.
+      # The stored baseline is only reported, but its list of names is enforced.
       - name: Perf regression gate
         run: |
-          python3 scripts/bench_gate.py \
-            --baseline tests/benchmarks/baseline/linux-x64.json \
-            --current benchmark_results.json \
+          python3 scripts/bench_compare.py \
+            --current "$RUNNER_TEMP/bench/bin/current" \
+            --against previous="$RUNNER_TEMP/bench/bin/previous" \
+            --against "$BENCH_RELEASE=$RUNNER_TEMP/bench/bin/$BENCH_RELEASE" \
+            --stored tests/benchmarks/baseline/linux-x64.json \
+            --out "$RUNNER_TEMP/bench/results" \
             --threshold 1.5
 
       - name: Reclaim build space
         if: always()
-        run: rm -rf build/release benchmark_results.json
+        run: rm -rf "$RUNNER_TEMP/bench"
