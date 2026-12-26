@@ -17,6 +17,9 @@ on:
   # merging to main — see the macos job's event-name guard below.
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 # Cancel superseded runs on the same PR ref. A force-push to a PR kills the
 # in-flight run instead of stacking a second full matrix. Never on main: the
 # ASan/TSan/benchmark legs run only there, and cancelling them on every
@@ -27,31 +30,25 @@ concurrency:
 
 jobs:
   # ---------------------------------------------------------------------------
-  # Linux — self-hosted (wsl-linux). $0 billed. Uses the host's persistent
-  # vcpkg + ccache dirs (survive across runs), so NO GitHub Actions cache is
-  # consumed. Tools (gcc-13, clang-18, ninja, ccache) are pre-installed on the
-  # host; the guard installs only if a reimage drops them.
+  # Linux — GitHub's machines. The self-hosted runner shares its host with other
+  # work, and these jobs waited there for room until they failed before a step
+  # ran. Every job starts on a clean machine: nothing persists between runs.
   # ---------------------------------------------------------------------------
   linux:
-    # workflow_dispatch is for validating the (billed) macOS leg only; the
-    # self-hosted Linux/Windows legs run on push + PR, so skip them on dispatch
-    # to avoid redundant runs hogging the runners.
+    # workflow_dispatch is for validating the macOS leg only; the Linux and
+    # Windows legs run on push + PR.
     if: github.event_name != 'workflow_dispatch'
-    runs-on: [self-hosted, linux, lci-linux]
-    # Hard ceiling so a hung step (e.g. a wedged vcpkg/dep download) can never
-    # occupy the self-hosted runner indefinitely — GitHub kills the job and
-    # frees the runner. A cold leg (no vcpkg archives, no fetched deps, a
-    # cold ccache) builds ~350 steps from scratch on the runner's three booked
-    # cores; the instrumented legs run the whole suite at two jobs and need more.
+    # 24.04 by name: it has gcc 13 and clang 18, and "latest" moves on.
+    runs-on: ubuntu-24.04
+    # Hard ceiling for a hung step (e.g. a wedged vcpkg/dep download). Every leg
+    # builds the vcpkg ports, the fetched deps and ~350 steps from scratch; the
+    # instrumented legs run the whole suite at two jobs and need more.
     timeout-minutes: ${{ matrix.timeout_minutes || 120 }}
-    # Cap parallelism: this self-hosted runner's 12 cores share a memory-capped
-    # WSL VM; an uncapped `--parallel` compile spiked RAM and froze the VM. 3 is
-    # what a job books there: jobs that asked for more waited their whole budget
-    # for room and failed before a step ran. cmake/ctest honor these when
-    # --parallel has no number.
+    # The machine has 4 cores and 16 GB. cmake/ctest honor these when --parallel
+    # has no number.
     env:
-      CMAKE_BUILD_PARALLEL_LEVEL: "3"
-      CTEST_PARALLEL_LEVEL: "3"
+      CMAKE_BUILD_PARALLEL_LEVEL: "4"
+      CTEST_PARALLEL_LEVEL: "4"
     strategy:
       fail-fast: false
       matrix:
@@ -84,8 +81,7 @@ jobs:
       # Sanitizer runtimes predate this kernel's 32-bit mmap ASLR entropy:
       # every TSan binary aborts at startup ("unexpected memory mapping"),
       # including configure-time probes and gtest discovery. 28 bits is the
-      # documented ceiling sanitizers handle; resets on host reboot, so
-      # re-apply per run.
+      # documented ceiling sanitizers handle.
       - name: Kernel ASLR compat for sanitizers
         if: ${{ matrix.preset == 'tsan' || matrix.preset == 'sanitizer' }}
         run: sudo sysctl -w vm.mmap_rnd_bits=28
@@ -94,18 +90,11 @@ jobs:
         uses: lukka/run-vcpkg@v11
         with:
           vcpkgGitCommitId: "f3e10653cc27d62a37a3763cd84b38bca07c6075"
-          # Kept on the runner: under the checkout, which every job wipes, each
-          # leg cloned vcpkg's whole history again, and one dropped connection
-          # failed the job. A clone already at this commit is used as it is.
           vcpkgDirectory: ${{ runner.tool_cache }}/lci-cpp/vcpkg
 
-      # Persistent caches on the self-hosted runner, outside the checkout
-      # (actions/checkout's clean wipes untracked dirs, so a .deps-* under the
-      # workspace was re-cloned every job). run-vcpkg exports
-      # VCPKG_BINARY_SOURCES=clear;x-gha,readwrite, a backend vcpkg has
-      # removed: with it every leg rebuilt all 12 ports (~11 min). A files
-      # provider under the runner's tool cache keeps the built archives.
-      - name: Persistent vcpkg archives and fetched deps
+      # run-vcpkg exports VCPKG_BINARY_SOURCES=clear;x-gha,readwrite, a backend
+      # vcpkg has removed; a files provider takes its place.
+      - name: vcpkg archives and fetched deps
         run: |
           archives="${{ runner.tool_cache }}/lci-cpp/vcpkg-archives"
           mkdir -p "$archives"
@@ -147,25 +136,34 @@ jobs:
         if: ${{ !matrix.main_only || github.ref == 'refs/heads/main' }}
         env:
           # ASan self-aborts a runaway test at this RSS instead of ballooning
-          # the shared WSL runner's VM until it freezes. Non-ASan presets ignore it.
+          # the machine until it freezes. Non-ASan presets ignore it.
           ASAN_OPTIONS: "hard_rss_limit_mb=6144:allocator_may_return_null=1"
         run: |
           # Instrumented (ASan/TSan/MSan) tests use several GB each; cap their
           # concurrency far below the compile level so parallel instrumented
-          # processes can't exhaust the VM. Other presets use the normal level.
+          # processes can't exhaust the machine. Other presets use the normal level.
           case "${{ matrix.preset }}" in
             sanitizer|tsan|msan) jobs=2 ;;
             *) jobs="${CTEST_PARALLEL_LEVEL:-4}" ;;
           esac
           ctest --preset ${{ matrix.preset }} --parallel "$jobs"
 
+      # The version is pinned: it decides which scenarios are generated.
+      - uses: actions/setup-dotnet@v4
+        if: matrix.preset == 'release' && matrix.cc == 'gcc-13'
+        with:
+          dotnet-version: "10.0.x"
+
+      - name: Install statewalk
+        if: matrix.preset == 'release' && matrix.cc == 'gcc-13'
+        run: dotnet tool install -g Statewalk --version 1.4.0
+
       # The lifecycle models' generated scenarios, driven through the lci just built (models/README.md).
       # Their checks and TLC run in models.yml.
       - name: Model scenarios
         if: matrix.preset == 'release' && matrix.cc == 'gcc-13'
         run: |
-          export PATH="$HOME/.local/bin:$HOME/.dotnet/tools:$HOME/.dotnet:$PATH"
-          command -v statewalk >/dev/null || { echo "::error::$RUNNER_NAME lacks statewalk (dev-setup deploy-walk-tools.sh)"; exit 1; }
+          export PATH="$HOME/.dotnet/tools:$PATH"
           models/run.sh --lci build/release/src/lci --out build/models --only run
 
       # gtest's GTEST_SKIP exits 0, so a suite whose corpora are absent
@@ -202,30 +200,21 @@ jobs:
           cd build/release
           ctest -L diff --output-on-failure --parallel "${CTEST_PARALLEL_LEVEL}"
 
-      # Free the build tree after the run so the self-hosted host doesn't
-      # accumulate per-preset build dirs across the matrix. ccache + vcpkg
-      # caches (the slow parts) persist; only object files are dropped.
-      - name: Reclaim build space
-        if: always()
-        run: rm -rf build/${{ matrix.preset }}
-
   # ---------------------------------------------------------------------------
-  # Windows — self-hosted (win-host). $0 billed. Requires MSVC (VS Build
-  # Tools), CMake, and Ninja on PATH on the host. Release only.
+  # Windows — GitHub's machine, for the same reason as the Linux jobs: ours had
+  # no room for it. Release only.
   # ---------------------------------------------------------------------------
   windows:
     if: github.event_name != 'workflow_dispatch'
-    runs-on: [self-hosted, windows, lci-windows]
-    # Ceiling vs a cold MSVC build (12 vcpkg ports, the fetched deps and lci
-    # from scratch); prevents a hung vcpkg/log step from wedging the Windows
-    # runner (as happened: a 2h+ hung log-dump step). The wait for room on the
-    # runner (up to 45 minutes) counts too, and the build alone took an hour
-    # with six threads; it now has three.
-    timeout-minutes: 210
-    # Cap parallelism on the shared self-hosted runner — see the linux job.
+    # By name, as in release.yml's Windows build: "latest" moves on.
+    runs-on: windows-2022
+    # Ceiling for a hung step. Every run builds the vcpkg ports, the fetched deps
+    # and lci from scratch, about 35 minutes on this machine.
+    timeout-minutes: 120
+    # The machine has 4 cores and 16 GB.
     env:
-      CMAKE_BUILD_PARALLEL_LEVEL: "3"
-      CTEST_PARALLEL_LEVEL: "3"
+      CMAKE_BUILD_PARALLEL_LEVEL: "4"
+      CTEST_PARALLEL_LEVEL: "4"
     name: windows msvc / release
     steps:
       - uses: actions/checkout@v4
@@ -234,17 +223,6 @@ jobs:
         uses: lukka/run-vcpkg@v11
         with:
           vcpkgGitCommitId: "f3e10653cc27d62a37a3763cd84b38bca07c6075"
-          vcpkgDirectory: ${{ runner.tool_cache }}/lci-cpp/vcpkg
-
-      # See the linux job: run-vcpkg's x-gha backend is gone from vcpkg, and
-      # .deps-msvc under the checkout was re-fetched every job (configure took
-      # 30 minutes). Both now persist in the runner's tool cache.
-      - name: Persistent vcpkg archives and fetched deps
-        run: |
-          $archives = Join-Path "${{ runner.tool_cache }}" "lci-cpp\vcpkg-archives"
-          New-Item -ItemType Directory -Force -Path $archives | Out-Null
-          "VCPKG_BINARY_SOURCES=clear;files,$archives,readwrite" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
-          "LCI_DEPS_DIR=$(Join-Path "${{ runner.tool_cache }}" "lci-cpp\deps")" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
 
       # Static-md triplet: exercise the SAME self-contained linkage the release
       # leg ships (vcpkg deps linked into lci.exe, dynamic CRT). See release.yml
@@ -253,7 +231,7 @@ jobs:
       - name: Configure
         run: |
           cmake --preset release `
-            "-DFETCHCONTENT_BASE_DIR=$env:LCI_DEPS_DIR/msvc" `
+            "-DFETCHCONTENT_BASE_DIR=$PWD/.deps-msvc" `
             -DVCPKG_TARGET_TRIPLET=x64-windows-static-md `
             -DCMAKE_TOOLCHAIN_FILE="$env:VCPKG_ROOT/scripts/buildsystems/vcpkg.cmake"
 
@@ -300,12 +278,9 @@ jobs:
           & $spec.FullName
           if ($LASTEXITCODE -ne 0) { throw "spec_diff_unit_tests failed ($LASTEXITCODE)" }
 
-      # The only lci.exe that exists anywhere. No fleet machine can build it
-      # (MSVC + vcpkg live on this runner alone), and "Reclaim build space"
-      # deletes it seconds from now — so without this upload a green Windows
-      # leg proves the code compiles and leaves nothing to ship.
-      # deploy-lci.sh's header already tells operators to "pull the artifact
-      # from that CI leg"; this is the step that makes that true.
+      # The lci.exe of a commit that is no release. No other machine of ours
+      # builds it, and this one is gone after the job; deploy-lci.sh's header
+      # tells operators to "pull the artifact from that CI leg".
       - name: Stage lci.exe
         run: |
           $exe = Get-ChildItem -Path build/release -Recurse -Filter lci.exe |
@@ -323,23 +298,6 @@ jobs:
           path: dist/lci.exe
           retention-days: 14
           if-no-files-found: error
-
-      # A daemon a test left running holds its lci.exe open, which would fail
-      # the removal below and hide the real result. Only lci.exe from this
-      # workspace's build tree is stopped: the host may run other copies.
-      - name: Stop this build's daemons
-        if: always()
-        run: |
-          $tree = [IO.Path]::GetFullPath('build/release') + '\'
-          Get-Process lci -ErrorAction SilentlyContinue |
-            Where-Object { $_.Path -and $_.Path.StartsWith($tree, [StringComparison]::OrdinalIgnoreCase) } |
-            Stop-Process -Force
-
-      - name: Reclaim build space
-        if: always()
-        run: |
-          if (Test-Path build/release) { Remove-Item -Recurse -Force build/release }
-          if (Test-Path dist) { Remove-Item -Recurse -Force dist }
 
   # ---------------------------------------------------------------------------
   # macOS — GitHub-hosted, the ONLY billed runner (10x). Restricted to pushes
@@ -422,17 +380,15 @@ jobs:
   # ---------------------------------------------------------------------------
   benchmarks:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    # The perf gate shares the self-hosted runner with the build/test legs:
-    # run it AFTER them or their compiles contend and every wall-clock
-    # benchmark reads 2-10x slow (2026-09-03: a quiet-runner A/B of the same
-    # commits measured 0.98-1.07x on benchmarks the loaded gate flagged at
-    # 1.5-5x).
+    # Our own machine, not GitHub's: the gate compares wall-clock times with a
+    # baseline measured there. Only a commit whose Linux legs passed is measured.
     needs: linux
     runs-on: [self-hosted, linux, lci-linux]
     # The wait for room on the runner (up to 45 minutes) and for a quiet machine
     # (up to 10) count too, and the build has three threads.
     timeout-minutes: 120
-    # Cap parallelism on the shared self-hosted runner — see the linux job.
+    # Cap parallelism on the shared self-hosted runner: 3 cores is what a job
+    # books there, and jobs that asked for more waited for room until they failed.
     env:
       CMAKE_BUILD_PARALLEL_LEVEL: "3"
       CTEST_PARALLEL_LEVEL: "3"
@@ -446,7 +402,8 @@ jobs:
           vcpkgGitCommitId: "f3e10653cc27d62a37a3763cd84b38bca07c6075"
           vcpkgDirectory: ${{ runner.tool_cache }}/lci-cpp/vcpkg
 
-      # See the linux job.
+      # Persistent caches on the runner, outside the checkout (checkout's clean
+      # wipes untracked dirs). For the files provider see the linux job.
       - name: Persistent vcpkg archives and fetched deps
         run: |
           archives="${{ runner.tool_cache }}/lci-cpp/vcpkg-archives"
