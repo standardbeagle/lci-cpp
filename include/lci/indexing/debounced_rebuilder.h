@@ -63,11 +63,14 @@ class DebouncedRebuilder {
 
     mutable std::mutex mu_;
     /// Serializes CALLBACK INVOCATION between the timer thread and
-    /// force_rebuild/flush_pending callers. Acquired while still holding
-    /// mu_ (consistent mu_ -> dispatch_mu_ order, no inversion) and held
-    /// across the callback, so two batches can never run the callback
-    /// concurrently or out of gather order. Separate from mu_ so
-    /// schedule_rebuild never blocks behind a running rebuild.
+    /// force_rebuild/flush_pending callers. Acquired BEFORE mu_, never while
+    /// holding it, and held from gathering a batch to the end of its callback,
+    /// so two batches can never run the callback concurrently or out of gather
+    /// order. Whoever waits for a running callback therefore leaves mu_ free,
+    /// and schedule_rebuild never blocks behind a rebuild. That is needed: the
+    /// callback may set the watch up anew, which waits for the watch thread,
+    /// and that thread may be in schedule_rebuild
+    /// (models/races/flush-during-rewatch-race.kdl).
     std::mutex dispatch_mu_;
     std::condition_variable cv_;
     absl::flat_hash_set<FileID> pending_;

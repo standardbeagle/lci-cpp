@@ -1,0 +1,65 @@
+// models/races/flush-during-rewatch-race.kdl with the queue lock taken first: the flush holds it while it waits for
+// the rebuild. It must break "nobody-waits-in-a-circle".
+model "flush-during-rewatch-race"
+fixture "server-that-lost-file-events"
+
+actor "timer" role="timer"
+actor "caller" role="caller"
+actor "watch" role="watch"
+
+machine "Callback" {
+    state "Running" initial=#true observe="a rebuild runs and holds the callback lock"
+    state "Rewatching" observe="waits for the old watch thread to end"
+    state "Over" terminal=#true observe="the callback lock is free"
+    instance "c"
+
+    action "set-the-watch-up-anew" environment=#true description="asks the watch thread to end and waits for it" {
+        move from="Running" to="Rewatching"
+        roles "timer"
+    }
+    action "finish" environment=#true description="the old watch thread is gone" {
+        move from="Rewatching" to="Over"
+        roles "timer"
+        requires "w is Ended" bound=#true
+    }
+}
+
+machine "WatchThread" {
+    state "Reporting" initial=#true observe="has an event to put into the queue"
+    state "Ended" terminal=#true observe="its event is queued, the thread is over"
+    instance "w"
+
+    action "queue-the-event" environment=#true description="needs the queue lock for a moment" {
+        move from="Reporting" to="Ended"
+        roles "watch"
+        requires "q is Free" bound=#true
+    }
+}
+
+machine "QueueLock" {
+    state "Free" initial=#true terminal=#true observe="nobody holds the queue"
+    state "Held" observe="the flush holds the queue"
+    instance "q"
+}
+
+machine "Flush" {
+    state "Asked" initial=#true observe="force_rebuild was called"
+    state "Waiting" observe="holds the queue lock and waits for the callback lock"
+    state "Done" terminal=#true observe="the batch is taken"
+    instance "f"
+
+    action "take-the-queue" environment=#true description="takes the queue lock first" {
+        move from="Asked" to="Waiting"
+        roles "caller"
+        requires "q is Free" bound=#true
+        effect instance="q" from="Free" to="Held"
+    }
+    action "gather" environment=#true description="has the callback lock too, takes the batch and lets the queue go" {
+        move from="Waiting" to="Done"
+        roles "caller"
+        requires "c is Over and q is Held" bound=#true
+        effect instance="q" from="Held" to="Free"
+    }
+}
+
+invariant "nobody-waits-in-a-circle" "c in (Running, Over) or w is Ended or q is Free"

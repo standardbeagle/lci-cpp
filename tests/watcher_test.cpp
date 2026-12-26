@@ -20,6 +20,7 @@
 #include <filesystem>
 #include <fstream>
 #include <functional>
+#include <future>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -329,6 +330,44 @@ TEST(DebouncedRebuilderTest, CallbackInvocationsAreSerialized) {
     rebuilder.shutdown();
 
     EXPECT_EQ(max_in_flight.load(), 1) << "rebuild callback ran concurrently";
+}
+
+// A flush that waited for a running callback used to hold the queue's lock
+// meanwhile, so schedule_rebuild blocked. A callback that sets the watch up
+// anew waits for the watch thread, which may be in schedule_rebuild: all three
+// would have waited for each other for ever.
+TEST(DebouncedRebuilderTest, SchedulingGoesOnWhileAFlushWaitsForACallback) {
+    std::promise<void> entered;
+    std::promise<void> release;
+    auto released = release.get_future().share();
+    std::atomic<int> calls{0};
+
+    DebouncedRebuilder rebuilder(std::chrono::milliseconds{1});
+    rebuilder.set_callback([&](const std::vector<FileID>&) {
+        if (calls.fetch_add(1) > 0) return;
+        entered.set_value();
+        released.wait();
+    });
+
+    rebuilder.schedule_rebuild(1);
+    entered.get_future().wait();
+
+    std::thread flusher([&] { rebuilder.force_rebuild(); });
+    // Time for the flush to reach its wait. Too little can only hide the
+    // fault, never report one that isn't there.
+    std::this_thread::sleep_for(std::chrono::milliseconds{200});
+
+    auto scheduled = std::async(std::launch::async,
+                                [&] { rebuilder.schedule_rebuild(2); });
+    const auto status = scheduled.wait_for(std::chrono::seconds{5});
+
+    release.set_value();
+    flusher.join();
+    scheduled.wait();
+    rebuilder.shutdown();
+
+    EXPECT_EQ(status, std::future_status::ready)
+        << "schedule_rebuild waited for the running callback";
 }
 
 TEST(FileWatcherTest, DisabledWatchModeReturnsFalse) {

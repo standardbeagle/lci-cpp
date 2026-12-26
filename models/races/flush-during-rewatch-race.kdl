@@ -1,0 +1,78 @@
+// The system lost file events, so a running rebuild sets the watch up anew: it waits for the old watch thread to
+// end. That thread is putting a last event into the queue. Meanwhile somebody forces a flush, which has to wait
+// for the running rebuild.
+//
+// The protection: the flush asks for the callback lock BEFORE the queue lock (DebouncedRebuilder::flush_pending,
+// and the timer thread likewise), so it holds nothing while it waits. unprotected/ holds the same model with the
+// queue lock first: rebuild, watch thread and flush then wait for each other for ever.
+//
+//   statewalk check models/races/flush-during-rewatch-race.kdl               no violation
+//   statewalk check models/races/unprotected/flush-during-rewatch-race.kdl   breaks the invariant
+model "flush-during-rewatch-race"
+fixture "server-that-lost-file-events"
+
+actor "timer" role="timer"
+actor "caller" role="caller"
+actor "watch" role="watch"
+
+machine "Callback" {
+    state "Running" initial=#true observe="a rebuild runs and holds the callback lock"
+    state "Rewatching" observe="waits for the old watch thread to end"
+    state "Over" terminal=#true observe="the callback lock is free"
+    instance "c"
+
+    action "set-the-watch-up-anew" environment=#true description="asks the watch thread to end and waits for it" {
+        move from="Running" to="Rewatching"
+        roles "timer"
+    }
+    action "finish" environment=#true description="the old watch thread is gone" {
+        move from="Rewatching" to="Over"
+        roles "timer"
+        requires "w is Ended" bound=#true
+    }
+}
+
+machine "WatchThread" {
+    state "Reporting" initial=#true observe="has an event to put into the queue"
+    state "Ended" terminal=#true observe="its event is queued, the thread is over"
+    instance "w"
+
+    action "queue-the-event" environment=#true description="needs the queue lock for a moment" {
+        move from="Reporting" to="Ended"
+        roles "watch"
+        requires "q is Free" bound=#true
+    }
+}
+
+machine "QueueLock" {
+    state "Free" initial=#true terminal=#true observe="nobody holds the queue"
+    state "Held" observe="the flush holds the queue"
+    instance "q"
+}
+
+machine "Flush" {
+    state "Asked" initial=#true observe="force_rebuild was called"
+    state "Waiting" observe="waits for the callback lock, holds nothing"
+    state "Gathering" observe="holds both locks"
+    state "Done" terminal=#true observe="the batch is taken"
+    instance "f"
+
+    action "wait-for-the-callback" environment=#true description="asks for the callback lock first" {
+        move from="Asked" to="Waiting"
+        roles "caller"
+    }
+    action "take-the-queue" environment=#true description="has the callback lock, takes the queue lock" {
+        move from="Waiting" to="Gathering"
+        roles "caller"
+        requires "c is Over and q is Free" bound=#true
+        effect instance="q" from="Free" to="Held"
+    }
+    action "gather" environment=#true description="takes the batch and lets the queue go" {
+        move from="Gathering" to="Done"
+        roles "caller"
+        requires "q is Held" bound=#true
+        effect instance="q" from="Held" to="Free"
+    }
+}
+
+invariant "nobody-waits-in-a-circle" "c in (Running, Over) or w is Ended or q is Free"
