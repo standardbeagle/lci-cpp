@@ -335,7 +335,8 @@ endif()
 
 # efsw — cross-platform file watcher (Linux inotify / macOS FSEvents / Windows ReadDirectoryChangesW)
 # License: MIT. Replaces hand-rolled per-platform watcher in src/indexing/watcher.cpp.
-find_package(efsw CONFIG QUIET)
+# 1.7 at least: older ones drop the system's overflow message.
+find_package(efsw 1.7 CONFIG QUIET)
 if(NOT efsw_FOUND)
     set(VERBOSE OFF CACHE BOOL "" FORCE)
     set(BUILD_TEST_APP OFF CACHE BOOL "" FORCE)

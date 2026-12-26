@@ -27,6 +27,9 @@ struct ScanResult {
     int64_t skipped_bytes{};
     /// Non-empty when the "reject" overflow policy tripped; tasks is empty.
     std::string error;
+    /// Files and directories that could not be read (forward-slash paths):
+    /// their absence from `tasks` does not mean that they are gone.
+    std::vector<std::string> unreadable;
 };
 
 /// True when `path` may enter the index: it exists, it resolves to a location
@@ -90,6 +93,11 @@ class FileScanner {
     bool file_admitted(const std::filesystem::path& path,
                        std::string_view rel_path) const;
 
+    /// True when a .gitignore in `rel_dir` or below it is among the rules.
+    bool has_ignore_rules_from(std::string_view rel_dir) const {
+        return gitignore_parser_.has_patterns_from(rel_dir);
+    }
+
   private:
     /// The attribute set in force (shipped ruleset + this project's
     /// `attributes` block). The Index capability decides whether a scanned
@@ -124,7 +132,7 @@ class FileScanner {
     void walk_directory(const std::filesystem::path& dir,
                         const std::string& rel_prefix,
                         absl::flat_hash_set<uint64_t>& visited_inodes,
-                        std::vector<FileTask>& out) const;
+                        ScanResult& out) const;
 
     /// The per-file rules of file_admitted, without the ancestor walk.
     bool file_rules_pass(const std::filesystem::path& path,

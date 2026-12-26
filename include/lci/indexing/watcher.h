@@ -86,6 +86,14 @@ class FileWatcher {
     /// rules dropped is seen by nobody else.
     std::shared_ptr<const FileScanner> reload_rules();
 
+    /// True when a scan with the rules now in force would index the file.
+    /// An event waits in a batch, and the rules can change meanwhile.
+    bool admits_file(const std::string& path) const;
+
+    /// True when the rules in force hold some from a .gitignore in `dir` or
+    /// below it: they go when the directory goes.
+    bool holds_rules_from(const std::string& dir) const;
+
     /// Returns current watch statistics.
     WatchStats get_stats() const;
 
@@ -116,7 +124,6 @@ class FileWatcher {
     std::shared_ptr<const FileScanner> rules() const;
     bool is_ignore_file(const std::string& path) const;
     bool should_ignore_dir(const std::string& path) const;
-    bool should_process_path(const std::string& path) const;
     std::string root_relative(const std::string& path) const;
     void dispatch_event(const std::string& path, FileEventType type);
     std::string under_configured_root(std::string path) const;
@@ -126,6 +133,9 @@ class FileWatcher {
     // the pointer.
     mutable std::mutex rules_mu_;
     std::shared_ptr<const FileScanner> rules_;
+    // Up while the ignore files are read: the old rules cannot say then which
+    // of them count.
+    std::atomic<bool> reloading_{false};
     // project.root with symlinks resolved, set only when that differs from
     // project.root. FSEvents reports resolved paths (/private/var/... for
     // /var/...) while the index keys files under project.root.
@@ -208,6 +218,11 @@ class WatchPipeline {
     /// asks for it; `events_lost` also sets the watch up anew.
     void request_rescan(bool events_lost);
 
+    /// How many rescans are done and in the index.
+    int64_t rescans_done() const {
+        return rescans_done_.load(std::memory_order_acquire);
+    }
+
     /// Files deleted since start (lock-free read snapshot).
     const DeletedFileTracker& deleted_files() const { return deleted_; }
 
@@ -237,7 +252,8 @@ class WatchPipeline {
     void plan_path(const std::string& path, FileChangeBatch& batch,
                    DirectoryPlan& dirs);
     /// Folds the directory paths into the batch in one pass over the file map.
-    /// False when a directory brings ignore rules of its own: rescan instead.
+    /// False when a directory brings ignore rules, or takes some with it:
+    /// rescan instead.
     bool plan_directories(const DirectoryPlan& dirs,
                           FileChangeBatch& batch);
 
@@ -256,6 +272,7 @@ class WatchPipeline {
     absl::flat_hash_set<std::string> pending_paths_;
     bool rescan_pending_{false};
     bool events_lost_{false};
+    std::atomic<int64_t> rescans_done_{0};
 };
 
 }  // namespace lci

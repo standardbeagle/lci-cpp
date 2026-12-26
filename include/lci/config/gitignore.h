@@ -79,6 +79,10 @@ class GitignoreParser {
     ///   - directory patterns (trailing `/`) match the dir and contents
     bool should_ignore(std::string_view path, bool is_dir) const;
 
+    /// True when a .gitignore in `rel_dir` (relative to the match root) or
+    /// below it brought patterns.
+    bool has_patterns_from(std::string_view rel_dir) const;
+
     /// Returns gitignore patterns as LCI exclusion glob patterns.
     std::vector<std::string> get_exclusion_patterns() const;
 

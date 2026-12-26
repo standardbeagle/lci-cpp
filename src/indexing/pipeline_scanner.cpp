@@ -75,10 +75,8 @@ ScanResult FileScanner::scan(bool apply_budget) const {
     absl::flat_hash_set<uint64_t> visited_inodes;
     std::filesystem::path root(config_.project.root);
 
-    std::error_code ec;
-    if (!std::filesystem::exists(root, ec) || ec) return result;
-
-    walk_directory(root, "", visited_inodes, tasks);
+    // A root that is missing is one that cannot be read, not an empty one.
+    walk_directory(root, "", visited_inodes, result);
 
     // Sort by priority descending so high-priority files are processed
     // first. Within the same priority bucket, sort by path ascending so
@@ -161,7 +159,7 @@ void FileScanner::walk_directory(
     const std::filesystem::path& dir,
     const std::string& rel_prefix,
     absl::flat_hash_set<uint64_t>& visited_inodes,
-    std::vector<FileTask>& out) const {
+    ScanResult& out) const {
 
     // Symlink cycle detection: track visited directory identities
     uint64_t dir_id = get_inode(dir);
@@ -170,10 +168,18 @@ void FileScanner::walk_directory(
     }
 
     std::error_code ec;
+    const auto unreadable = [&out](const std::filesystem::path& path) {
+        std::string name = path.generic_string();
+        while (name.size() > 1 && name.back() == '/') name.pop_back();
+        out.unreadable.push_back(std::move(name));
+    };
     auto iter = std::filesystem::directory_iterator(dir, ec);
-    if (ec) return;
+    if (ec) return unreadable(dir);
 
-    for (const auto& entry : iter) {
+    std::error_code walk_ec;  // increment(ec): the range-for form throws
+    for (; iter != std::filesystem::directory_iterator();
+         iter.increment(walk_ec)) {
+        const auto& entry = *iter;
         std::string name = entry.path().filename().generic_string();
         if (name.empty()) continue;
         std::string rel_path =
@@ -183,7 +189,10 @@ void FileScanner::walk_directory(
         // a followed one must still land under the root. is_directory and
         // is_regular_file both follow the link, so this gate must come first.
         if (entry.is_symlink(ec) || ec) {
-            if (ec) continue;
+            if (ec) {
+                unreadable(entry.path());
+                continue;
+            }
             if (!config_.index.follow_symlinks) continue;
             if (!path_admissible_for_index(entry.path(), config_.project.root,
                                            true)) {
@@ -192,18 +201,20 @@ void FileScanner::walk_directory(
         }
 
         if (entry.is_directory(ec)) {
-            if (ec) continue;
-
             if (directory_pruned(rel_path)) continue;
 
             walk_directory(entry.path(), rel_path, visited_inodes, out);
             continue;
         }
 
-        if (!entry.is_regular_file(ec) || ec) continue;
-
-        auto file_size = static_cast<int64_t>(entry.file_size(ec));
-        if (ec) continue;
+        const bool regular = !ec && entry.is_regular_file(ec);
+        if (!ec && !regular) continue;
+        const auto file_size =
+            ec ? int64_t{0} : static_cast<int64_t>(entry.file_size(ec));
+        if (ec) {
+            unreadable(entry.path());
+            continue;
+        }
 
         if (!should_process_file(entry.path(), rel_path, file_size))
             continue;
@@ -220,8 +231,9 @@ void FileScanner::walk_directory(
         task.language = detect_language(task.path);
         task.size = file_size;
         task.priority = get_file_priority(task.path);
-        out.push_back(std::move(task));
+        out.tasks.push_back(std::move(task));
     }
+    if (walk_ec) unreadable(dir);
 }
 
 FileScanner::CompiledGlob FileScanner::compile_glob(std::string pattern) {

@@ -10,6 +10,7 @@
 
 #ifndef _WIN32
 #include <sys/stat.h>
+#include <unistd.h>
 #endif
 
 #include <algorithm>
@@ -1136,6 +1137,22 @@ TEST(WatchFreshnessTest, AFileReplacedByASymlinkLeavesTheIndex) {
     p.pipeline->stop();
 }
 
+// The link's target is ignored, the link itself is not.
+TEST(WatchFreshnessTest, AFileReplacedByALinkToAnIgnoredFileLeavesTheIndex) {
+    WatchedProject p([](TempDir& t) {
+        t.write_file(".gitignore", "ignored/\n");
+        t.write_file("ignored/b.ts", "export function target() {}\n");
+        t.write_file("a.ts", "export function was_a_file() {}\n");
+    });
+    ASSERT_TRUE(p.built);
+    ASSERT_TRUE(p.indexed("a.ts"));
+    ASSERT_TRUE(p.pipeline->start());
+    fs::create_symlink("ignored/b.ts", p.tmp.path() / "link.tmp");
+    fs::rename(p.tmp.path() / "link.tmp", p.tmp.path() / "a.ts");
+    EXPECT_TRUE(p.eventually([&] { return !p.indexed("a.ts"); }));
+    p.pipeline->stop();
+}
+
 // Opening a pipe for reading waits for a writer: it would hold the thread that
 // applies every change.
 TEST(WatchFreshnessTest, APipeDoesNotBlockTheUpdates) {
@@ -1145,6 +1162,7 @@ TEST(WatchFreshnessTest, APipeDoesNotBlockTheUpdates) {
     ASSERT_TRUE(p.built);
     ASSERT_TRUE(p.pipeline->start());
     ASSERT_EQ(::mkfifo((p.tmp.path() / "pipe").c_str(), 0600), 0);
+    ASSERT_EQ(::mkfifo((p.tmp.path() / ".gitignore").c_str(), 0600), 0);
     p.tmp.write_file("later.ts", "export function later() {}\n");
     EXPECT_TRUE(p.eventually([&] { return p.indexed("later.ts"); }));
     p.pipeline->stop();
@@ -1191,7 +1209,76 @@ TEST(WatchFreshnessTest, AMovedInDirectoryBringsItsOwnGitignore) {
     p.pipeline->stop();
 }
 
+// The rules of a directory go when it goes.
+TEST(WatchFreshnessTest, AMovedAwayDirectoryTakesItsGitignoreWithIt) {
+    WatchedProject p([](TempDir& t) {
+        t.write_file("pkg/.gitignore", "gen/\n");
+        t.write_file("pkg/src.ts", "export function source() {}\n");
+    });
+    TempDir outside;
+    ASSERT_TRUE(p.built);
+    ASSERT_TRUE(p.pipeline->start());
+    fs::rename(p.tmp.path() / "pkg", outside.path() / "pkg");
+    EXPECT_TRUE(p.eventually([&] { return !p.indexed("pkg/src.ts"); }));
+    p.tmp.write_file("pkg/gen/g.ts", "export function no_longer_hidden() {}\n");
+    EXPECT_TRUE(p.eventually([&] { return p.indexed("pkg/gen/g.ts"); }));
+    p.pipeline->stop();
+}
+
 // begin: needs request_rescan
+TEST(FileWatcherTest, LostEventsAskForARescan) {
+    Config cfg = make_default_config();
+    FileWatcher watcher(cfg);
+    int asked = 0;
+    watcher.set_rescan_callback([&](bool events_lost) {
+        if (events_lost) ++asked;
+    });
+    watcher.on_events_lost();
+    EXPECT_EQ(asked, 1);
+    EXPECT_EQ(watcher.get_stats().error_count, 1);
+}
+
+#ifdef __linux__
+// A directory the watcher could not enter when it started has no watch, like
+// one whose creation was among the lost events. Setting the watch up anew
+// covers it.
+TEST(WatchFreshnessTest, LostEventsSetTheWatchUpAnew) {
+    if (::geteuid() == 0) GTEST_SKIP() << "root enters every directory";
+    WatchedProject p([](TempDir& t) {
+        t.write_file("a.ts", "export function stays() {}\n");
+        t.write_file("late/first.ts", "export function first() {}\n");
+        fs::permissions(t.path() / "late", fs::perms::none);
+    });
+    ASSERT_TRUE(p.built);
+    ASSERT_TRUE(p.pipeline->start());
+    fs::permissions(p.tmp.path() / "late", fs::perms::owner_all);
+    p.pipeline->request_rescan(/*events_lost=*/true);
+    ASSERT_TRUE(p.eventually([&] { return p.pipeline->rescans_done() == 1; }));
+    EXPECT_TRUE(p.indexed("late/first.ts"));
+    p.tmp.write_file("late/second.ts", "export function second() {}\n");
+    EXPECT_TRUE(p.eventually([&] { return p.indexed("late/second.ts"); }))
+        << "the directory still has no watch";
+    p.pipeline->stop();
+}
+
+TEST(WatchFreshnessTest, ARescanKeepsWhatItCannotRead) {
+    if (::geteuid() == 0) GTEST_SKIP() << "root enters every directory";
+    WatchedProject p([](TempDir& t) {
+        t.write_file("a.ts", "export function goes() {}\n");
+        t.write_file("locked/deep/b.ts", "export function kept() {}\n");
+    });
+    ASSERT_TRUE(p.built);
+    ASSERT_TRUE(p.indexed("locked/deep/b.ts"));
+    fs::remove(p.tmp.path() / "a.ts");
+    fs::permissions(p.tmp.path() / "locked", fs::perms::none);
+    p.pipeline->request_rescan(/*events_lost=*/false);
+    EXPECT_TRUE(p.eventually([&] { return p.pipeline->rescans_done() == 1; }));
+    EXPECT_FALSE(p.indexed("a.ts"));
+    EXPECT_TRUE(p.indexed("locked/deep/b.ts"));
+    fs::permissions(p.tmp.path() / "locked", fs::perms::owner_all);
+}
+#endif
+
 // What the index missed (here: changed before the watch began) comes in with a
 // rescan, and the watch set up anew reports what follows.
 TEST(WatchFreshnessTest, LostEventsAreMadeUpForByARescan) {
@@ -1234,7 +1321,7 @@ TEST(WatchFreshnessTest, ARescanOfAMissingRootKeepsTheIndex) {
     const fs::path away = p.tmp.path().string() + "_away";
     fs::rename(p.tmp.path(), away);
     p.pipeline->request_rescan(/*events_lost=*/false);
-    std::this_thread::sleep_for(std::chrono::milliseconds{500});
+    EXPECT_TRUE(p.eventually([&] { return p.pipeline->rescans_done() == 1; }));
     EXPECT_TRUE(p.has_symbol("kept"));
     fs::rename(away, p.tmp.path());
 }
