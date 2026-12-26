@@ -43,6 +43,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <limits>
 #include <chrono>
 #include <cstdio>
 #include <filesystem>
@@ -95,7 +96,7 @@ int render_search_output(const SearchCommandOptions& options,
             {"results", std::move(wrapped)},
             {"mode", "standard"},
         };
-        std::cout << output.dump(2) << '\n';
+        std::cout << json_text(output) << '\n';
         return 0;
     }
 
@@ -321,30 +322,23 @@ int run_grep(const GlobalFlags& flags, const GrepCommandOptions& options) {
         }
     }
 
+    // -n limits what is printed, so it is applied last, after every filter
+    // and count. Only when nothing stands between the server's rows and the
+    // output is it enough to ask for that many, and one more to know whether
+    // there are more. It used to be applied first: `-c` counted the first 500
+    // rows, and a pattern whose first 500 were all excluded had "0 matches".
+    const bool prints_rows_as_found =
+        !use_regex && !invert_match && !count_per_file && !files_only &&
+        !exclude_tests && !exclude_comments && exclude_pattern.empty() &&
+        max_count_per_file <= 0;
+    const int limit = prints_rows_as_found && max_results > 0 &&
+                              max_results < std::numeric_limits<int>::max()
+                          ? max_results + 1
+                          : kAllRows;
     std::string search_err;
-    std::optional<nlohmann::json> result;
-    if (use_regex) {
-        // Search by literal seed(s), then RE2-filter the row set. The seed
-        // search must OVER-collect: capping it at the user's -n spends the
-        // whole budget on rows the regex then rejects (a 5-row page of
-        // "handle_" hits rarely contains a "handle_\w+_context" line), so
-        // small -n values returned empty for patterns with common seeds.
-        // Page floor 1000; large explicit -n values raise it (bounded by
-        // the server's 100k ceiling) so exhaustive extraction is not
-        // silently truncated to the first page.
-        result = search_union_patterns(
-            *client, grep_seeds,
-            std::min(100000, std::max(1000, max_results)), case_insensitive,
-            search_err, scoped_paths);
-    } else if (all_patterns.size() == 1) {
-        result = client->search(all_patterns.front(), max_results,
-                                case_insensitive, false, search_err,
-                                scoped_paths);
-    } else {
-        result = search_union_patterns(*client, all_patterns, max_results,
-                                       case_insensitive, search_err,
-                                       scoped_paths);
-    }
+    auto result =
+        search_patterns(*client, use_regex ? grep_seeds : all_patterns, limit,
+                        case_insensitive, search_err, scoped_paths);
 
     auto elapsed = std::chrono::steady_clock::now() - start;
     double elapsed_ms =
@@ -361,21 +355,10 @@ int run_grep(const GlobalFlags& flags, const GrepCommandOptions& options) {
     auto& j = *result;
 
     // RE2 row filter for --regex mode. Runs before any other grep filter
-    // so the downstream pipeline sees the regex-matching set. Truncate to
-    // the user's -n only AFTER filtering (the seed search over-collected).
+    // so the downstream pipeline sees the regex-matching set.
     if (grep_regex_filter) {
-        auto raw = j.value("results", nlohmann::json::array());
-        auto filtered_rows = regex_filter_results(std::move(raw),
-                                                  *grep_regex_filter);
-        if (max_results > 0 &&
-            static_cast<int>(filtered_rows.size()) > max_results) {
-            nlohmann::json capped = nlohmann::json::array();
-            for (int i = 0; i < max_results; ++i) {
-                capped.push_back(std::move(filtered_rows[i]));
-            }
-            filtered_rows = std::move(capped);
-        }
-        j["results"] = filtered_rows;
+        j["results"] = regex_filter_results(
+            j.value("results", nlohmann::json::array()), *grep_regex_filter);
     }
 
     // -- Apply grep filters in a defined order ------------------------------
@@ -418,8 +401,18 @@ int run_grep(const GlobalFlags& flags, const GrepCommandOptions& options) {
     }
 
     if (invert_match) {
-        results_arr = invert_match_rows(results_arr, all_patterns,
-                                        case_insensitive, max_count_per_file);
+        // One more than -n shows, to know whether there are more; every row
+        // when something after this still filters or counts them.
+        const size_t max_rows =
+            max_results > 0 && !count_per_file && !files_only &&
+                    !exclude_comments
+                ? static_cast<size_t>(max_results) + 1
+                : 0;
+        results_arr = invert_match_rows(
+            results_arr,
+            line_matcher(all_patterns, case_insensitive,
+                         grep_regex_filter.get()),
+            exclude_comments ? 0 : max_count_per_file, max_rows);
         // Re-apply --exclude-comments after invert: the pre-invert pass only
         // saw matched lines, but invert synthesizes rows for *all* non-match
         // lines in the same files — many of which are themselves comment-only
@@ -429,12 +422,34 @@ int run_grep(const GlobalFlags& flags, const GrepCommandOptions& options) {
         if (exclude_comments) {
             // For invert rows the synthesized `match` is the line text, and
             // `read_match_line()` correctly extracts it from the embedded
-            // single-line context block, so the same helper applies.
+            // single-line context block, so the same helper applies. -M
+            // counts what is left: a comment must not use up a file's share.
             results_arr = apply_exclude_comments(std::move(results_arr));
+            if (max_count_per_file > 0) {
+                results_arr = apply_max_count_per_file(std::move(results_arr),
+                                                       max_count_per_file);
+            }
         }
     } else if (max_count_per_file > 0) {
         results_arr = apply_max_count_per_file(std::move(results_arr),
                                                max_count_per_file);
+    }
+
+    // The last step before the output, for lines as for the files of -c and -l.
+    bool cut_short = j.contains("truncated");
+    auto apply_limit = [&](nlohmann::json& rows, const char* what) {
+        if (max_results <= 0 ||
+            rows.size() <= static_cast<size_t>(max_results)) {
+            return;
+        }
+        rows.erase(rows.begin() + max_results, rows.end());
+        cut_short = true;
+        std::cerr << "Note: only the first " << max_results << " " << what
+                  << " are shown, there are more (raise -n, or -n 0 for "
+                     "all).\n";
+    };
+    if (!count_per_file && !files_only) {
+        apply_limit(results_arr, invert_match ? "lines" : "matches");
     }
 
     // Widen the per-result `context` block when the user requests extra
@@ -452,14 +467,16 @@ int run_grep(const GlobalFlags& flags, const GrepCommandOptions& options) {
     // -- Summary modes -------------------------------------------------------
     if (count_per_file) {
         auto summary = count_per_file_rows(results_arr);
+        apply_limit(summary, "files");
         if (json_output) {
             nlohmann::json output;
             output["query"] = pattern;
             output["time_ms"] = elapsed_ms;
             output["mode"] = "count";
+            if (cut_short) output["truncated"] = true;
             output["results"] = summary;
             output["count"] = summary.size();
-            std::cout << output.dump(2) << "\n";
+            std::cout << json_text(output) << "\n";
             return 0;
         }
         std::printf("Found matches in %zu file(s) in %.1fms (grep -c)\n\n",
@@ -475,14 +492,16 @@ int run_grep(const GlobalFlags& flags, const GrepCommandOptions& options) {
 
     if (files_only) {
         auto summary = files_with_matches_rows(results_arr);
+        apply_limit(summary, "files");
         if (json_output) {
             nlohmann::json output;
             output["query"] = pattern;
             output["time_ms"] = elapsed_ms;
             output["mode"] = "files-with-matches";
+            if (cut_short) output["truncated"] = true;
             output["results"] = summary;
             output["count"] = summary.size();
-            std::cout << output.dump(2) << "\n";
+            std::cout << json_text(output) << "\n";
             return 0;
         }
         std::printf("Found %zu file(s) with matches in %.1fms (grep -l)\n\n",
@@ -503,7 +522,8 @@ int run_grep(const GlobalFlags& flags, const GrepCommandOptions& options) {
         output["results"] = results_arr;
         output["count"] = results_arr.size();
         output["mode"] = invert_match ? "invert-match" : "grep";
-        std::cout << output.dump(2) << "\n";
+        if (cut_short) output["truncated"] = true;
+        std::cout << json_text(output) << "\n";
         return 0;
     }
 

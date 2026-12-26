@@ -1,6 +1,7 @@
 #pragma once
 
 #include <algorithm>
+#include <filesystem>
 #include <optional>
 #include <string>
 #include <type_traits>
@@ -150,6 +151,16 @@ inline std::optional<LimitedPattern> decode_limited_pattern(
     if (request.max_results <= 0) request.max_results = 100;
     request.max_results = std::min(request.max_results, 100000);
     return request;
+}
+
+/// True when `target` is `root` or lies below it. Both must be canonical
+/// already: the comparison is lexical, by path component.
+inline bool is_within_root(const std::filesystem::path& root,
+                           const std::filesystem::path& target) {
+    const auto rel = target.lexically_relative(root);
+    // Empty means that no relative path exists (another drive on Windows);
+    // the root itself gives ".".
+    return !rel.empty() && *rel.begin() != "..";
 }
 
 }  // namespace lci::server_request

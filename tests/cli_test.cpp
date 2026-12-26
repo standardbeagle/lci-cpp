@@ -35,6 +35,7 @@
 #include "../src/cli/name_aggregation.h"
 #include "../src/cli/query_parser.h"
 #include "../src/cli/rank_options.h"
+#include "../src/cli/search_shared.h"
 #include "../src/cli/symbol_filters.h"
 #include "../src/cli/tree_formatter.h"
 #include "lci_binary.h"
@@ -3121,7 +3122,7 @@ TEST(ColumnContract, WordBoundaryAfterRegexRowIsNotOffByOne) {
     RE2 re("foo");
     auto filtered = grep_filters::regex_filter_results(std::move(results), re);
     auto kept =
-        grep_filters::apply_word_boundary(std::move(filtered), "foo", false);
+        grep_filters::apply_word_boundary(std::move(filtered), {"foo"}, false);
     EXPECT_EQ(kept.size(), 1u) << "word hit at a real boundary was dropped";
 
     // Discrimination: "abfood" has `foo` but not at a word boundary.
@@ -3134,8 +3135,72 @@ TEST(ColumnContract, WordBoundaryAfterRegexRowIsNotOffByOne) {
     auto filtered2 = grep_filters::regex_filter_results(
         nlohmann::json::array({row2}), re2);
     auto kept2 = grep_filters::apply_word_boundary(std::move(filtered2),
-                                                   "foo", false);
+                                                   {"foo"}, false);
     EXPECT_TRUE(kept2.empty());
+}
+
+// The engine records the first match of a line only.
+TEST(ColumnContract, WordBoundaryLooksAtEveryMatchOfTheLine) {
+    auto kept = [](const std::string& line, bool case_insensitive) {
+        nlohmann::json row;
+        row["path"] = "/no/such/file";
+        row["line"] = 1;
+        row["column"] = 0;
+        row["match"] = "foo";
+        row["context"] = {{"start_line", 1}, {"lines", {line}}};
+        return grep_filters::apply_word_boundary(
+            nlohmann::json::array({row}), {"foo"}, case_insensitive);
+    };
+    auto rows = kept("foobar = foo;", false);
+    ASSERT_EQ(rows.size(), 1u);
+    EXPECT_EQ(rows[0]["column"].get<int>(), 9);
+    EXPECT_EQ(rows[0]["match"].get<std::string>(), "foo");
+    EXPECT_TRUE(kept("foobar = FOO;", false).empty());
+    rows = kept("foobar = FOO;", true);
+    ASSERT_EQ(rows.size(), 1u);
+    EXPECT_EQ(rows[0]["match"].get<std::string>(), "FOO");
+    EXPECT_TRUE(kept("foobar = foobaz;", false).empty());
+}
+
+// The text of the first match says nothing about the next one of a regex.
+TEST(ColumnContract, WordBoundaryAsksTheRegexForEveryMatch) {
+    auto column = [](const std::string& line, const std::string& pattern) {
+        nlohmann::json row;
+        row["path"] = "/no/such/file";
+        row["line"] = 1;
+        row["column"] = 0;
+        row["match"] = "foo";
+        row["context"] = {{"start_line", 1}, {"lines", {line}}};
+        const RE2 re("(?m)" + pattern);
+        auto rows = grep_filters::apply_word_boundary(
+            nlohmann::json::array({row}), {pattern}, false, &re);
+        return rows.empty() ? -1 : rows[0]["column"].get<int>();
+    };
+    EXPECT_EQ(column("foobar foo", "^foo"), -1);
+    EXPECT_EQ(column("foobaz bar", "foo|bar"), 7);
+    EXPECT_EQ(column("foobar", "x*"), -1);
+    EXPECT_EQ(column("a foobar", "foo|foobar"), 2);
+    EXPECT_EQ(column("a foo\r\n", "foo$"), 2);
+    EXPECT_EQ(column("foobar foo", "\\Qfoo"), 7);
+}
+
+// Rows are merged by line, so the row of one pattern stands for all of them.
+TEST(ColumnContract, WordBoundaryAsksEveryPattern) {
+    nlohmann::json row;
+    row["path"] = "/no/such/file";
+    row["line"] = 1;
+    row["column"] = 0;
+    row["match"] = "foo";
+    row["context"] = {{"start_line", 1}, {"lines", {"foobar bar"}}};
+    auto rows = grep_filters::apply_word_boundary(
+        nlohmann::json::array({row}), {"foo", "bar"}, false);
+    ASSERT_EQ(rows.size(), 1u);
+    EXPECT_EQ(rows[0]["column"].get<int>(), 7);
+    EXPECT_EQ(rows[0]["match"].get<std::string>(), "bar");
+}
+
+TEST(CliJsonText, ReplacesBytesThatAreNotUtf8) {
+    EXPECT_EQ(json_text(nlohmann::json("caf\xE9")), "\"caf\xEF\xBF\xBD\"");
 }
 
 TEST(ColumnContract, AstCommentClassifierIsZeroBased) {
@@ -4613,6 +4678,105 @@ TEST(CliPathFilterTest, InvalidPathRegexFailsTheCommand) {
         EXPECT_EQ(out.find("src/alpha.cpp"), std::string::npos)
             << "no unfiltered rows\n" << out;
     }
+
+    shutdown_lci_server(lci_bin, root);
+    std::error_code ec;
+    fs::remove_all(root, ec);
+}
+// `lci grep` asked the server for -n rows (500 without it) and only then
+// filtered and counted them: wrong counts, missing files, false "0 matches".
+TEST(CliGrepLimitTest, FiltersAndCountsSeeEveryMatch) {
+    namespace fs = std::filesystem;
+    const auto lci_bin = lci::test::lci_binary_path();
+    ASSERT_TRUE(fs::exists(lci_bin)) << lci_bin;
+    const auto root = lci::test::unique_temp_dir("lci_grep_limit_");
+    fs::create_directories(root);
+    std::string many;
+    for (int i = 0; i < 700; ++i) {
+        many += "int needle_here_" + std::to_string(i) + " = 1;\n";
+    }
+    write_corpus_file(root, "big_test.cpp", many);
+    write_corpus_file(root, "other_test.cpp", many);
+    write_corpus_file(root, "alpha.cpp", "int needle_here_alpha = 1;\n");
+    write_corpus_file(root, "beta.cpp",
+                      "int beta_token = 1;\n// a comment\nint kept_line = 2;\n"
+                      "int other_line = 3;\n");
+
+    auto grep = [&](std::vector<std::string> flags) {
+        std::vector<std::string> args = {"grep", "needle_here"};
+        args.insert(args.end(), flags.begin(), flags.end());
+        args.insert(args.end(), {"-r", root.string()});
+        std::string out;
+        EXPECT_EQ(run_cli_merged(lci_bin, args, out), 0) << out;
+        return out;
+    };
+    auto has = [](const std::string& out, const std::string& text) {
+        return out.find(text) != std::string::npos;
+    };
+
+    std::string out = grep({"-c"});
+    EXPECT_TRUE(has(out, "big_test.cpp: 700")) << out;
+    EXPECT_TRUE(has(out, "other_test.cpp: 700")) << out;
+    EXPECT_TRUE(has(out, "alpha.cpp: 1")) << out;
+
+    out = grep({"-l", "-n", "2"});
+    EXPECT_TRUE(has(out, "only the first 2 files are shown")) << out;
+
+    // The filters leave one match, wherever it stands among all of them.
+    for (const std::vector<std::string>& flags :
+         {std::vector<std::string>{"--exclude-tests", "-n", "1"},
+          {"--exclude", "_test", "-n", "1"},
+          {"-M", "1", "-l", "-n", "0"}}) {
+        out = grep(flags);
+        EXPECT_TRUE(has(out, "alpha.cpp")) << out;
+        EXPECT_FALSE(has(out, "there are more")) << out;
+    }
+
+    // Nor does a row the filter drops use up the limit: this one comes first.
+    out = grep({"--exclude", "alpha", "-n", "1"});
+    EXPECT_TRUE(has(out, "Found 1 matches")) << out;
+    EXPECT_TRUE(has(out, "_test.cpp")) << out;
+
+    // A cut list says so.
+    out = grep({"-n", "5"});
+    EXPECT_TRUE(has(out, "Found 5 matches")) << out;
+    EXPECT_TRUE(has(out, "there are more")) << out;
+    out = grep({"-n", "5", "--json"});
+    EXPECT_TRUE(has(out, "\"truncated\": true")) << out;
+    out = grep({"-n", "1401"});
+    EXPECT_TRUE(has(out, "Found 1401 matches")) << out;
+    EXPECT_FALSE(has(out, "there are more")) << out;
+    out = grep({"-n", "0"});
+    EXPECT_TRUE(has(out, "Found 1401 matches")) << out;
+
+    // Inverted, a line is out when the expression matches it.
+    EXPECT_EQ(run_cli_merged(lci_bin,
+                             {"grep", "needle_here_[1-9]", "-E", "-v", "-n",
+                              "0", "-r", root.string()},
+                             out),
+              0)
+        << out;
+    EXPECT_TRUE(has(out, "needle_here_0 ")) << out;
+    EXPECT_FALSE(has(out, "needle_here_1 ")) << out;
+
+    // A comment does not use up the share of its file.
+    EXPECT_EQ(run_cli_merged(lci_bin,
+                             {"grep", "beta_token", "-v", "--exclude-comments",
+                              "-M", "1", "-r", root.string()},
+                             out),
+              0)
+        << out;
+    EXPECT_TRUE(has(out, "kept_line")) << out;
+    EXPECT_FALSE(has(out, "other_line")) << out;
+
+    EXPECT_EQ(run_cli_merged(lci_bin,
+                             {"grep", "needle_here_1 =", "-v", "-n", "1", "-r",
+                              root.string()},
+                             out),
+              0)
+        << out;
+    EXPECT_TRUE(has(out, "Found 1 matches")) << out;
+    EXPECT_TRUE(has(out, "only the first 1 lines are shown")) << out;
 
     shutdown_lci_server(lci_bin, root);
     std::error_code ec;

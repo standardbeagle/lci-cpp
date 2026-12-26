@@ -300,7 +300,8 @@ int main(int argc, char* argv[]) {
 
     int grep_max_results = 500;
     grep_cmd->add_option("-n,--max-results", grep_max_results,
-                         "Max number of results");
+                         "Max number of matches shown, or of files with -c "
+                         "and -l (0=all)");
 
     // Default 0 (off): match-line only, parity with Go's `displayGrepResults`
     // which ignores --context in text mode. Users opt in with `--context N`,

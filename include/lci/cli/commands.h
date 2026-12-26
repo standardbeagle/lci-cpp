@@ -62,11 +62,21 @@ enum class ServerWait {
     Listening,
 };
 
+/// What ensure_server_running does with a running server of another build.
+enum class OtherBuild {
+    /// Stops it and starts one of this build: a command just typed is the
+    /// installed build, and the server is what an upgrade left behind.
+    Restart,
+    /// Uses it: the MCP bridge can be older than the server it reconnects to.
+    Keep,
+};
+
 /// Ensures the index server is running, starting it if necessary.
 /// Returns a connected Client, or sets error and returns nullptr.
 std::unique_ptr<Client> ensure_server_running(
     const Config& cfg, const GlobalFlags& flags, std::string& error,
-    ServerWait wait = ServerWait::IndexReady);
+    ServerWait wait = ServerWait::IndexReady,
+    OtherBuild other_build = OtherBuild::Restart);
 
 /// Overload for callers that carry no global flags (spawn gets none).
 std::unique_ptr<Client> ensure_server_running(const Config& cfg,

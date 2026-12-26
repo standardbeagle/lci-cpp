@@ -616,7 +616,11 @@ ToolResult handle_search(const nlohmann::json& params,
     // patterns; explicit `patterns` CSV is OR-merged as-is.
     if (!options.pattern_list.empty()) {
         results = run_multi(options.pattern_list, {}, options);
-    } else if (options.semantic) {
+    } else if (options.semantic && !options.use_regex &&
+               !options.invert_match) {
+        // Only plain words are expanded: a regular expression split at its
+        // spaces is a different expression, and the lines without a synonym
+        // include those with the pattern itself.
         // Synonym-aware expansion: query terms fan out to their equivalence
         // groups (login<->signin, delete/remove/erase). Synonym-injected
         // semantic patterns carry their own matching metadata.

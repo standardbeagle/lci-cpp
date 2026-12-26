@@ -406,9 +406,26 @@ class IndexServer {
     /// True once the index is built and the search engine is published
     /// (the same condition /status reports as ready).
     bool is_ready() const {
-        return engine_published() &&
-               !indexing_active_.load(std::memory_order_acquire);
+        return serving() && !indexing_active_.load(std::memory_order_acquire);
     }
+
+    /// Why the last index build failed, with no index to serve instead.
+    /// Empty while a build runs and once one has succeeded. /status reports
+    /// it as `error`, and the query endpoints answer 503 with it.
+    std::string index_error() const;
+
+    /// Reports the failed build of an externally-managed index, whose owner
+    /// builds it (set_search_engine reports the successful one).
+    void set_index_error(std::string reason);
+
+    /// The same for the first build of an in-process owner, which runs on the
+    /// owner's thread: ignored once a /reindex has taken that build's place,
+    /// whose own outcome counts.
+    void report_first_build_failure(std::string reason);
+
+    /// False, with the reason, when a failed build left the index a mix of two
+    /// generations. For readers that go to it without the engine (MCP).
+    bool index_is_whole(std::string& error) const;
 
     /// Starts listening on the Unix socket. Returns false on failure.
     bool start();
@@ -475,6 +492,19 @@ class IndexServer {
         return search_engine_.load(std::memory_order_acquire) != nullptr;
     }
     void publish_engine(std::shared_ptr<SearchEngine> engine);
+
+    /// An engine is there and what it reads is one generation. An engine alone
+    /// is not enough: a build that breaks off publishes what it has written
+    /// before its thread can withdraw the engine.
+    bool serving() const;
+
+    /// Runs a build of indexer_. False when it failed, with `error` saying why.
+    /// An exception is such a failure: the build runs on its own thread, where
+    /// one that escaped would end the process.
+    bool run_build(const std::function<bool()>& build, std::string& error);
+    mutable std::mutex index_error_mu_;
+    std::string index_error_;  // Guarded by index_error_mu_.
+    std::atomic<int64_t> index_failed_at_ns_{0};  // 0 = no failed build.
 
     httplib::Server svr_;
     std::string socket_path_;
@@ -577,6 +607,15 @@ class IndexServer {
     // which terminates the process.
     std::thread indexing_thread_;
     std::mutex indexing_thread_mu_;
+    // The thread's body has not returned: it alone says when its build is over.
+    // Under build_end_mu_, like the next one.
+    bool own_build_running_ = false;
+    // The owner published an engine while the build ran: its end makes the
+    // engine count (models/races/late-engine-race.kdl).
+    bool engine_waits_for_build_ = false;
+    // Taken last and held for a few stores only: the build's thread takes it
+    // while indexing_thread_mu_ may be held to join that thread.
+    std::mutex build_end_mu_;
 
     // Cancels and joins any background indexing thread. Safe to call
     // multiple times. Called from shutdown().

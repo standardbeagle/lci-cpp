@@ -105,8 +105,18 @@ class MasterIndex {
     // -- Directory indexing ---------------------------------------------------
 
     /// Indexes all files in a directory tree using the pipeline.
-    /// Blocks until indexing completes. Returns false if already indexing.
+    /// Blocks until indexing completes. Returns false if already indexing, or
+    /// if the run was refused or cancelled; build_error() then says why.
     bool index_directory(const std::string& root);
+
+    /// Why the last index_directory() call returned false.
+    std::string build_error() const;
+
+    /// True after a run threw while it was writing the new generation: what
+    /// readers see is a mix of two. The next run that succeeds ends it.
+    bool incomplete() const {
+        return incomplete_.load(std::memory_order_acquire);
+    }
 
     /// Requests cooperative cancellation of any in-flight `index_directory`
     /// call. Safe to call from any thread. The flag is sticky for the
@@ -118,6 +128,9 @@ class MasterIndex {
     /// Returns true if cancellation has been requested for the current or
     /// most recent indexing run. Cleared at the start of the next run.
     bool stop_requested() const;
+
+    /// Whether request_stop() has a pipeline to pass the request on to.
+    bool has_active_pipeline() const;
 
     // -- Single-file operations -----------------------------------------------
 
@@ -254,6 +267,11 @@ class MasterIndex {
     /// thrown from the hook propagates out of index_directory() and so
     /// also exercises the unwind path a throwing scanner takes.
     void set_post_parse_hook(std::function<void()> hook);
+
+    /// The same for the two steps around it: the scan, which other threads can
+    /// already stop, and the commit, when the new generation is half written.
+    enum class BuildStep { Scanning, Committing };
+    void set_build_step_hook(std::function<void(BuildStep)> hook);
 
     /// File-snapshot publishes since construction. A bulk reindex must
     /// contribute EXACTLY one; incremental writers contribute one each.
@@ -455,7 +473,13 @@ class MasterIndex {
     Pipeline* active_pipeline_{nullptr};
     SideEffectAnalyzer* side_effect_sink_{nullptr};
     std::function<void()> post_parse_hook_;
+    std::function<void(BuildStep)> build_step_hook_;
     mutable std::mutex stop_mu_;
+
+    std::atomic<bool> incomplete_{false};
+    mutable std::mutex build_error_mu_;
+    std::string build_error_;  // Guarded by build_error_mu_.
+    bool build_failed(std::string reason);  // Always false.
 
     // Helpers
     void set_bulk_indexing(bool enabled);

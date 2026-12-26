@@ -1,0 +1,57 @@
+// A build that breaks off while it writes the new generation (out of memory) publishes what it has:
+// a mix of two generations. A query may read the old generation while the build writes, and none may
+// be let in on the mix. Not covered, and accepted: a query let in just before the build breaks off.
+//
+// The protection is an order: the index is marked before the mix becomes visible, and every request
+// looks at the mark (MasterIndex::index_directory's unwind guard, IndexServer::serving).
+// unprotected/ marks it afterwards. Both files have the same query,
+// so here statewalk warns that nothing enables ask-the-mix: that is the point.
+//
+//   statewalk check models/races/half-written-index-race.kdl               no violation
+//   statewalk check models/races/unprotected/half-written-index-race.kdl   breaks the invariant
+model "half-written-index-race"
+fixture "server-with-a-reindex-running"
+
+actor "server" role="server"
+
+machine "Index" {
+    state "Writing" initial=#true observe="answers from the old generation while the new one is written"
+    state "Marked" observe="still the old generation, and marked incomplete"
+    state "Visible" observe="a mix of two generations, not marked"
+    state "Broken" terminal=#true observe="a mix of two generations, marked incomplete"
+    state "New" terminal=#true observe="answers from the new generation"
+    instance "index"
+
+    action "commit" environment=#true description="the build succeeds" {
+        move from="Writing" to="New"
+        roles "server"
+    }
+    action "mark" environment=#true description="the build throws; the mark is set first" {
+        move from="Writing" to="Marked"
+        roles "server"
+    }
+    action "publish-mix" environment=#true description="closing the window publishes what was written" {
+        move from="Marked" to="Broken"
+        roles "server"
+    }
+}
+
+machine "Query" {
+    state "Waiting" initial=#true terminal=#true observe="has not been let in"
+    state "OnOneGeneration" terminal=#true observe="was let in and reads one generation"
+    state "OnTheMix" terminal=#true observe="was let in and reads the mix"
+    instance "query"
+
+    action "ask" environment=#true description="let in while whole: the index is not marked" {
+        move from="Waiting" to="OnOneGeneration"
+        roles "server"
+        requires "index in (Writing, New)" bound=#true
+    }
+    action "ask-the-mix" environment=#true description="let in on the mix: the index is not marked" {
+        move from="Waiting" to="OnTheMix"
+        roles "server"
+        requires "index in (Visible)" bound=#true
+    }
+}
+
+invariant "no-query-starts-on-a-mix" "query in (Waiting, OnOneGeneration)"

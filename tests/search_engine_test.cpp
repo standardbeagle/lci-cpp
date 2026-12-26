@@ -357,6 +357,31 @@ TEST(ContextExtractorTest, WindowHoldsExactlyNumLines) {
 // The 100-line window of the long-function branch is built unclamped
 // (start + 100). Pins that it still cannot run past the end of the file for a
 // match on a long function's last statement.
+// The search path knows the match's offset and reads only the window; it must
+// hand back what counting the lines from the top does.
+TEST(ContextExtractorTest, WindowAtAnOffsetIsTheWindowOfItsLine) {
+    for (const std::string text :
+         {"one\ntwo\n\nfour\nfive\nsix\n", "one\ntwo\n\nfour\nfive\nsix",
+          "one\r\ntwo\r\n\r\nfour\r\nfive\r\nsix\r\n"}) {
+        FileContentStore store;
+        const ContextExtractor extractor(store, 50);
+        const std::string_view content = text;
+        int line = 1;
+        for (size_t at = 0; at < content.size(); ++at) {
+            for (int size : {1, 2, 3, 4, 50}) {
+                const auto whole =
+                    extractor.extract(FileID{1}, {}, line, size, content);
+                const auto window = ContextExtractor::extract_lines_at(
+                    content, at, line, size);
+                EXPECT_EQ(window.lines, whole.lines) << at << " " << size;
+                EXPECT_EQ(window.start_line, whole.start_line);
+                EXPECT_EQ(window.end_line, whole.end_line);
+            }
+            if (content[at] == '\n') ++line;
+        }
+    }
+}
+
 TEST(ContextExtractorTest, LongFunctionWindowStaysInsideTheFile) {
     TempDir dir;
     Config cfg = make_default_config();

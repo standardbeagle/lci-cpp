@@ -5,6 +5,9 @@
 
 #include <ctime>
 #include <filesystem>
+#include <fstream>
+
+#include "unique_temp.h"
 
 #ifndef _WIN32
 #include <sys/stat.h>
@@ -75,6 +78,28 @@ TEST(PortableTest, ExecutablePathPointsAtTestBinary) {
     auto p = portable::executable_path();
     EXPECT_TRUE(std::filesystem::exists(p));
     EXPECT_NE(p.filename().string().find("lci_tests"), std::string::npos);
+}
+
+TEST(PortableTest, ReplacedExecutableResolvesToTheNewFile) {
+    const auto dir = lci::test::unique_temp_dir("lci_portable_exe_");
+    std::filesystem::create_directories(dir);
+    const auto exe = dir / "lci";
+    std::ofstream(exe) << "new build";
+
+    // What /proc/self/exe reads after an upgrade renamed a new file over it.
+    EXPECT_EQ(portable::installed_executable_path(exe.string() + " (deleted)"),
+              exe);
+    EXPECT_EQ(portable::installed_executable_path(exe), exe);
+
+    // A file really named that way is left alone, and so is a removed one.
+    const std::filesystem::path odd = dir / "tool (deleted)";
+    std::ofstream(odd) << "x";
+    EXPECT_EQ(portable::installed_executable_path(odd), odd);
+    const std::filesystem::path gone = dir / "gone (deleted)";
+    EXPECT_EQ(portable::installed_executable_path(gone), gone);
+
+    std::error_code ec;
+    std::filesystem::remove_all(dir, ec);
 }
 
 TEST(PortableTest, ParseDoubleBasic) {

@@ -67,35 +67,6 @@ namespace cli {
 using namespace grep_filters;
 using namespace ast_filters;
 
-std::optional<nlohmann::json> search_union_patterns(
-    Client& client, const std::vector<std::string>& patterns, int max_results,
-    bool case_insensitive, std::string& error,
-    const std::vector<std::string>& paths) {
-    nlohmann::json all = nlohmann::json::array();
-    std::set<std::pair<std::string, int>> seen;
-    for (const auto& p : patterns) {
-        if (p.empty()) continue;
-        std::string err;
-        auto j = client.search(p, max_results, case_insensitive, false, err,
-                               paths);
-        if (!j) {
-            error = err;
-            return std::nullopt;
-        }
-        for (auto& r : j->value("results", nlohmann::json::array())) {
-            std::string path = r.value("path", "");
-            int line = r.value("line", 0);
-            auto key = std::make_pair(path, line);
-            if (seen.contains(key)) continue;
-            seen.insert(key);
-            all.push_back(r);
-        }
-    }
-    nlohmann::json wrapper;
-    wrapper["results"] = all;
-    return wrapper;
-}
-
 // Resolve the trailing path positionals (`lci grep pattern <path>...`, ripgrep
 // `rg pattern [path...]` convention) to ROOT-relative form so they line up with
 // the root-relative paths the index stores and matches against server-side.
@@ -194,64 +165,46 @@ std::optional<nlohmann::json> search_all_pages(
             std::cerr << "Warning: result set reaches the server's "
                       << kSearchServerCeiling
                       << "-row ceiling; output beyond it is truncated\n";
+            (*page)["truncated"] = true;
             return page;
         }
         request = std::min(request * 2, kSearchServerCeiling);
     }
 }
 
-// Regex-aware invert-match: synthesizes one row per line that does NOT
-// match `re`, for every file in `results` (first-seen order). The literal
-// invert_match_rows cannot serve regex mode — it would invert against the
-// trigram seeds, not the pattern. Honors the per-file cap like grep -m.
-nlohmann::json invert_match_rows_regex(const nlohmann::json& results,
-                                       const RE2& re,
-                                       int max_count_per_file) {
-    std::vector<std::string> ordered_paths;
-    std::set<std::string> seen;
-    for (const auto& r : results) {
-        std::string p = r.value("path", "");
-        if (p.empty() || seen.contains(p)) continue;
-        seen.insert(p);
-        ordered_paths.push_back(std::move(p));
-    }
+}  // namespace
 
-    nlohmann::json inverted = nlohmann::json::array();
-    for (const auto& path : ordered_paths) {
-        std::ifstream in(path);
-        if (!in) continue;
-        std::string line;
-        int line_no = 0;
-        int kept = 0;
-        while (std::getline(in, line)) {
-            ++line_no;
-            line.resize(grep_filters::without_line_ending(line).size());
-            re2::StringPiece sp(line.data(), line.size());
-            if (RE2::PartialMatch(sp, re)) continue;
-            nlohmann::json row;
-            row["path"] = path;
-            row["line"] = line_no;
-            row["column"] = kColumnUnknown;
-            row["match"] = line;
-            nlohmann::json ctx;
-            ctx["block_type"] = "lines";
-            ctx["start_line"] = line_no;
-            ctx["end_line"] = line_no;
-            ctx["is_complete"] = true;
-            ctx["lines"] = nlohmann::json::array({line});
-            ctx["matched_lines"] = nlohmann::json::array({line_no});
-            ctx["match_count"] = 1;
-            row["context"] = std::move(ctx);
-            inverted.push_back(std::move(row));
-            if (max_count_per_file > 0 && ++kept >= max_count_per_file) {
-                break;
-            }
+std::optional<nlohmann::json> search_patterns(
+    Client& client, const std::vector<std::string>& patterns, int limit,
+    bool case_insensitive, std::string& error,
+    const std::vector<std::string>& paths) {
+    auto rows_of = [&](const std::string& pattern) {
+        return limit == kAllRows || limit > kSearchServerCeiling
+                   ? search_all_pages(client, pattern, case_insensitive, error,
+                                      paths)
+                   : client.search(pattern, limit, case_insensitive, false,
+                                   error, paths);
+    };
+    if (patterns.size() == 1) return rows_of(patterns.front());
+
+    nlohmann::json merged;
+    nlohmann::json all = nlohmann::json::array();
+    std::set<std::pair<std::string, int>> seen;
+    for (const auto& pattern : patterns) {
+        auto page = rows_of(pattern);
+        if (!page) return std::nullopt;
+        if (page->contains("truncated")) merged["truncated"] = true;
+        auto rows = page->find("results");
+        if (rows == page->end() || !rows->is_array()) continue;
+        for (auto& row : *rows) {
+            auto key = std::make_pair(row.value("path", std::string{}),
+                                      row.value("line", 0));
+            if (seen.insert(key).second) all.push_back(std::move(row));
         }
     }
-    return inverted;
+    merged["results"] = std::move(all);
+    return merged;
 }
-
-}  // namespace
 
 int run_search(const GlobalFlags& flags, const SearchCommandOptions& options) {
     if (!validate_search_options(options)) return 1;
@@ -580,42 +533,8 @@ int run_search(const GlobalFlags& flags, const SearchCommandOptions& options) {
             return 1;
         }
 
-        if (all_patterns.size() == 1) {
-            result = search_all_pages(*client, all_patterns.front(),
-                                      case_insensitive, search_err,
-                                      scoped_paths);
-        } else {
-            // Union of per-pattern pages, dedup by (path, line), first
-            // occurrence wins so the positional pattern's ranking is
-            // preserved. Same merge as search_union_patterns, but paged:
-            // a fixed per-pattern cap applied before the client-side
-            // post-filters reports matches past the cap as absent.
-            nlohmann::json all = nlohmann::json::array();
-            std::set<std::pair<std::string, int>> seen;
-            bool failed = false;
-            for (const auto& p : all_patterns) {
-                auto page = search_all_pages(*client, p, case_insensitive,
-                                             search_err, scoped_paths);
-                if (!page) {
-                    failed = true;
-                    break;
-                }
-                auto it = page->find("results");
-                if (it == page->end() || !it->is_array()) continue;
-                for (auto& r : *it) {
-                    auto key = std::make_pair(r.value("path", std::string{}),
-                                              r.value("line", 0));
-                    if (seen.insert(key).second) {
-                        all.push_back(std::move(r));
-                    }
-                }
-            }
-            if (!failed) {
-                nlohmann::json wrapper;
-                wrapper["results"] = std::move(all);
-                result = std::move(wrapper);
-            }
-        }
+        result = search_patterns(*client, all_patterns, kAllRows,
+                                 case_insensitive, search_err, scoped_paths);
     }
 
     auto elapsed = std::chrono::steady_clock::now() - start;
@@ -695,6 +614,23 @@ int run_search(const GlobalFlags& flags, const SearchCommandOptions& options) {
         }
     }
 
+    // -- Word boundary filter (grep -w, Go honors on `lci search`) ----------
+    //
+    // Go's `findAllMatchesWithOptions` rewrites a non-regex word-boundary
+    // search into `\b<quoted>\b` regex (engine.go:314). We post-filter rows
+    // already returned by the literal-match engine, checking byte boundaries
+    // on the matched line. Byte-level, no std::regex. See Karpathy rule:
+    // word_boundary checks must be byte-level not regex.
+    //
+    // Runs before the comment/code/string filters: it may move a row to a
+    // later match of its line, and they judge the place the row points at.
+    if (word_boundary) {
+        auto raw = j.value("results", nlohmann::json::array());
+        j["results"] = apply_word_boundary(std::move(raw), all_patterns,
+                                           case_insensitive,
+                                           regex_filter.get());
+    }
+
     // -- AST-aware content filters -----------------------------------------
     //
     // Heuristic post-filter pass for `--comments-only`, `--code-only`, and
@@ -738,25 +674,6 @@ int run_search(const GlobalFlags& flags, const SearchCommandOptions& options) {
                                           include_pattern);
     }
 
-    // -- Word boundary filter (grep -w, Go honors on `lci search`) ----------
-    //
-    // Go's `findAllMatchesWithOptions` rewrites a non-regex word-boundary
-    // search into `\b<quoted>\b` regex (engine.go:314). We post-filter rows
-    // already returned by the literal-match engine, checking byte boundaries
-    // on the matched line. Byte-level, no std::regex. See Karpathy rule:
-    // word_boundary checks must be byte-level not regex.
-    if (word_boundary) {
-        auto raw = j.value("results", nlohmann::json::array());
-        // Use the first non-empty pattern as the boundary check target.
-        // When `--patterns` are present, each row's own `match` field is the
-        // authoritative match text; apply_word_boundary falls back to that
-        // per-row, so we only need a default for the column-missing path.
-        std::string boundary_pat =
-            all_patterns.empty() ? pattern : all_patterns.front();
-        j["results"] = apply_word_boundary(std::move(raw), boundary_pat,
-                                           case_insensitive);
-    }
-
     // -- Object ID toggle (--ids / --no-ids, Go honors on `lci search`) ------
     //
     // Go default: include object_id. `--no-ids` forces exclusion; `--ids`
@@ -785,14 +702,10 @@ int run_search(const GlobalFlags& flags, const SearchCommandOptions& options) {
     // wrong-row-count bug.
     if (invert_match) {
         auto raw = j.value("results", nlohmann::json::array());
-        if (regex_filter) {
-            j["results"] = invert_match_rows_regex(
-                std::move(raw), *regex_filter, max_count_per_file);
-        } else {
-            j["results"] = invert_match_rows(std::move(raw), all_patterns,
-                                             case_insensitive,
-                                             max_count_per_file);
-        }
+        j["results"] = invert_match_rows(
+            raw,
+            line_matcher(all_patterns, case_insensitive, regex_filter.get()),
+            max_count_per_file);
     } else if (max_count_per_file > 0) {
         auto raw = j.value("results", nlohmann::json::array());
         j["results"] = apply_max_count_per_file(std::move(raw),
@@ -811,7 +724,7 @@ int run_search(const GlobalFlags& flags, const SearchCommandOptions& options) {
                 {"results", summary},
                 {"mode", "count"},
             };
-            std::cout << output.dump(2) << '\n';
+            std::cout << json_text(output) << '\n';
             return 0;
         }
         std::printf("Found matches in %zu file(s) in %.1fms (count mode)\n\n",
@@ -837,7 +750,7 @@ int run_search(const GlobalFlags& flags, const SearchCommandOptions& options) {
                 {"results", summary},
                 {"mode", "files-with-matches"},
             };
-            std::cout << output.dump(2) << '\n';
+            std::cout << json_text(output) << '\n';
             return 0;
         }
         std::printf("Found %zu file(s) with matches in %.1fms "
@@ -864,7 +777,7 @@ int run_search(const GlobalFlags& flags, const SearchCommandOptions& options) {
             {"results", std::move(rows)},
             {"mode", "invert-match"},
         };
-        std::cout << output.dump(2) << '\n';
+        std::cout << json_text(output) << '\n';
         return 0;
     }
 
@@ -925,7 +838,7 @@ int run_search(const GlobalFlags& flags, const SearchCommandOptions& options) {
                 {"results", groups},
                 {"mode", "group"},
             };
-            std::cout << output.dump(2) << '\n';
+            std::cout << json_text(output) << '\n';
             return 0;
         }
         std::printf("Found %zu matches in %zu file(s) in %.1fms (group mode)\n\n",
