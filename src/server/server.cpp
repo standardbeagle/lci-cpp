@@ -354,15 +354,16 @@ IndexServer::~IndexServer() {
 
 // -- Watch pipeline ------------------------------------------------------------
 
-/// Starts the watch path. No-op when watch_mode is off or a pipeline is
-/// already running. It starts BEFORE the startup build reads its first file:
+/// Starts the watch path. No-op when watch_mode is off, a pipeline is already
+/// running, or shutdown() has closed the path. It starts BEFORE the startup build reads its first file:
 /// a file changed after the scan read it would otherwise have no event left
 /// to correct the index (models/README.md F1). Events that arrive while a
 /// bulk run holds the index are queued; the pipeline plans and applies them
 /// once the run has published (WatchPipeline::on_rebuild).
 void IndexServer::start_watch_pipeline() {
     if (!config_.index.watch_mode) return;
-    if (watch_pipeline_) return;
+    std::lock_guard lock(watch_mu_);
+    if (watch_closed_ || watch_pipeline_) return;
     auto pipeline = std::make_unique<WatchPipeline>(config_, *indexer_);
     if (!pipeline->start()) return;
     watch_pipeline_ = std::move(pipeline);
@@ -370,7 +371,17 @@ void IndexServer::start_watch_pipeline() {
 
 /// Stops and destroys the watch pipeline, if any.
 void IndexServer::stop_watch_pipeline() {
-    watch_pipeline_.reset();
+    std::unique_ptr<WatchPipeline> pipeline;
+    {
+        std::lock_guard lock(watch_mu_);
+        pipeline = std::move(watch_pipeline_);
+    }
+    // Destroyed outside the lock: the destructor joins the pipeline's threads.
+}
+
+bool IndexServer::is_watching() const {
+    std::lock_guard lock(watch_mu_);
+    return watch_pipeline_ != nullptr;
 }
 
 // -- Configuration ------------------------------------------------------------
@@ -505,6 +516,10 @@ bool IndexServer::start() {
         shutdown_requested_ = false;
     }
     shutdown_triggered_.store(false, std::memory_order_release);
+    {
+        std::lock_guard lock(watch_mu_);
+        watch_closed_ = false;
+    }
 
     auto sock = socket_path();
 
@@ -806,6 +821,12 @@ void IndexServer::wait() {
 
 bool IndexServer::shutdown() {
     std::lock_guard lifecycle_lock(lifecycle_mu_);
+    {
+        // Only here, not in shutdown_locked(): after a failed start() the
+        // owner may still publish its engine and have its index watched.
+        std::lock_guard lock(watch_mu_);
+        watch_closed_ = true;
+    }
     return shutdown_locked();
 }
 

@@ -457,6 +457,20 @@ std::string extract_symbol_content(std::string_view content,
 // Duplicate detection
 // ============================================================================
 
+namespace {
+
+/// Whether an indexed symbol is the changed symbol itself rather than a copy
+/// of it. Identity is file and name, not line: the index may still hold the
+/// version from before an edit that moved the symbol, and matching on the line
+/// then reported the symbol as a duplicate of itself. Known limit: same-named
+/// methods of two types in one file count as one symbol, so a copy between
+/// them is not reported.
+bool is_same_symbol(const SymbolInfo& changed, const SymbolInfo& indexed) {
+    return changed.file_path == indexed.file_path && changed.name == indexed.name;
+}
+
+}  // namespace
+
 void Analyzer::find_duplicates(const std::vector<SymbolInfo>& new_symbols,
                                const std::vector<SymbolInfo>& existing_symbols,
                                const AnalysisParams& params,
@@ -502,7 +516,7 @@ void Analyzer::find_duplicates(const std::vector<SymbolInfo>& new_symbols,
         // Exact duplicates.
         if (auto it = existing_hashes.find(new_hash); it != existing_hashes.end()) {
             for (const auto* es : it->second) {
-                if (es->file_path == ns.file_path && es->line == ns.line) continue;
+                if (is_same_symbol(ns, *es)) continue;
 
                 DuplicateFinding f;
                 f.severity = determine_duplicate_severity(1.0, ns.end_line - ns.line);
@@ -523,7 +537,7 @@ void Analyzer::find_duplicates(const std::vector<SymbolInfo>& new_symbols,
         for (size_t ei = 0; ei < existing_symbols.size(); ++ei) {
             const auto& es = existing_symbols[ei];
             if (es.content.empty()) continue;
-            if (es.file_path == ns.file_path && es.line == ns.line) continue;
+            if (is_same_symbol(ns, es)) continue;
             if (existing_norm[ei] == new_hash) continue;
 
             double lo = static_cast<double>(
