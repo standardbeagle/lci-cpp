@@ -13,6 +13,7 @@
 #endif
 
 #include "helpers/test_git.h"
+#include "helpers/unique_temp.h"
 #include "portable_env.h"
 
 #include <nlohmann/json.hpp>
@@ -2167,6 +2168,102 @@ TEST(GitAnalysis, CommitScopeOnAMergeAnalyzesTheFirstParentDiff) {
     EXPECT_EQ(report.summary.symbols_modified, 1);
 
     fs::remove_all(repo);
+}
+
+// ============================================================================
+// Duplicate findings
+// ============================================================================
+
+/// A repo with a committed calc.go, and the WIP analysis of an edit to it
+/// against an index built BEFORE the edit: the index then holds every symbol
+/// at its old line, as a running server's does until its watcher catches up.
+class GitDuplicates : public ::testing::Test {
+  protected:
+    void SetUp() override {
+        repo_ = lci::test::unique_temp_dir("lci_git_duplicates_");
+        std::filesystem::create_directories(repo_);
+        ASSERT_TRUE(lci::test::run_git(repo_, "init -q"));
+    }
+    void TearDown() override {
+        std::error_code ec;
+        std::filesystem::remove_all(repo_, ec);
+    }
+
+    void analyze_edit(const std::string& committed, const std::string& edited,
+                      AnalysisReport& report) {
+        std::ofstream(repo_ / "calc.go") << committed;
+        ASSERT_TRUE(lci::test::run_git(repo_, "add -A"));
+        ASSERT_TRUE(lci::test::run_git(
+            repo_,
+            "-c user.email=fixture@lci.test -c user.name=lci-fixture "
+            "-c commit.gpgsign=false commit -q -m one"));
+        Config cfg = make_default_config();
+        cfg.project.root = repo_.string();
+        MasterIndex index(cfg);
+        ASSERT_TRUE(index.index_directory(repo_.string()));
+
+        std::ofstream(repo_ / "calc.go") << edited;
+        Provider p;
+        ASSERT_TRUE(Provider::create(repo_.string(), p));
+        Analyzer analyzer(p, index);
+        AnalysisParams params = AnalysisParams::defaults();
+        params.scope = AnalysisScope::WIP;
+        ASSERT_TRUE(analyzer.analyze(params, report));
+    }
+
+    static std::string total(const std::string& name, const std::string& last) {
+        return "func " + name +
+               "(items []int, rate int, base int) int {\n"
+               "\tsum := base\n"
+               "\tfor index, item := range items {\n"
+               "\t\tsum += item * rate\n"
+               "\t\tif index > limit {\n"
+               "\t\t\tsum -= discount\n"
+               "\t\t}\n"
+               "\t}\n"
+               "\treturn " + last + "\n}\n";
+    }
+
+    std::filesystem::path repo_;
+};
+
+TEST_F(GitDuplicates, LineShiftedSymbolIsNotItsOwnDuplicate) {
+    // Both symbols move down three lines. Total is only re-spaced, so its
+    // normalized body stays the same (the exact loop's case); Scaled changes
+    // one token (the structural loop's).
+    AnalysisReport report;
+    ASSERT_NO_FATAL_FAILURE(analyze_edit(
+        "package main\n\n" + total("Total", "sum") +
+            "\nfunc Scaled(a, b, c, d, e int) int {\n"
+            "\treturn a*b + c*d + e + alpha + beta + gamma + delta\n}\n",
+        "package main\n\nimport \"fmt\"\n\nvar _ = fmt.Sprint\n" +
+            total("Total", "  sum") +
+            "\nfunc Scaled(a, b, c, d, e int) int {\n"
+            "\treturn a*b + c*d + e + alpha + beta + gamma + delta + extra\n}\n",
+        report));
+    ASSERT_EQ(report.summary.symbols_modified, 2) << "both must be in scope";
+    for (const auto& d : report.duplicates) {
+        ADD_FAILURE() << d.type << ": " << d.new_code.symbol_name << " at line "
+                      << d.new_code.start_line << " reported against "
+                      << d.existing_code.symbol_name << " at line "
+                      << d.existing_code.start_line;
+    }
+}
+
+TEST_F(GitDuplicates, CopyUnderAnotherNameIsStillReported) {
+    // The copy sits above the original, so the original moves too.
+    AnalysisReport report;
+    ASSERT_NO_FATAL_FAILURE(analyze_edit(
+        "package main\n\n" + total("Total", "sum"),
+        "package main\n\n" + total("Sum", "sum") + "\n" + total("Total", "sum"),
+        report));
+    bool found = false;
+    for (const auto& d : report.duplicates) {
+        EXPECT_NE(d.new_code.symbol_name, d.existing_code.symbol_name);
+        found = found || (d.new_code.symbol_name == "Sum" &&
+                          d.existing_code.symbol_name == "Total");
+    }
+    EXPECT_TRUE(found) << "the copy of Total under the name Sum was not reported";
 }
 
 }  // namespace
