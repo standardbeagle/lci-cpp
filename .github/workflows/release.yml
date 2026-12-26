@@ -7,24 +7,35 @@ on:
   push:
     tags:
       - "v*"
+  # A trial: a PR that changes this file builds and tests the Linux and Windows
+  # packages, as version 0.0.0; a run started by hand builds macOS too. Only a
+  # pushed tag publishes.
+  pull_request:
+    paths:
+      - ".github/workflows/release.yml"
+  workflow_dispatch:
 
 permissions:
   contents: read
 
+env:
+  RELEASE_TAG: ${{ github.event_name == 'push' && github.ref_name || 'v0.0.0' }}
+
 jobs:
-  # Linux + Windows build on the self-hosted runners ($0). macOS builds on a
-  # GitHub-hosted runner (only billed leg). Artifact retention trimmed 5 -> 2;
-  # these are consumed by the publish job in the same run.
+  # What a release ships is built on GitHub's machines, each job on a fresh one.
+  # Artifact retention trimmed 5 -> 2; these are consumed by the publish job in
+  # the same run.
   build-linux:
-    runs-on: [self-hosted, linux, lci-linux]
-    timeout-minutes: 60
-    # Cap parallelism on the shared self-hosted runner — an uncapped 12-way
-    # compile spiked RAM and froze the WSL VM. cmake honors this with no number.
-    env:
-      CMAKE_BUILD_PARALLEL_LEVEL: "6"
-      CTEST_PARALLEL_LEVEL: "6"
+    # 24.04, not latest: a binary built against a newer glibc would not start there.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
     name: build / lci-linux-amd64
     steps:
+      - name: Only on GitHub's machines
+        if: runner.environment != 'github-hosted'
+        run: |
+          echo "::error::Release files are built on GitHub's machines only."
+          exit 1
       - uses: actions/checkout@v4
 
       # zip/unzip/curl/tar are required by bootstrap-vcpkg.sh; without zip it
@@ -51,13 +62,6 @@ jobs:
             sudo apt-get install -y $need
           fi
 
-      # run-vcpkg@v11 fatally errors ('pathspec vcpkg did not match') when a
-      # vcpkg checkout already exists in the workspace on a persistent
-      # self-hosted runner (it is not a git submodule). Remove it so the action
-      # clones the pinned commit fresh, matching the ephemeral-runner path.
-      - name: Clean stale vcpkg
-        run: rm -rf "${{ github.workspace }}/vcpkg"
-
       - name: Set up vcpkg
         uses: lukka/run-vcpkg@v11
         with:
@@ -71,7 +75,7 @@ jobs:
           cmake --preset release \
             -G Ninja \
             -DFETCHCONTENT_BASE_DIR=$PWD/.deps-release-gcc-13 \
-            -DLCI_VERSION="${GITHUB_REF_NAME#v}" \
+            -DLCI_VERSION="${RELEASE_TAG#v}" \
             -DCMAKE_TOOLCHAIN_FILE=$VCPKG_ROOT/scripts/buildsystems/vcpkg.cmake
 
       - name: Build
@@ -87,7 +91,7 @@ jobs:
         run: |
           reported="$(./build/release/src/lci --version)"
           echo "$reported"
-          [ "${reported##* }" = "${GITHUB_REF_NAME#v}" ]
+          [ "${reported##* }" = "${RELEASE_TAG#v}" ]
 
       - name: Package
         run: |
@@ -107,30 +111,21 @@ jobs:
             build/release/src/lci
           retention-days: 2
 
-      - name: Reclaim build space
-        if: always()
-        run: rm -rf build/release
-
-  # Windows — self-hosted (lci-windows). $0 billed. Ships a single TGZ
-  # (lci-<ver>-win64.tar.gz) — install.ps1 and updater::select_asset both match
+  # Windows. Ships a single TGZ (lci-<ver>-win64.tar.gz) — install.ps1 and updater::select_asset both match
   # *win64*.tar.gz, and Windows 10+ ships tar.exe, so no ZIP generator is
   # needed. Unit suite (lci_tests) gates the package, mirroring build-linux.
   build-windows:
-    runs-on: [self-hosted, windows, lci-windows]
-    timeout-minutes: 75
-    # Cap parallelism on the shared self-hosted runner — see build-linux.
-    env:
-      CMAKE_BUILD_PARALLEL_LEVEL: "6"
-      CTEST_PARALLEL_LEVEL: "6"
+    runs-on: windows-2022
+    timeout-minutes: 180
     name: build / lci-windows-amd64
     steps:
+      - name: Only on GitHub's machines
+        if: runner.environment != 'github-hosted'
+        shell: bash
+        run: |
+          echo "::error::Release files are built on GitHub's machines only."
+          exit 1
       - uses: actions/checkout@v4
-
-      # run-vcpkg@v11 fatally errors when a vcpkg checkout already exists in the
-      # workspace on a persistent self-hosted runner; remove it so the action
-      # clones the pinned commit fresh.
-      - name: Clean stale vcpkg
-        run: if (Test-Path "${{ github.workspace }}/vcpkg") { Remove-Item -Recurse -Force "${{ github.workspace }}/vcpkg" }
 
       - name: Set up vcpkg
         uses: lukka/run-vcpkg@v11
@@ -150,7 +145,7 @@ jobs:
           cmake --preset release `
             "-DFETCHCONTENT_BASE_DIR=$PWD/.deps-msvc" `
             -DVCPKG_TARGET_TRIPLET=x64-windows-static-md `
-            "-DLCI_VERSION=$($env:GITHUB_REF_NAME -replace '^v','')" `
+            "-DLCI_VERSION=$($env:RELEASE_TAG -replace '^v','')" `
             -DCMAKE_TOOLCHAIN_FILE="$env:VCPKG_ROOT/scripts/buildsystems/vcpkg.cmake"
 
       - name: Build
@@ -174,7 +169,7 @@ jobs:
           if (-not $exe) { throw "lci.exe not found under build/release" }
           $reported = & $exe.FullName --version
           Write-Output $reported
-          $expected = $env:GITHUB_REF_NAME -replace '^v',''
+          $expected = $env:RELEASE_TAG -replace '^v',''
           if (($reported -split ' ')[-1] -ne $expected) { throw "reported '$reported', tag is $expected" }
 
       # Use CMake's cpack explicitly. Chocolatey ships its own cpack.exe
@@ -195,26 +190,11 @@ jobs:
           path: build/release/lci-*.tar.gz
           retention-days: 2
 
-      # A daemon a test left running holds its lci.exe open, which would fail
-      # the removal below. Only lci.exe from this workspace's build tree is
-      # stopped: the host may run other copies.
-      - name: Stop this build's daemons
-        if: always()
-        run: |
-          $tree = [IO.Path]::GetFullPath('build/release') + '\'
-          Get-Process lci -ErrorAction SilentlyContinue |
-            Where-Object { $_.Path -and $_.Path.StartsWith($tree, [StringComparison]::OrdinalIgnoreCase) } |
-            Stop-Process -Force
-
-      - name: Reclaim build space
-        if: always()
-        run: if (Test-Path build/release) { Remove-Item -Recurse -Force build/release }
-
-  # macOS — GitHub-hosted (the only billed leg). Native arm64 (macos-latest is
-  # Apple Silicon); ships lci-<ver>-Darwin.tar.gz, which install.sh's Darwin
+  # macOS. Native arm64 (macos-latest is Apple Silicon); ships lci-<ver>-Darwin.tar.gz, which install.sh's Darwin
   # branch and updater::select_asset both match. x86_64 macs are not served by
   # this artifact (universal binary is a tracked follow-up).
   build-macos:
+    if: github.event_name != 'pull_request'
     runs-on: macos-latest
     timeout-minutes: 70
     name: build / lci-darwin-arm64
@@ -243,7 +223,7 @@ jobs:
           cmake --preset release \
             -G Ninja \
             -DFETCHCONTENT_BASE_DIR=$PWD/.deps-ninja \
-            -DLCI_VERSION="${GITHUB_REF_NAME#v}" \
+            -DLCI_VERSION="${RELEASE_TAG#v}" \
             -DCMAKE_TOOLCHAIN_FILE=$VCPKG_ROOT/scripts/buildsystems/vcpkg.cmake
 
       - name: Build
@@ -258,7 +238,7 @@ jobs:
         run: |
           reported="$(./build/release/src/lci --version)"
           echo "$reported"
-          [ "${reported##* }" = "${GITHUB_REF_NAME#v}" ]
+          [ "${reported##* }" = "${RELEASE_TAG#v}" ]
 
       - name: Package
         run: |
@@ -272,12 +252,9 @@ jobs:
           path: build/release/lci-*.tar.gz
           retention-days: 2
 
-      - name: Reclaim build space
-        if: always()
-        run: rm -rf build/release
-
   release:
     needs: [build-linux, build-windows, build-macos]
+    if: github.event_name == 'push'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     name: publish
