@@ -386,10 +386,7 @@ void IndexServer::handle_reindex(const httplib::Request& req,
             error_response(res, 500, "project root is not resolvable");
             return;
         }
-        std::error_code rel_ec;
-        const auto rel = std::filesystem::relative(target, root, rel_ec);
-        // Outside the root iff the relative path escapes via a leading "..".
-        if (rel_ec || (!rel.empty() && *rel.begin() == "..")) {
+        if (!server_request::is_within_root(root, target)) {
             error_response(res, 400,
                            "reindex path is outside the project root: " +
                                root_path);
