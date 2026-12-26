@@ -12,6 +12,7 @@
 #include <condition_variable>
 #include <filesystem>
 #include <fstream>
+#include <future>
 #include <mutex>
 #include <set>
 #include <stdexcept>
@@ -881,9 +882,6 @@ TEST(MasterIndexTest, IndexDirectoryClearsStaleStopFlag) {
 
 TEST(MasterIndexTest, RequestStopFromAnotherThreadCancelsInFlightRun) {
     TempDir dir;
-    // Write a workload large enough that the indexing run takes
-    // measurable wall time on a debug build, so a request_stop()
-    // racing with run() can land mid-pipeline.
     for (int i = 0; i < 200; ++i) {
         dir.write_file("f" + std::to_string(i) + ".go",
                        "package f" + std::to_string(i) +
@@ -894,18 +892,32 @@ TEST(MasterIndexTest, RequestStopFromAnotherThreadCancelsInFlightRun) {
     cfg.project.root = dir.path().string();
     MasterIndex mi(cfg);
 
+    // The run waits at its scan until the stop is requested. Watching for
+    // is_indexing() instead missed the whole run when this thread got no time
+    // while it lasted, and then waited forever.
+    std::promise<void> scanning;
+    std::promise<void> stopped;
+    mi.set_build_step_hook([&](MasterIndex::BuildStep step) {
+        if (step != MasterIndex::BuildStep::Scanning) return;
+        scanning.set_value();
+        stopped.get_future().wait();
+    });
+    bool indexed = true;
     std::thread indexer([&] {
-        mi.index_directory(dir.path().string());
+        indexed = mi.index_directory(dir.path().string());
     });
 
-    // Spin until the run is visible, then request stop. This exercises
-    // the active_pipeline_ forwarding path (not the pre-stop path).
-    while (!mi.is_indexing()) {
-        std::this_thread::yield();
-    }
+    // The pipeline is published by now, so this exercises the
+    // active_pipeline_ forwarding path (not the pre-stop path).
+    scanning.get_future().wait();
+    EXPECT_TRUE(mi.is_indexing());
+    EXPECT_TRUE(mi.has_active_pipeline());
     mi.request_stop();
+    stopped.set_value();
 
     indexer.join();
+    EXPECT_FALSE(indexed);
+    EXPECT_EQ(mi.file_count(), 0);
     EXPECT_FALSE(mi.is_indexing());
     EXPECT_TRUE(mi.stop_requested());
 }
@@ -965,32 +977,26 @@ TEST(MasterIndexTest, GetProgressIsLiveAndThreadSafeDuringRun) {
     cfg.project.root = dir.path().string();
     MasterIndex mi(cfg);
 
+    // The run waits at its scan until its progress was read once, so that it
+    // can't be over before this thread gets to look.
+    std::promise<void> scanning;
+    std::promise<void> looked;
+    mi.set_build_step_hook([&](MasterIndex::BuildStep step) {
+        if (step != MasterIndex::BuildStep::Scanning) return;
+        scanning.set_value();
+        looked.get_future().wait();
+    });
     std::thread indexer([&] {
         mi.index_directory(dir.path().string());
     });
-
-    // Spin until the run is observable.
-    while (!mi.is_indexing()) {
-        std::this_thread::yield();
-    }
+    scanning.get_future().wait();
+    EXPECT_NE(mi.get_progress().phase, MasterIndex::IndexingPhase::Idle);
+    looked.set_value();
 
     // Poll progress repeatedly while the writer is mutating the
-    // ProgressTracker. Each call must (a) not crash, (b) return a
-    // monotonically non-decreasing files_scanned (within a single
-    // phase, because once we transition out of Scanning the counter
-    // switches sources from scanned->processed and may visibly reset),
-    // and (c) report a non-Idle phase at least once if the run lasts
-    // long enough to be observable.
-    bool saw_active_phase = false;
-    bool saw_nonzero_elapsed = false;
+    // ProgressTracker: no call may crash or leave the bounds.
     for (int i = 0; i < 200; ++i) {
         auto snap = mi.get_progress();
-        if (snap.phase != MasterIndex::IndexingPhase::Idle) {
-            saw_active_phase = true;
-        }
-        if (snap.elapsed_ms > 0) {
-            saw_nonzero_elapsed = true;
-        }
         // Percent is always within bounds.
         EXPECT_GE(snap.percent_complete, 0);
         EXPECT_LE(snap.percent_complete, 100);
@@ -999,19 +1005,8 @@ TEST(MasterIndexTest, GetProgressIsLiveAndThreadSafeDuringRun) {
 
     indexer.join();
 
-    // The run might finish faster than we can poll on a fast CI box.
-    // Guard the live-progress assertion behind the observable-window:
-    // if we never saw the run mid-flight, we still assert get_progress
-    // returns a valid idle snapshot.
     auto post = mi.get_progress();
     EXPECT_EQ(post.phase, MasterIndex::IndexingPhase::Idle);
-
-    // Sanity: at least one of {active phase observed, elapsed observed}
-    // must be true on machines where the run actually takes time.
-    // Don't fail on a too-fast machine; the prior crash-free polling
-    // is the load-bearing thread-safety assertion.
-    (void)saw_active_phase;
-    (void)saw_nonzero_elapsed;
 }
 
 TEST(MasterIndexTest, GetProgressPercentCompleteAlwaysWithinBounds) {
