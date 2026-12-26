@@ -1,0 +1,85 @@
+// The system lost file events, so the watch pipeline compares the whole root with the index. Meanwhile
+// somebody changes a file in a directory that has no watch (its creation was among the lost events), or one
+// that the ignore rules in force still drop.
+//
+// The protection: the pipeline sets the watch up anew and puts the current rules in force BEFORE its scan
+// reads anything (WatchPipeline::rescan_root). A change the scan is too early to see has an event of its own
+// then. unprotected/ holds the same model with the scan first.
+//
+//   statewalk check models/races/lost-events-race.kdl               no violation
+//   statewalk check models/races/unprotected/lost-events-race.kdl   breaks the invariant
+model "lost-events-race"
+fixture "server-that-lost-file-events"
+
+actor "pipeline" role="pipeline"
+actor "person" role="person"
+
+machine "Rescan" {
+    state "Lost" initial=#true observe="events were lost"
+    state "Between" observe="watches anew, has not scanned yet"
+    state "Done" terminal=#true observe="the rescan is over"
+    instance "r"
+
+    action "watch-anew" environment=#true description="sets the watch up anew and reads the rules again" {
+        move from="Lost" to="Between"
+        roles "pipeline"
+        requires "w is Off" bound=#true
+        effect instance="w" from="Off" to="On"
+    }
+    action "scan-finds-the-change" environment=#true description="reads the changed file" {
+        move from="Between" to="Done"
+        roles "pipeline"
+        requires "f is Changed" bound=#true
+        effect instance="f" from="Changed" to="Indexed"
+    }
+    action "scan-finds-nothing" environment=#true description="the file is as the index has it" {
+        move from="Between" to="Done"
+        roles "pipeline"
+        requires "f is Same" bound=#true
+    }
+}
+
+machine "File" {
+    state "Same" initial=#true terminal=#true observe="as the index has it"
+    state "Changed" terminal=#true observe="changed on disk, the index has the old text"
+    state "Indexed" terminal=#true observe="changed, and the index has the new text"
+    instance "f"
+
+    action "change-unseen" environment=#true description="no watch reports it" {
+        move from="Same" to="Changed"
+        roles "person"
+        requires "w is Off" bound=#true
+    }
+    action "change-seen" environment=#true description="the watch reports it" {
+        move from="Same" to="Changed"
+        roles "person"
+        requires "w is On and e is None" bound=#true
+        effect instance="e" from="None" to="Queued"
+    }
+}
+
+machine "Watch" {
+    state "Off" initial=#true observe="the directory has no watch, or the rules drop its events"
+    state "On" terminal=#true observe="a change has an event"
+    instance "w"
+}
+
+machine "Event" {
+    state "None" initial=#true terminal=#true observe="no event waits"
+    state "Queued" observe="an event waits for the next batch"
+    instance "e"
+
+    action "apply-event" environment=#true description="the next batch reads the file" {
+        move from="Queued" to="None"
+        roles "pipeline"
+        requires "r is Done and f is Changed" bound=#true
+        effect instance="f" from="Changed" to="Indexed"
+    }
+    action "apply-event-again" environment=#true description="the scan had read it already" {
+        move from="Queued" to="None"
+        roles "pipeline"
+        requires "r is Done and f is Indexed" bound=#true
+    }
+}
+
+invariant "no-change-is-forgotten" "r in (Lost, Between) or f in (Same, Indexed) or e is Queued"

@@ -1,4 +1,4 @@
-cmake_minimum_required(VERSION 3.25)
+cmake_minimum_required(VERSION 3.27)
 
 # Use ccache as the compiler launcher when it is installed — automatic for
 # local dev builds, a no-op where absent. Must be set before project()/
@@ -224,7 +224,7 @@ set(BUILD_SHARED_LIBS OFF CACHE BOOL "Build vendored dependencies static" FORCE)
 # first to hard-error). Configure then fails outright on a CMake 4 host while a
 # CMake 3.x host builds fine — the whole failure is invisible until someone
 # builds on a newer box. Give the vendored subprojects the 3.5 policy floor;
-# this project keeps its own 3.25 minimum declared above.
+# this project keeps its own 3.27 minimum declared above.
 if(CMAKE_VERSION VERSION_GREATER_EQUAL 4.0)
     set(CMAKE_POLICY_VERSION_MINIMUM 3.5 CACHE STRING
         "Policy floor for vendored dependencies that predate CMake 4")
@@ -342,16 +342,8 @@ if(NOT efsw_FOUND)
     FetchContent_Declare(efsw
     SYSTEM
         GIT_REPOSITORY https://github.com/SpartanJ/efsw.git
-        GIT_TAG 1.4.1
+        GIT_TAG 1.7.5
         GIT_SHALLOW TRUE
-        # Upstream data race (TSan-confirmed): FileWatcherInotify's destructor
-        # spins `while (mIsTakingAction)` to hand off with its inotify worker
-        # thread (which writes the flag in handleAction), but mIsTakingAction is
-        # a plain bool — unsynchronised cross-thread access. efsw already wraps
-        # mInitOK in its own Atomic<bool>; this makes mIsTakingAction match.
-        # Applied via `cmake -P` (file READ/WRITE, not sed) so it is portable
-        # across GNU/BSD/Windows and idempotent on an already-patched tree.
-        PATCH_COMMAND ${CMAKE_COMMAND} -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/patch-efsw.cmake
     )
     FetchContent_MakeAvailable(efsw)
 endif()

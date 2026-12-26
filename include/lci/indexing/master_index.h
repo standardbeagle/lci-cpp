@@ -19,6 +19,7 @@
 #include <lci/core/reference_tracker.h>
 #include <lci/core/symbol_store.h>
 #include <lci/core/trigram.h>
+#include <lci/indexing/binary_detector.h>
 #include <lci/indexing/pipeline.h>
 #include <lci/indexing/pipeline_progress.h>
 #include <lci/search/search_options.h>
@@ -394,6 +395,7 @@ class MasterIndex {
     /// Runs only on the indexing write path.
     PathAttrRegistry attr_registry_;
     PathClassifier path_classifier_;
+    BinaryDetector binary_detector_;
 
     /// Classifies `path` (absolute or root-relative) against the project
     /// root, consulting indexed content for the minified/generated-header

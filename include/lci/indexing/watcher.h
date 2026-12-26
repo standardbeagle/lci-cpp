@@ -62,12 +62,29 @@ class FileWatcher {
     /// Sets the callback invoked for each filtered file event.
     void set_callback(EventCallback cb);
 
+    /// Sets the callback invoked when single events are not enough and the
+    /// whole root has to be compared with the index: the system lost events
+    /// (`events_lost`), or an ignore file changed.
+    using RescanCallback = std::function<void(bool events_lost)>;
+    void set_rescan_callback(RescanCallback cb);
+
     /// Starts watching the given root directory recursively.
     /// Returns false if watch mode is disabled or the root is invalid.
     bool start(const std::string& root);
 
     /// Stops the watcher and releases all kernel watch handles.
     void stop();
+
+    /// Drops the watch and sets it up anew, so that directories whose
+    /// creation was lost are watched too. Changes made meanwhile have no
+    /// events: scan AFTER this returns. False when the root can no longer be
+    /// watched; no-op (true) once stopped.
+    bool restart();
+
+    /// Reads the ignore files again and puts the new rules in force. Returns
+    /// them: scan with these AFTER this returns, since an event that the old
+    /// rules dropped is seen by nobody else.
+    std::shared_ptr<const FileScanner> reload_rules();
 
     /// Returns current watch statistics.
     WatchStats get_stats() const;
@@ -78,7 +95,10 @@ class FileWatcher {
     /// the scan would not descend into `dir` at all. A tree moved or
     /// renamed into place arrives as one directory event with no per-file
     /// events, so this is how the pipeline indexes it.
-    std::vector<std::string> admitted_files_under(const std::string& dir) const;
+    /// `ignore_file_seen` is set when the tree brings a .gitignore of its
+    /// own, whose rules the current ones do not hold.
+    std::vector<std::string> admitted_files_under(
+        const std::string& dir, bool* ignore_file_seen = nullptr) const;
 
     // -- Internal: invoked by the efsw listener adapter.  Public so the
     // -- adapter (defined in the .cpp) can dispatch without friend coupling.
@@ -88,8 +108,13 @@ class FileWatcher {
     void on_efsw_event(const std::string& dir, const std::string& filename,
                        FileEventType type,
                        const std::string& old_filename = std::string());
+    /// The system lost events (queue or buffer overflow).
+    void on_events_lost();
 
   private:
+    bool start_watching(const std::string& root);
+    std::shared_ptr<const FileScanner> rules() const;
+    bool is_ignore_file(const std::string& path) const;
     bool should_ignore_dir(const std::string& path) const;
     bool should_process_path(const std::string& path) const;
     std::string root_relative(const std::string& path) const;
@@ -97,16 +122,24 @@ class FileWatcher {
     std::string under_configured_root(std::string path) const;
 
     const Config& config_;
-    FileScanner scanner_;
+    // Replaced as a whole when an ignore file changes; readers take a copy of
+    // the pointer.
+    mutable std::mutex rules_mu_;
+    std::shared_ptr<const FileScanner> rules_;
     // project.root with symlinks resolved, set only when that differs from
     // project.root. FSEvents reports resolved paths (/private/var/... for
     // /var/...) while the index keys files under project.root.
     std::string resolved_root_;
     EventCallback callback_;
+    RescanCallback rescan_callback_;
 
     // Forward-declared platform/efsw state — defined in the .cpp to avoid
     // leaking efsw headers into the include tree.
     struct WatcherState;
+    // Guards state_: restart() runs on the rebuild thread, stop() on another.
+    // Never taken on efsw's thread, which both of them join.
+    std::mutex state_mu_;
+    std::string root_;
     std::unique_ptr<WatcherState> state_;
     std::atomic<bool> running_{false};
 
@@ -147,6 +180,12 @@ class FileWatcher {
 /// before its startup build, so events during that build are queued and
 /// applied once it has published.
 ///
+/// Lost events and ignore files: when the system drops events, or a
+/// .gitignore changes, the next batch compares the whole root with the index
+/// (rescan_root) instead of single paths. The order is fixed: watch anew, put
+/// the rules in force, then scan. A change after the scan read a file has an
+/// event of its own then (models/races/lost-events-race.kdl).
+///
 /// Exclude/gitignore rules from the Config (.lci.kdl) are enforced by the
 /// FileWatcher itself before any event reaches this pipeline.
 class WatchPipeline {
@@ -165,6 +204,10 @@ class WatchPipeline {
     /// Stops the watcher and drains the debouncer. Idempotent.
     void stop();
 
+    /// Compares the whole root with the index in the next batch. The watcher
+    /// asks for it; `events_lost` also sets the watch up anew.
+    void request_rescan(bool events_lost);
+
     /// Files deleted since start (lock-free read snapshot).
     const DeletedFileTracker& deleted_files() const { return deleted_; }
 
@@ -175,6 +218,10 @@ class WatchPipeline {
     static constexpr FileID kPathBatchId{0};
 
     void on_event(const std::string& path, FileEventType type);
+    /// Plans every difference between the disk and the index, as a full scan
+    /// sees the disk. False when the root could not be scanned: the index
+    /// stays as it is.
+    bool rescan_root(bool events_lost, FileChangeBatch& batch);
     /// Plans the batch's paths and applies them as ONE
     /// MasterIndex::apply_file_changes write. Runs on the debouncer timer
     /// thread; may block on MasterIndex::bulk_mu_.
@@ -190,7 +237,8 @@ class WatchPipeline {
     void plan_path(const std::string& path, FileChangeBatch& batch,
                    DirectoryPlan& dirs);
     /// Folds the directory paths into the batch in one pass over the file map.
-    void plan_directories(const DirectoryPlan& dirs,
+    /// False when a directory brings ignore rules of its own: rescan instead.
+    bool plan_directories(const DirectoryPlan& dirs,
                           FileChangeBatch& batch);
 
     const Config& config_;
@@ -206,6 +254,8 @@ class WatchPipeline {
     /// Paths queued without a FileID (Remove events, not-yet-indexed
     /// paths), drained when the kPathBatchId batch fires.
     absl::flat_hash_set<std::string> pending_paths_;
+    bool rescan_pending_{false};
+    bool events_lost_{false};
 };
 
 }  // namespace lci

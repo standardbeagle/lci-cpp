@@ -69,7 +69,7 @@ FileScanner::FileScanner(const Config& config)
     }
 }
 
-ScanResult FileScanner::scan(bool apply_budget) {
+ScanResult FileScanner::scan(bool apply_budget) const {
     ScanResult result;
     auto& tasks = result.tasks;
     absl::flat_hash_set<uint64_t> visited_inodes;
@@ -161,7 +161,7 @@ void FileScanner::walk_directory(
     const std::filesystem::path& dir,
     const std::string& rel_prefix,
     absl::flat_hash_set<uint64_t>& visited_inodes,
-    std::vector<FileTask>& out) {
+    std::vector<FileTask>& out) const {
 
     // Symlink cycle detection: track visited directory identities
     uint64_t dir_id = get_inode(dir);

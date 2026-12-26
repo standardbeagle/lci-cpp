@@ -53,7 +53,7 @@ class FileScanner {
     /// apply_budget=false skips the budget entirely — for callers that
     /// stream from disk per file (grep full-scan) where a partial file list
     /// would silently hide matches and memory is not at stake.
-    ScanResult scan(bool apply_budget = true);
+    ScanResult scan(bool apply_budget = true) const;
 
     /// Simple glob match supporting `*`, `**`, and `?` patterns.
     ///
@@ -124,7 +124,7 @@ class FileScanner {
     void walk_directory(const std::filesystem::path& dir,
                         const std::string& rel_prefix,
                         absl::flat_hash_set<uint64_t>& visited_inodes,
-                        std::vector<FileTask>& out);
+                        std::vector<FileTask>& out) const;
 
     /// The per-file rules of file_admitted, without the ancestor walk.
     bool file_rules_pass(const std::filesystem::path& path,

@@ -31,6 +31,7 @@ tier "models" {
   statewalk "check" "models/races/failed-build-race.kdl"
   statewalk "check" "models/races/half-written-index-race.kdl"
   statewalk "check" "models/races/late-engine-race.kdl"
+  statewalk "check" "models/races/lost-events-race.kdl"
   statewalk "tlc" "models/statewalk/server-lifecycle.kdl"
   statewalk "tlc" "models/statewalk/freshness-unwatched.kdl"
   statewalk "tlc" "models/statewalk/freshness-watched.kdl"

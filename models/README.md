@@ -21,6 +21,7 @@ index's consistency under a file watcher and concurrent queries is a hand-writte
 | `races/failed-build-race.kdl` | a failing build that a /reindex replaces; checked only, not driven; its variant in `unprotected/` must break |
 | `races/half-written-index-race.kdl` | a build that breaks off while it writes, against a query; checked only, not driven; its variant in `unprotected/` must break |
 | `races/late-engine-race.kdl` | an owner that publishes another engine while a /reindex ends; checked only, not driven; its variant in `unprotected/` must break |
+| `races/lost-events-race.kdl` | a rescan after lost events (or an edited .gitignore) against a change made meanwhile; checked only, not driven; its variant in `unprotected/` must break |
 | `tla/IndexConsistency.tla` | the index under a file watcher, reindexing, crashes and several concurrent clients |
 | `tla/WatchShutdown.tla` | the watch path when the index is published on one thread and the server shut down on another |
 | `tla/MC.tla`, `tla/*.cfg` | the finite instance TLC checks, one configuration per question |

@@ -8,12 +8,18 @@
 
 #include "unique_temp.h"
 
+#ifndef _WIN32
+#include <sys/stat.h>
+#endif
+
 #include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
 #include <filesystem>
 #include <fstream>
+#include <functional>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -240,6 +246,24 @@ TEST(DebouncedRebuilderTest, DebouncePreventsImmediateFiring) {
     // coalesced. Preemption can only delay this check, never fake a pass.
     std::this_thread::sleep_for(std::chrono::milliseconds{150});
     EXPECT_EQ(call_count.load(), 1);
+    rebuilder.shutdown();
+}
+
+// Every event used to move the deadline, with no end: one file written more
+// often than the debounce period held back every other change.
+TEST(DebouncedRebuilderTest, SteadyEventsDoNotHoldBackTheBatch) {
+    std::atomic<int> call_count{0};
+    DebouncedRebuilder rebuilder(std::chrono::milliseconds{400});
+    rebuilder.set_callback([&](const std::vector<FileID>&) { ++call_count; });
+
+    const auto deadline =
+        std::chrono::steady_clock::now() + std::chrono::seconds{6};
+    while (call_count.load() == 0 &&
+           std::chrono::steady_clock::now() < deadline) {
+        rebuilder.schedule_rebuild(1);
+        std::this_thread::sleep_for(std::chrono::milliseconds{10});
+    }
+    EXPECT_GT(call_count.load(), 0) << "steady events starved the batch";
     rebuilder.shutdown();
 }
 
@@ -1005,6 +1029,216 @@ TEST(FileWatcherTest, WiredPipelineDropsAFileTruncatedToEmpty) {
     pipeline.stop();
     EXPECT_TRUE(gone()) << "an emptied file kept its old symbols";
 }
+
+// A project with a running watch pipeline.
+class WatchedProject {
+  public:
+    explicit WatchedProject(const std::function<void(TempDir&)>& fill,
+                            const std::function<void(Config&)>& configure = {}) {
+        fill(tmp);
+        cfg = make_default_config();
+        cfg.project.root = tmp.path().string();
+        cfg.index.watch_mode = true;
+        cfg.index.watch_debounce_ms = 100;
+        if (configure) configure(cfg);
+        index = std::make_unique<MasterIndex>(cfg);
+        built = index->index_directory(tmp.path().string());
+        pipeline = std::make_unique<WatchPipeline>(cfg, *index);
+    }
+    bool indexed(const std::string& rel) const {
+        return index->path_to_id(tmp.path().generic_string() + "/" + rel) !=
+               FileID{0};
+    }
+    bool has_symbol(const std::string& name) const {
+        return !index->ref_tracker().pin()->find_symbols_by_name(name).empty();
+    }
+    static bool eventually(const std::function<bool()>& settled) {
+        const auto deadline =
+            std::chrono::steady_clock::now() + std::chrono::seconds{5};
+        while (!settled()) {
+            if (std::chrono::steady_clock::now() > deadline) return false;
+            std::this_thread::sleep_for(std::chrono::milliseconds{25});
+        }
+        return true;
+    }
+
+    TempDir tmp;
+    Config cfg;
+    std::unique_ptr<MasterIndex> index;
+    std::unique_ptr<WatchPipeline> pipeline;
+    bool built = false;
+};
+
+// The watcher itself used to drop the event of a file past max_file_size, so
+// a file that grew kept the text it had when it was small.
+TEST(WatchFreshnessTest, AFileThatGrowsPastTheLimitLeavesTheIndex) {
+    WatchedProject p(
+        [](TempDir& t) { t.write_file("a.ts", "export function small() {}\n"); },
+        [](Config& c) { c.index.max_file_size = 4096; });
+    ASSERT_TRUE(p.built);
+    ASSERT_TRUE(p.indexed("a.ts"));
+    ASSERT_TRUE(p.pipeline->start());
+    p.tmp.write_file("a.ts", "export function small() {}\n" +
+                                 std::string(8192, '/') + "\n");
+    EXPECT_TRUE(p.eventually([&] { return !p.indexed("a.ts"); }));
+    p.pipeline->stop();
+}
+
+// The scan refuses a binary by its first bytes; the watcher indexed it as text.
+TEST(WatchFreshnessTest, ABinaryWithoutAnExtensionIsNotIndexed) {
+    const std::string elf = std::string("\x7f") + "ELF" +
+                            std::string(64, '\0') + "strings_inside";
+    WatchedProject p([](TempDir& t) {
+        t.write_file("tool", "echo plain text\n");
+        t.write_file("a.ts", "export function stays() {}\n");
+    });
+    ASSERT_TRUE(p.built);
+    ASSERT_TRUE(p.indexed("tool"));
+    ASSERT_TRUE(p.pipeline->start());
+    p.tmp.write_file("tool", elf);
+    p.tmp.write_file("fresh_tool", elf);
+    p.tmp.write_file("later.ts", "export function later() {}\n");
+    EXPECT_TRUE(p.eventually(
+        [&] { return p.indexed("later.ts") && !p.indexed("tool"); }));
+    EXPECT_FALSE(p.indexed("fresh_tool"));
+    EXPECT_TRUE(p.indexed("a.ts"));
+    p.pipeline->stop();
+}
+
+TEST(WatchFreshnessTest, AFileReplacedByADirectoryLeavesTheIndex) {
+    WatchedProject p([](TempDir& t) {
+        t.write_file("thing", "plain text\n");
+        t.write_file("a.ts", "export function stays() {}\n");
+    });
+    ASSERT_TRUE(p.built);
+    ASSERT_TRUE(p.indexed("thing"));
+    ASSERT_TRUE(p.pipeline->start());
+    fs::remove(p.tmp.path() / "thing");
+    p.tmp.write_file("thing/b.ts", "export function inside() {}\n");
+    EXPECT_TRUE(p.eventually(
+        [&] { return !p.indexed("thing") && p.indexed("thing/b.ts"); }));
+    p.pipeline->stop();
+}
+
+#ifndef _WIN32
+TEST(WatchFreshnessTest, AFileReplacedByASymlinkLeavesTheIndex) {
+    WatchedProject p([](TempDir& t) {
+        t.write_file("a.ts", "export function was_a_file() {}\n");
+        t.write_file("b.ts", "export function target() {}\n");
+    });
+    ASSERT_TRUE(p.built);
+    ASSERT_TRUE(p.indexed("a.ts"));
+    ASSERT_TRUE(p.pipeline->start());
+    fs::create_symlink("b.ts", p.tmp.path() / "link.tmp");
+    fs::rename(p.tmp.path() / "link.tmp", p.tmp.path() / "a.ts");
+    EXPECT_TRUE(p.eventually([&] { return !p.indexed("a.ts"); }));
+    EXPECT_TRUE(p.indexed("b.ts"));
+    p.pipeline->stop();
+}
+
+// Opening a pipe for reading waits for a writer: it would hold the thread that
+// applies every change.
+TEST(WatchFreshnessTest, APipeDoesNotBlockTheUpdates) {
+    WatchedProject p([](TempDir& t) {
+        t.write_file("a.ts", "export function stays() {}\n");
+    });
+    ASSERT_TRUE(p.built);
+    ASSERT_TRUE(p.pipeline->start());
+    ASSERT_EQ(::mkfifo((p.tmp.path() / "pipe").c_str(), 0600), 0);
+    p.tmp.write_file("later.ts", "export function later() {}\n");
+    EXPECT_TRUE(p.eventually([&] { return p.indexed("later.ts"); }));
+    p.pipeline->stop();
+}
+#endif
+
+// The watcher read the ignore files once, when it started.
+TEST(WatchFreshnessTest, AnEditedGitignoreCountsAtOnce) {
+    WatchedProject p([](TempDir& t) {
+        t.write_file(".gitignore", "hidden/\n");
+        t.write_file("hidden/h.ts", "export function was_hidden() {}\n");
+        t.write_file("shown/s.ts", "export function was_shown() {}\n");
+    });
+    ASSERT_TRUE(p.built);
+    ASSERT_FALSE(p.indexed("hidden/h.ts"));
+    ASSERT_TRUE(p.indexed("shown/s.ts"));
+    ASSERT_TRUE(p.pipeline->start());
+
+    p.tmp.write_file(".gitignore", "shown/\n");
+    EXPECT_TRUE(p.eventually(
+        [&] { return p.indexed("hidden/h.ts") && !p.indexed("shown/s.ts"); }));
+
+    // The new rules hold for the events that follow, too.
+    p.tmp.write_file("shown/s.ts", "export function was_shown2() {}\n");
+    p.tmp.write_file("hidden/later.ts", "export function later() {}\n");
+    EXPECT_TRUE(p.eventually([&] { return p.indexed("hidden/later.ts"); }));
+    EXPECT_FALSE(p.indexed("shown/s.ts"));
+    p.pipeline->stop();
+}
+
+TEST(WatchFreshnessTest, AMovedInDirectoryBringsItsOwnGitignore) {
+    WatchedProject p([](TempDir& t) {
+        t.write_file("a.ts", "export function stays() {}\n");
+    });
+    TempDir outside;
+    outside.write_file("pkg/.gitignore", "gen/\n");
+    outside.write_file("pkg/gen/g.ts", "export function generated() {}\n");
+    outside.write_file("pkg/src.ts", "export function source() {}\n");
+    ASSERT_TRUE(p.built);
+    ASSERT_TRUE(p.pipeline->start());
+    fs::rename(outside.path() / "pkg", p.tmp.path() / "pkg");
+    EXPECT_TRUE(p.eventually([&] { return p.indexed("pkg/src.ts"); }));
+    EXPECT_FALSE(p.indexed("pkg/gen/g.ts"));
+    p.pipeline->stop();
+}
+
+// begin: needs request_rescan
+// What the index missed (here: changed before the watch began) comes in with a
+// rescan, and the watch set up anew reports what follows.
+TEST(WatchFreshnessTest, LostEventsAreMadeUpForByARescan) {
+    WatchedProject p([](TempDir& t) {
+        t.write_file("changed.ts", "export function old_text() {}\n");
+        t.write_file("deleted.ts", "export function deleted_fn() {}\n");
+        t.write_file("same.ts", "export function same_fn() {}\n");
+    });
+    ASSERT_TRUE(p.built);
+    const FileID same = p.index->path_to_id(
+        p.tmp.path().generic_string() + "/same.ts");
+    p.tmp.write_file("changed.ts", "export function new_text() {}\n");
+    p.tmp.write_file("added/deep/n.ts", "export function added_fn() {}\n");
+    p.tmp.write_file("tool", std::string("\x7f") + "ELF" + std::string(64, '\0'));
+    fs::remove(p.tmp.path() / "deleted.ts");
+    ASSERT_TRUE(p.pipeline->start());
+
+    p.pipeline->request_rescan(/*events_lost=*/true);
+    EXPECT_TRUE(p.eventually([&] {
+        return p.has_symbol("new_text") && p.has_symbol("added_fn") &&
+               !p.has_symbol("old_text") && !p.has_symbol("deleted_fn");
+    }));
+    EXPECT_FALSE(p.indexed("tool"));
+    EXPECT_EQ(p.index->path_to_id(p.tmp.path().generic_string() + "/same.ts"),
+              same)
+        << "an unchanged file was indexed again";
+
+    p.tmp.write_file("added/deep/after.ts", "export function after_fn() {}\n");
+    EXPECT_TRUE(p.eventually([&] { return p.has_symbol("after_fn"); }))
+        << "the watch did not survive being set up anew";
+    p.pipeline->stop();
+}
+
+// An unreadable root (an unmounted disk) is no empty project.
+TEST(WatchFreshnessTest, ARescanOfAMissingRootKeepsTheIndex) {
+    WatchedProject p([](TempDir& t) {
+        t.write_file("a.ts", "export function kept() {}\n");
+    });
+    ASSERT_TRUE(p.built);
+    const fs::path away = p.tmp.path().string() + "_away";
+    fs::rename(p.tmp.path(), away);
+    p.pipeline->request_rescan(/*events_lost=*/false);
+    std::this_thread::sleep_for(std::chrono::milliseconds{500});
+    EXPECT_TRUE(p.has_symbol("kept"));
+    fs::rename(away, p.tmp.path());
+}
+// end: needs request_rescan
 
 }  // namespace
 }  // namespace lci
