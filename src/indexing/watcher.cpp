@@ -334,13 +334,17 @@ void FileWatcher::on_efsw_event(const std::string& dir,
         }
     }
 
+    // While the ignore files are read, the old rules must not drop anything:
+    // the plan judges the path by the new ones. Read before the rules are.
+    const bool undecided = reloading_.load();
+
     // Filter directory events using the same exclude/gitignore rules so
     // generated/build/.git output never propagates.  efsw doesn't separate
     // dir vs file in the Add/Delete actions, so check the filesystem.
     std::error_code ec;
     bool is_dir = fs::is_directory(full_path, ec);
     if (!ec && is_dir) {
-        if (should_ignore_dir(full_path)) return;
+        if (!undecided && should_ignore_dir(full_path)) return;
         // A directory created or renamed into place arrives as this ONE
         // event: the kernel reports nothing for the files of a tree moved
         // in, so the pipeline indexes it from the directory. A Remove of a
@@ -352,7 +356,7 @@ void FileWatcher::on_efsw_event(const std::string& dir,
         return;
     }
 
-    if (!admits_file(full_path)) {
+    if (!undecided && !admits_file(full_path)) {
         // A gone path cannot be classified as file or directory. Failing
         // the FILE rules, it may still have been a directory holding
         // indexed files (a directory rename's old name, a deleted tree), so
@@ -560,6 +564,8 @@ void WatchPipeline::plan_path(const std::string& event_path,
         }
         return;
     }
+    // A directory may have stood here until a moment ago.
+    if (fid == FileID{0}) dirs.vanished.insert(path);
     // A new file, or an indexed one whose bytes may have changed.
     batch.indexed.push_back(path);
 }
@@ -615,47 +621,45 @@ void WatchPipeline::on_rebuild(const std::vector<FileID>& file_ids) {
     // generation it just committed.
     index_.run_exclusive_of_index_writes([] {});
 
-    FileChangeBatch batch;
-    DirectoryPlan dirs;
+    absl::flat_hash_set<std::string> paths;
     bool rescan = false;
     bool events_lost = false;
     for (FileID fid : file_ids) {
         if (fid == kPathBatchId) {
             // Path-keyed batch: Remove and new-path events. Drain under the
             // lock, plan outside it.
-            absl::flat_hash_set<std::string> paths;
-            {
-                std::lock_guard lock(paths_mu_);
-                paths.swap(pending_paths_);
-                rescan = std::exchange(rescan_pending_, false);
-                events_lost = std::exchange(events_lost_, false);
-            }
-            for (const auto& path : paths) plan_path(path, batch, dirs);
+            std::lock_guard lock(paths_mu_);
+            paths.merge(pending_paths_);
+            pending_paths_.clear();
+            rescan = std::exchange(rescan_pending_, false);
+            events_lost = std::exchange(events_lost_, false);
             continue;
         }
 
-        std::string path;
-        {
-            std::lock_guard lock(paths_mu_);
-            auto it = scheduled_paths_.find(fid);
-            if (it == scheduled_paths_.end()) continue;
-            path = std::move(it->second);
-            scheduled_paths_.erase(it);
-        }
-        plan_path(path, batch, dirs);
+        std::lock_guard lock(paths_mu_);
+        auto it = scheduled_paths_.find(fid);
+        if (it == scheduled_paths_.end()) continue;
+        paths.insert(std::move(it->second));
+        scheduled_paths_.erase(it);
     }
-    // A rescan replaces the plan for single paths; if it cannot be done, they
-    // still count.
+
+    // A rescan covers every single path. If it cannot be done, they still
+    // count, planned under the rules it has put in force.
+    FileChangeBatch batch;
     bool rescanned = rescan && rescan_root(events_lost, batch);
-    if (!rescanned && !plan_directories(dirs, batch) && !rescan) {
-        rescanned = rescan_root(/*events_lost=*/false, batch);
+    if (!rescanned) {
+        DirectoryPlan dirs;
+        for (const auto& path : paths) plan_path(path, batch, dirs);
+        if (!plan_directories(dirs, batch) && !rescan) {
+            rescanned = rescan_root(/*events_lost=*/false, batch);
+        }
     }
 
     // Sorted and unique: a file can arrive both as its own event and from its
     // directory's scan, and the sort makes FileID assignment deterministic.
-    for (auto* paths : {&batch.removed, &batch.indexed}) {
-        std::sort(paths->begin(), paths->end());
-        paths->erase(std::unique(paths->begin(), paths->end()), paths->end());
+    for (auto* planned : {&batch.removed, &batch.indexed}) {
+        std::sort(planned->begin(), planned->end());
+        planned->erase(std::unique(planned->begin(), planned->end()), planned->end());
     }
     index_.apply_file_changes(batch);
     if (rescanned) rescans_done_.fetch_add(1, std::memory_order_release);

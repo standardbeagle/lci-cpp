@@ -1121,6 +1121,22 @@ TEST(WatchFreshnessTest, AFileReplacedByADirectoryLeavesTheIndex) {
     p.pipeline->stop();
 }
 
+TEST(WatchFreshnessTest, ADirectoryReplacedByAFileLeavesTheIndex) {
+    WatchedProject p([](TempDir& t) {
+        t.write_file("thing/b.ts", "export function inside() {}\n");
+        t.write_file("a.ts", "export function stays() {}\n");
+    });
+    TempDir outside;
+    ASSERT_TRUE(p.built);
+    ASSERT_TRUE(p.indexed("thing/b.ts"));
+    ASSERT_TRUE(p.pipeline->start());
+    fs::rename(p.tmp.path() / "thing", outside.path() / "thing");
+    p.tmp.write_file("thing", "plain text\n");
+    EXPECT_TRUE(p.eventually(
+        [&] { return p.indexed("thing") && !p.indexed("thing/b.ts"); }));
+    p.pipeline->stop();
+}
+
 #ifndef _WIN32
 TEST(WatchFreshnessTest, AFileReplacedByASymlinkLeavesTheIndex) {
     WatchedProject p([](TempDir& t) {
