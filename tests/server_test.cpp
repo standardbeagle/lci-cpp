@@ -1,6 +1,7 @@
 #include <gtest/gtest.h>
 
 #include <lci/config.h>
+#include <lci/core/subprocess.h>
 #include <lci/indexing/master_index.h>
 #include <lci/mcp/runtime.h>
 #include <lci/search/search_engine.h>
@@ -9,11 +10,13 @@
 #include <lci/server/request_decode.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cctype>
 #include <chrono>
 #include <cstring>
 #include <functional>
 #include <future>
+#include <mutex>
 #include <filesystem>
 #include <fstream>
 #include <stdexcept>
@@ -25,6 +28,7 @@
 #include <httplib.h>
 #include <nlohmann/json.hpp>
 
+#include "lci_binary.h"
 #include "test_socket.h"
 #include "unique_temp.h"
 
@@ -2138,6 +2142,105 @@ TEST(ServerRegistryTest, DeadEntryAnotherScanIsReadingGoesWithTheNextScan) {
     EXPECT_EQ(list_server_instances(reg).size(), 1u);
     EXPECT_FALSE(std::filesystem::exists(dead));
 }
+
+// A server asked to stop answers nothing from the moment its listener stops, and
+// holds its address until its owner has torn it down. These tests own the server,
+// so they decide when that is.
+
+TEST(ServerExitTest, SilenceIsNotTheEnd) {
+    using Clock = std::chrono::steady_clock;
+    TempDir registry;
+    const std::string reg = registry.path().string();
+    ReaperServer owner(/*idle_timeout_sec=*/0, reg, /*max_instances=*/0);
+    ASSERT_TRUE(owner.server().start());
+    const auto found = list_server_instances(reg);
+    ASSERT_EQ(found.size(), 1u);
+    const auto shortly = std::chrono::milliseconds(200);
+    EXPECT_FALSE(wait_for_server_exit(found[0], Clock::now(), shortly))
+        << "it serves";
+
+    Client client(owner.address());
+    std::string err;
+    ASSERT_TRUE(client.shutdown(false, err)) << err;
+    ASSERT_TRUE(wait_until([&] { return !client.is_server_running(); },
+                           std::chrono::milliseconds(10000)));
+    EXPECT_FALSE(wait_for_server_exit(found[0], Clock::now(), shortly))
+        << "it still holds its address";
+
+    owner.server().shutdown();
+    EXPECT_TRUE(wait_for_server_exit(found[0], Clock::now()));
+}
+
+TEST(ServerExitTest, RegistryEntryIsFoundByAddress) {
+    TempDir registry;
+    const std::string reg = registry.path().string();
+    ReaperServer owner(/*idle_timeout_sec=*/0, reg, /*max_instances=*/0);
+    const auto unknown = registered_instance(reg, owner.address());
+    EXPECT_EQ(unknown.address, owner.address());
+    EXPECT_EQ(unknown.pid, 0u);
+    EXPECT_TRUE(unknown.entry_path.empty());
+
+    ASSERT_TRUE(owner.server().start());
+    const auto listed = list_server_instances(reg);
+    ASSERT_EQ(listed.size(), 1u);
+    const auto found = registered_instance(reg, owner.address());
+    EXPECT_EQ(found.address, listed[0].address);
+    EXPECT_EQ(found.pid, listed[0].pid);
+    EXPECT_EQ(found.root, listed[0].root);
+    EXPECT_EQ(found.entry_path, listed[0].entry_path);
+}
+
+TEST(ServerExitTest, SuccessorOnTheAddressIsNotTheOldServer) {
+    TempDir registry;
+    const std::string reg = registry.path().string();
+    ReaperServer owner(/*idle_timeout_sec=*/0, reg, /*max_instances=*/0);
+    ASSERT_TRUE(owner.server().start());
+    const auto found = list_server_instances(reg);
+    ASSERT_EQ(found.size(), 1u);
+
+    // The first look finds the successor, which is up for a while already.
+    const auto asked = std::chrono::steady_clock::now();
+    std::this_thread::sleep_for(std::chrono::milliseconds(500));
+    owner.server().shutdown();
+    ASSERT_TRUE(owner.server().start());
+    std::this_thread::sleep_for(std::chrono::milliseconds(200));
+    EXPECT_TRUE(wait_for_server_exit(found[0], asked));
+    EXPECT_TRUE(owner.server().is_running());
+}
+
+#ifndef _WIN32  // there the pid of the entry would be this test's own
+TEST(ServerExitTest, ShutdownCommandReturnsWhenTheServerIsGone) {
+    const auto lci_bin = test::lci_binary_path();
+    ASSERT_TRUE(std::filesystem::exists(lci_bin)) << lci_bin;
+    TempDir tmp;
+    tmp.write_file("a.go", "package main\n");
+    Config config;
+    config.project.root = std::filesystem::canonical(tmp.path()).string();
+    MasterIndex indexer(config);
+    SearchEngine engine(indexer);
+    IndexServer server(config, indexer, &engine);
+    server.set_socket_path(get_socket_path_for_root(config.project.root));
+    ASSERT_TRUE(server.start());
+
+    std::atomic<bool> tearing_down{false};
+    std::thread owner([&] {
+        EXPECT_TRUE(wait_until([&] { return !server.is_running(); },
+                               std::chrono::milliseconds(20000)));
+        // A teardown that takes its time: it ends a running index build.
+        std::this_thread::sleep_for(std::chrono::milliseconds(1500));
+        tearing_down.store(true, std::memory_order_release);
+        server.shutdown();
+    });
+    std::string out;
+    const bool ok = subprocess::run_capture(
+        {lci_bin.string(), "shutdown", "-r", config.project.root}, "", out);
+    const bool after = tearing_down.load(std::memory_order_acquire);
+    owner.join();
+    EXPECT_TRUE(ok) << out;
+    EXPECT_TRUE(after) << "said \"" << out
+                       << "\" while the server still held its address";
+}
+#endif
 
 TEST(ServerRegistryTest, StartingServerIsNotReportedAndKeepsItsEntry) {
     // A server publishes its entry before its socket accepts. A scan in that

@@ -85,6 +85,25 @@ struct ServerInstance {
 std::vector<ServerInstance> list_server_instances(
     const std::string& dir, const std::string& exclude_entry = {});
 
+/// How long `lci shutdown` waits for a server to exit. Longer than the 5 s
+/// after which a forced shutdown ends a process whose teardown hangs.
+inline constexpr std::chrono::milliseconds kServerExitLimit{10000};
+
+/// What the registry in `dir` says about the server on `address`, read from its
+/// own entry: no server is asked. Only the address is set if there is no entry.
+ServerInstance registered_instance(const std::string& dir,
+                                   const std::string& address);
+
+/// Waits until the server behind `inst` is gone: it no longer answers and has
+/// given its address back. A server stops answering first and tears down
+/// afterwards (it ends a running index build), so silence alone does not mean
+/// that its address is free. `asked` is when it accepted the request to stop:
+/// a server that is up for less time than since then is a successor. False when
+/// `limit`, counted from `asked`, passes first; it looks at least once.
+bool wait_for_server_exit(const ServerInstance& inst,
+                          std::chrono::steady_clock::time_point asked,
+                          std::chrono::milliseconds limit = kServerExitLimit);
+
 // -- JSON request/response types ----------------------------------------------
 
 struct PingResponse {

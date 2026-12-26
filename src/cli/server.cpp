@@ -16,6 +16,7 @@
 #include <iostream>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #ifndef _WIN32
@@ -533,6 +534,8 @@ int run_shutdown(const GlobalFlags& flags, bool force) {
     std::printf("Shutting down server for root: %s\n",
                 cfg.project.root.c_str());
 
+    const ServerInstance target =
+        registered_instance(instance_registry_dir(), socket_path);
     std::string shutdown_err;
     if (!client.shutdown(force, shutdown_err)) {
         std::cerr << "Error: failed to shutdown server: " << shutdown_err
@@ -540,9 +543,8 @@ int run_shutdown(const GlobalFlags& flags, bool force) {
         return 1;
     }
 
-    std::this_thread::sleep_for(std::chrono::milliseconds(500));
-
-    if (client.is_server_running()) {
+    const auto accepted = std::chrono::steady_clock::now();
+    if (!wait_for_server_exit(target, accepted)) {
         std::cerr << "Error: server did not shut down\n";
         return 1;
     }
@@ -593,6 +595,8 @@ int run_shutdown_all(bool force) {
     }
 
     int failed = 0;
+    std::vector<std::pair<ServerInstance, std::chrono::steady_clock::time_point>>
+        asked;
     for (const auto& inst : live) {
         Client client(inst.address);
         std::string err;
@@ -602,19 +606,22 @@ int run_shutdown_all(bool force) {
             ++failed;
             continue;
         }
-        std::printf("Stopped pid %u  %s\n", inst.pid,
-                    inst.root.empty() ? "(unknown root)" : inst.root.c_str());
+        asked.emplace_back(inst, std::chrono::steady_clock::now());
     }
 
     // Shutdown is asynchronous on the server side (the handler answers, then a
     // trigger thread tears the listener down), so confirm rather than assume.
-    std::this_thread::sleep_for(std::chrono::milliseconds(500));
+    // They all stop at the same time, and each has its limit from when it was
+    // asked, so they are not waited for one after the other.
     int survivors = 0;
-    for (const auto& inst : live) {
-        if (Client(inst.address).is_server_running()) {
+    for (const auto& [inst, when] : asked) {
+        if (!wait_for_server_exit(inst, when)) {
             std::fprintf(stderr, "Error: pid %u did not shut down\n", inst.pid);
             ++survivors;
+            continue;
         }
+        std::printf("Stopped pid %u  %s\n", inst.pid,
+                    inst.root.empty() ? "(unknown root)" : inst.root.c_str());
     }
 
     if (failed > 0 || survivors > 0) {
