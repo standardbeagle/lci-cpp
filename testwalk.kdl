@@ -41,6 +41,11 @@ tier "models" {
   tlc "models/tla/MC.tla" "--config" "models/tla/pre-fix-reads.cfg" "--workers" "4" "--expect-violation"
   tlc "models/tla/MC.tla" "--config" "models/tla/pre-fix-strict.cfg" "--workers" "4" "--expect-violation"
   tlc "models/tla/MC.tla" "--config" "models/tla/pre-fix-updates.cfg" "--workers" "4" "--expect-violation"
+
+  // The watch path against a shutdown on another thread (WatchShutdown.tla), and its pre-fix design.
+  tlc "models/tla/WatchShutdown.tla" "--config" "models/tla/watch-shutdown.cfg" "--workers" "4"
+  tlc "models/tla/WatchShutdown.tla" "--config" "models/tla/pre-fix-watch-race.cfg" "--workers" "4" "--expect-violation"
+  tlc "models/tla/WatchShutdown.tla" "--config" "models/tla/pre-fix-watch-leak.cfg" "--workers" "4" "--expect-violation"
 }
 
 // The generated scenarios, driven against the release build. They stay on models/run.sh for now:

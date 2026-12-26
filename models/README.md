@@ -19,6 +19,7 @@ index's consistency under a file watcher and concurrent queries is a hand-writte
 | `statewalk/freshness-unwatched.kdl` | what the index says about a file, against the disk, with watch mode off: the stale states a person sees |
 | `statewalk/freshness-watched.kdl` | the same with watch mode on, where the index must follow the disk |
 | `tla/IndexConsistency.tla` | the index under a file watcher, reindexing, crashes and several concurrent clients |
+| `tla/WatchShutdown.tla` | the watch path when the index is published on one thread and the server shut down on another |
 | `tla/MC.tla`, `tla/*.cfg` | the finite instance TLC checks, one configuration per question |
 | `tla/tlc.sh` | runs TLC on one configuration in a container |
 | `driver/lci_driver.py` | the statewalk driver: JSON lines on stdin/stdout, bindings for every model |
@@ -30,7 +31,8 @@ index's consistency under a file watcher and concurrent queries is a hand-writte
 
 Under [testwalk](https://github.com/standardbeagle/testwalk) (0.2.x), `testwalk.kdl` at the root runs these
 with the tests: `tman test` (or `testwalk`) builds the release preset and runs ctest likely failures first,
-then the `models` tier (statewalk check and tlc on each model, and TLC on every `tla/*.cfg` through `MC.tla`,
+then the `models` tier (statewalk check and tlc on each model, and TLC on every `tla/*.cfg` through `MC.tla`
+or, for the watch path's three, `WatchShutdown.tla`,
 the pre-fix ones `--expect-violation`), then the `scenarios` tier, which is `run.sh --only run` below.
 `testwalk --tier models` needs no build. `testwalk fast` runs only the checks a change reaches, in seconds,
 and `testwalk hook install` makes that a pre-commit check.
@@ -234,6 +236,11 @@ Fixed:
   entry is published before the socket accepts, so the scan took a starting server for a dead one
   and hid it (11 of 16 starts under WSL, none on bare Linux). Test:
   `ServerRegistryTest.StartingServerIsNotReportedAndKeepsItsEntry`.
+- F8: publishing the engine while another thread shuts the server down (`lci mcp` when the client
+  hangs up during the first index) no longer races on the watch pipeline or leaves a watcher
+  behind. Found by TSan in CI. `watch-shutdown.cfg` holds; `pre-fix-watch-race.cfg` and
+  `pre-fix-watch-leak.cfg` show the old design breaking. Test:
+  `ServerLifecycleTest.EnginePublishedDuringShutdownLeavesNoWatcher`.
 
 The freshness models found nothing: with watch mode off every stale state (Stale, Ghost,
 Unseen) is reached and cleared by `/reindex` and by a restart exactly as modelled, and with
