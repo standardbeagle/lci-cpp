@@ -2546,11 +2546,14 @@ TEST(ServerLifecycleTest, SearchesSurviveReindexReplacingTheEngine) {
     std::atomic<bool> stop{false};
     std::atomic<int> ok{0};
     std::atomic<int> failed{0};
+    std::mutex failures_mu;
+    std::string failures;  // what each failed search met, and after how long
     std::vector<std::thread> searchers;
     for (int t = 0; t < 4; ++t) {
         searchers.emplace_back([&] {
             auto cli = test::make_test_http_client(server.socket_path());
             while (!stop.load(std::memory_order_acquire)) {
+                const auto sent = std::chrono::steady_clock::now();
                 auto res = cli.Post("/search",
                                     R"({"pattern":"ENGINETOKEN","max_results":100})",
                                     "application/json");
@@ -2558,6 +2561,15 @@ TEST(ServerLifecycleTest, SearchesSurviveReindexReplacingTheEngine) {
                     ok.fetch_add(1, std::memory_order_relaxed);
                 } else {
                     failed.fetch_add(1, std::memory_order_relaxed);
+                    const auto took =
+                        std::chrono::duration_cast<std::chrono::milliseconds>(
+                            std::chrono::steady_clock::now() - sent);
+                    std::lock_guard lock(failures_mu);
+                    failures += (res ? std::to_string(res->status) + " " +
+                                           res->body
+                                     : httplib::to_string(res.error())) +
+                                " after " + std::to_string(took.count()) +
+                                " ms\n";
                 }
             }
         });
@@ -2582,7 +2594,7 @@ TEST(ServerLifecycleTest, SearchesSurviveReindexReplacingTheEngine) {
     for (auto& t : searchers) t.join();
 
     EXPECT_GT(ok.load(), 0);
-    EXPECT_EQ(failed.load(), 0);
+    EXPECT_EQ(failed.load(), 0) << failures;
     EXPECT_TRUE(server.is_running());
     EXPECT_TRUE(server.shutdown());
 }
