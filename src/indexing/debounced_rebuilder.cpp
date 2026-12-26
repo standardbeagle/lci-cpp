@@ -80,7 +80,19 @@ void DebouncedRebuilder::timer_thread_func() {
             continue;
         }
 
-        // Deadline reached -- collect pending files and fire callback.
+        // Deadline reached. Take the dispatch lock first, with mu_ released:
+        // nobody may hold mu_ while a callback runs somewhere else (see
+        // dispatch_mu_). Meanwhile a flush may have taken the batch, or a new
+        // event moved the deadline, so look again.
+        lock.unlock();
+        std::unique_lock dispatch(dispatch_mu_);
+        lock.lock();
+        if (!running_) return;
+        if (!has_pending_ || std::chrono::steady_clock::now() < deadline_) {
+            continue;
+        }
+
+        // Collect pending files and fire callback.
         // pending_ is a hash set: its iteration order is randomized per
         // process, and the callback's file order reaches user-visible rebuild
         // output. Sort so a given pending batch always rebuilds in file-id
@@ -91,11 +103,6 @@ void DebouncedRebuilder::timer_thread_func() {
         pending_.clear();
 
         auto cb = callback_;
-        // Take the dispatch lock BEFORE releasing mu_ (consistent
-        // mu_ -> dispatch_mu_ order with flush_pending), so a concurrent
-        // flush can neither run its callback at the same time as this one
-        // nor overtake this earlier-gathered batch.
-        std::unique_lock dispatch(dispatch_mu_);
         lock.unlock();
 
         if (cb && !files.empty()) {
@@ -110,15 +117,15 @@ void DebouncedRebuilder::timer_thread_func() {
 void DebouncedRebuilder::flush_pending() {
     std::vector<FileID> files;
     RebuildCallback cb;
+    // Waits for a running callback without mu_, then gathers: whatever was
+    // scheduled during that callback is in this batch.
+    std::unique_lock dispatch(dispatch_mu_);
     std::unique_lock lock(mu_);
     files.assign(pending_.begin(), pending_.end());
     std::sort(files.begin(), files.end());
     pending_.clear();
     has_pending_ = false;
     cb = callback_;
-    // mu_ -> dispatch_mu_ order matches the timer thread; holding
-    // dispatch_mu_ across the callback serializes invocation with it.
-    std::unique_lock dispatch(dispatch_mu_);
     lock.unlock();
     cv_.notify_all();
     if (cb && !files.empty()) {
