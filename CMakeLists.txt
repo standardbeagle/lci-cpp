@@ -340,11 +340,16 @@ find_package(efsw 1.7 CONFIG QUIET)
 if(NOT efsw_FOUND)
     set(VERBOSE OFF CACHE BOOL "" FORCE)
     set(BUILD_TEST_APP OFF CACHE BOOL "" FORCE)
+    # The version is part of the folder's name. Dependency folders are kept between
+    # builds, and those of 1.4.1 hold a patch we applied then: git cannot move them
+    # to another version ("Failed to unstash changes"), and every configure fails.
+    set(LCI_EFSW_VERSION 1.7.5)
     FetchContent_Declare(efsw
     SYSTEM
         GIT_REPOSITORY https://github.com/SpartanJ/efsw.git
-        GIT_TAG 1.7.5
+        GIT_TAG ${LCI_EFSW_VERSION}
         GIT_SHALLOW TRUE
+        SOURCE_DIR ${FETCHCONTENT_BASE_DIR}/efsw-${LCI_EFSW_VERSION}-src
     )
     FetchContent_MakeAvailable(efsw)
 endif()
