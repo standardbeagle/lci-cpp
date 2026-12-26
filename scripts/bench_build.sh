@@ -14,7 +14,9 @@ git -C "$repo" cat-file -e "$commit^{commit}" || {
 git -C "$clone" checkout -q --force --detach "$commit"
 # --fresh: settings of the commit built here before must not stay in the cache.
 (cd "$clone" && cmake --preset release --fresh "$@")
-cmake --build "$clone/build/release" --target lci_benchmarks --parallel
+# The number is needed: a bare --parallel ignores CMAKE_BUILD_PARALLEL_LEVEL, and make then starts
+# a compiler for every file at once.
+cmake --build "$clone/build/release" --target lci_benchmarks --parallel "${CMAKE_BUILD_PARALLEL_LEVEL:-4}"
 mkdir -p "$(dirname "$program")"
 cp "$clone/build/release/tests/lci_benchmarks" "$program"
 echo "bench_build: $program is $(git -C "$clone" log -1 --format='%h %s')"
