@@ -4,8 +4,9 @@
 
 namespace lci {
 
-DebouncedRebuilder::DebouncedRebuilder(std::chrono::milliseconds debounce)
-    : debounce_(debounce) {
+DebouncedRebuilder::DebouncedRebuilder(std::chrono::milliseconds debounce,
+                                       std::chrono::milliseconds max_wait)
+    : debounce_(debounce), max_wait_(max_wait) {
     timer_thread_ = std::thread(&DebouncedRebuilder::timer_thread_func, this);
 }
 
@@ -21,7 +22,13 @@ void DebouncedRebuilder::set_callback(RebuildCallback cb) {
 void DebouncedRebuilder::schedule_rebuild(FileID file_id) {
     std::lock_guard lock(mu_);
     pending_.insert(file_id);
-    deadline_ = std::chrono::steady_clock::now() + debounce_;
+    const auto now = std::chrono::steady_clock::now();
+    if (!has_pending_) batch_started_ = now;
+    const auto max_wait =
+        max_wait_ > std::chrono::milliseconds{0}
+            ? max_wait_
+            : std::max(std::chrono::milliseconds{2000}, 4 * debounce_);
+    deadline_ = std::min(now + debounce_, batch_started_ + max_wait);
     has_pending_ = true;
     cv_.notify_one();
 }

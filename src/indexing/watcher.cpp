@@ -1,9 +1,11 @@
 #include <lci/indexing/watcher.h>
 
 #include <algorithm>
+#include <cstdio>
 #include <filesystem>
 #include <fstream>
 #include <string>
+#include <utility>
 
 #include <efsw/efsw.hpp>
 
@@ -35,11 +37,16 @@ class EfswBridge final : public efsw::FileWatchListener {
 
     void handleFileAction(efsw::WatchID /*wid*/, const std::string& dir,
                           const std::string& filename, efsw::Action action,
-                          std::string old_filename) override {
+                          const std::string& old_filename) override {
         if (!owner_) return;
         FileEventType type{};
         if (!map_action(action, type)) return;
         owner_->on_efsw_event(dir, filename, type, old_filename);
+    }
+
+    void handleMissedFileActions(efsw::WatchID /*wid*/,
+                                 const std::string& /*dir*/) override {
+        if (owner_) owner_->on_events_lost();
     }
 
   private:
@@ -65,7 +72,7 @@ struct FileWatcher::WatcherState {
 // -- Construction / Destruction ----------------------------------------------
 
 FileWatcher::FileWatcher(const Config& config)
-    : config_(config), scanner_(config) {
+    : config_(config), rules_(std::make_shared<const FileScanner>(config)) {
     std::error_code ec;
     const fs::path resolved = fs::canonical(config.project.root, ec);
     if (!ec && resolved != fs::path(config.project.root).lexically_normal()) {
@@ -81,6 +88,10 @@ void FileWatcher::set_callback(EventCallback cb) {
     callback_ = std::move(cb);
 }
 
+void FileWatcher::set_rescan_callback(RescanCallback cb) {
+    rescan_callback_ = std::move(cb);
+}
+
 // -- Start / Stop ------------------------------------------------------------
 
 bool FileWatcher::start(const std::string& root) {
@@ -90,6 +101,23 @@ bool FileWatcher::start(const std::string& root) {
     std::error_code ec;
     if (!fs::exists(root, ec) || ec) return false;
 
+    std::lock_guard lock(state_mu_);
+    if (!start_watching(root)) return false;
+    root_ = root;
+    running_.store(true, std::memory_order_release);
+    return true;
+}
+
+bool FileWatcher::restart() {
+    std::lock_guard lock(state_mu_);
+    if (!running_.load(std::memory_order_acquire)) return true;
+    state_.reset();
+    if (start_watching(root_)) return true;
+    running_.store(false, std::memory_order_release);
+    return false;
+}
+
+bool FileWatcher::start_watching(const std::string& root) {
     state_ = std::make_unique<WatcherState>(this);
 
     // recursive=true so subdirectories are auto-watched as they appear.
@@ -103,11 +131,11 @@ bool FileWatcher::start(const std::string& root) {
     }
 
     state_->watcher.watch();  // Starts the worker thread.
-    running_.store(true, std::memory_order_release);
     return true;
 }
 
 void FileWatcher::stop() {
+    std::lock_guard lock(state_mu_);
     bool was_running = running_.exchange(false, std::memory_order_acq_rel);
     if (!was_running) return;
 
@@ -125,7 +153,48 @@ void FileWatcher::stop() {
 // one rule set (hidden dirs, gitignore, excludes including manifest-derived
 // ones, includes, binary extensions, attributes), never a second copy.
 
+std::shared_ptr<const FileScanner> FileWatcher::rules() const {
+    std::lock_guard lock(rules_mu_);
+    return rules_;
+}
+
+std::shared_ptr<const FileScanner> FileWatcher::reload_rules() {
+    reloading_.store(true);
+    auto fresh = std::make_shared<const FileScanner>(config_);
+    {
+        std::lock_guard lock(rules_mu_);
+        rules_ = fresh;
+    }
+    reloading_.store(false);  // Only now: see is_ignore_file.
+    return fresh;
+}
+
+// True for a file whose rules decide what a scan admits: a .gitignore in a
+// directory the scan enters, or the repository's own exclude file.
+bool FileWatcher::is_ignore_file(const std::string& path) const {
+    if (!config_.index.respect_gitignore) return false;
+    if (!path.ends_with(".gitignore") && !path.ends_with("exclude")) {
+        return false;  // Cheap answer for nearly every event.
+    }
+    const std::string rel = root_relative(path);
+    if (rel == ".gitignore" || rel == ".git/info/exclude") return true;
+    constexpr std::string_view kName = "/.gitignore";
+    if (!rel.ends_with(kName)) return false;
+    // While the rules are read, the old ones may still exclude a directory
+    // that the new ones admit, and its file may have been read already.
+    if (reloading_.load()) return true;
+    return rules()->directory_admitted(
+               std::string_view(rel).substr(0, rel.size() - kName.size()));
+}
+
 std::string FileWatcher::root_relative(const std::string& path) const {
+    // By its spelling, as the scan names it. fs::relative follows symlinks: a
+    // file replaced by a link would be judged by the rules for its target.
+    const auto spelled = fs::path(path).lexically_normal().lexically_relative(
+        fs::path(config_.project.root).lexically_normal());
+    if (!spelled.empty() && *spelled.begin() != "..") {
+        return spelled.generic_string();
+    }
     std::error_code rel_ec;
     auto rel = fs::relative(path, config_.project.root, rel_ec);
     return rel_ec ? fs::path(path).filename().generic_string()
@@ -133,19 +202,24 @@ std::string FileWatcher::root_relative(const std::string& path) const {
 }
 
 bool FileWatcher::should_ignore_dir(const std::string& path) const {
-    return scanner_.directory_pruned(root_relative(path));
+    return rules()->directory_pruned(root_relative(path));
 }
 
-bool FileWatcher::should_process_path(const std::string& path) const {
-    return scanner_.file_admitted(path, root_relative(path));
+bool FileWatcher::admits_file(const std::string& path) const {
+    return rules()->file_admitted(path, root_relative(path));
+}
+
+bool FileWatcher::holds_rules_from(const std::string& dir) const {
+    return rules()->has_ignore_rules_from(root_relative(dir));
 }
 
 std::vector<std::string> FileWatcher::admitted_files_under(
-    const std::string& dir) const {
+    const std::string& dir, bool* ignore_file_seen) const {
     std::vector<std::string> files;
+    const auto scanner = rules();
     const std::string dir_generic = fs::path(dir).generic_string();
     const std::string rel_dir = root_relative(dir);
-    if (!scanner_.directory_admitted(rel_dir)) return files;
+    if (!scanner->directory_admitted(rel_dir)) return files;
     // Children's repo-relative paths are derived from the directory's by
     // string append, not fs::relative per entry (a readlink per component).
     auto rel_of = [&](const std::string& path) {
@@ -160,18 +234,22 @@ std::vector<std::string> FileWatcher::admitted_files_under(
         std::error_code entry_ec;
         const std::string path = it->path().generic_string();
         if (it->is_directory(entry_ec)) {
-            if (entry_ec || scanner_.directory_pruned(rel_of(path))) {
+            if (entry_ec || scanner->directory_pruned(rel_of(path))) {
                 it.disable_recursion_pending();
             }
             continue;
         }
         if (!it->is_regular_file(entry_ec) || entry_ec) continue;
+        if (ignore_file_seen != nullptr && config_.index.respect_gitignore &&
+            it->path().filename() == ".gitignore") {
+            *ignore_file_seen = true;
+        }
         const auto size = it->file_size(entry_ec);
         if (entry_ec ||
             size > static_cast<uintmax_t>(config_.index.max_file_size)) {
             continue;
         }
-        if (!scanner_.file_admitted(it->path(), rel_of(path))) continue;
+        if (!scanner->file_admitted(it->path(), rel_of(path))) continue;
         files.push_back(path);
     }
     std::sort(files.begin(), files.end());
@@ -209,6 +287,14 @@ void FileWatcher::dispatch_event(const std::string& path, FileEventType type) {
     }
 }
 
+void FileWatcher::on_events_lost() {
+    {
+        std::lock_guard lock(stats_mu_);
+        ++error_count_;
+    }
+    if (rescan_callback_) rescan_callback_(true);
+}
+
 void FileWatcher::on_efsw_event(const std::string& dir,
                                 const std::string& filename,
                                 FileEventType type,
@@ -232,6 +318,12 @@ void FileWatcher::on_efsw_event(const std::string& dir,
     full_path.append(filename);
     full_path = under_configured_root(std::move(full_path));
 
+    // It changes which files are indexed. The rescan reads the file itself too.
+    if (is_ignore_file(full_path)) {
+        if (rescan_callback_) rescan_callback_(false);
+        return;
+    }
+
     // FSEvents coalesces and does not reliably classify an unlink as a delete:
     // the event can arrive as an add or modify of a path that is already gone.
     // A file that no longer exists is removed, whatever the event called it.
@@ -242,45 +334,44 @@ void FileWatcher::on_efsw_event(const std::string& dir,
         }
     }
 
+    // While the ignore files are read, the old rules must not drop anything:
+    // the plan judges the path by the new ones. Read before the rules are.
+    const bool undecided = reloading_.load();
+
     // Filter directory events using the same exclude/gitignore rules so
     // generated/build/.git output never propagates.  efsw doesn't separate
     // dir vs file in the Add/Delete actions, so check the filesystem.
     std::error_code ec;
     bool is_dir = fs::is_directory(full_path, ec);
     if (!ec && is_dir) {
-        if (should_ignore_dir(full_path)) return;
+        if (!undecided && should_ignore_dir(full_path)) return;
         // A directory created or renamed into place arrives as this ONE
         // event: the kernel reports nothing for the files of a tree moved
         // in, so the pipeline indexes it from the directory. A Remove of a
         // still-present directory (efsw can deliver it early) propagates
-        // too. Dispatch directly: should_process_path applies FILE include
+        // too. Dispatch directly: admits_file applies FILE include
         // patterns (e.g. *.go) that a directory path would never match. A
         // Write on a directory is a metadata change with nothing to index.
         if (type != FileEventType::Write) dispatch_event(full_path, type);
         return;
     }
 
-    if (!should_process_path(full_path)) {
+    if (!undecided && !admits_file(full_path)) {
         // A gone path cannot be classified as file or directory. Failing
         // the FILE rules, it may still have been a directory holding
         // indexed files (a directory rename's old name, a deleted tree), so
         // its Remove propagates unless a scan would have pruned it as a
         // directory too.
         if (type == FileEventType::Remove &&
-            scanner_.directory_admitted(root_relative(full_path))) {
+            rules()->directory_admitted(root_relative(full_path))) {
             dispatch_event(full_path, type);
         }
         return;
     }
 
-    // Size cap: skip files exceeding max_file_size to match the prior
-    // behaviour (avoids re-indexing huge generated artefacts).
-    auto file_size = fs::file_size(full_path, ec);
-    if (!ec && file_size >
-                   static_cast<uintmax_t>(config_.index.max_file_size)) {
-        return;
-    }
-
+    // No size check here: an indexed file that grew past max_file_size has to
+    // leave the index, and only the batch write knows what is indexed
+    // (MasterIndex::apply_file_changes checks the size before it reads).
     dispatch_event(full_path, type);
 }
 
@@ -307,6 +398,8 @@ WatchPipeline::WatchPipeline(const Config& config, MasterIndex& index)
         [this](const std::string& path, FileEventType type) {
             on_event(path, type);
         });
+    watcher_.set_rescan_callback(
+        [this](bool events_lost) { request_rescan(events_lost); });
     rebuilder_.set_callback(
         [this](const std::vector<FileID>& file_ids) { on_rebuild(file_ids); });
 }
@@ -371,6 +464,63 @@ void WatchPipeline::on_event(const std::string& path, FileEventType type) {
     rebuilder_.schedule_rebuild(fid);
 }
 
+void WatchPipeline::request_rescan(bool events_lost) {
+    {
+        std::lock_guard lock(paths_mu_);
+        rescan_pending_ = true;
+        events_lost_ = events_lost_ || events_lost;
+    }
+    rebuilder_.schedule_rebuild(kPathBatchId);
+}
+
+bool WatchPipeline::rescan_root(bool events_lost, FileChangeBatch& batch) {
+    // Watch anew and put the rules in force BEFORE the scan reads anything:
+    // from here on every change has an event, so whatever the scan is too
+    // early to see comes with the next batch.
+    if (events_lost && !watcher_.restart()) {
+        std::fprintf(stderr,
+                     "lci: the project folder can no longer be watched; "
+                     "changes show after a reindex or a server restart\n");
+    }
+    const auto scanner = watcher_.reload_rules();
+
+    // Loaded before the scan: a file a parallel build adds meanwhile is not in
+    // it, and so cannot look like one the disk no longer holds.
+    const auto snap = index_.load_snapshot();
+    ScanResult scan = scanner->scan();
+    if (!scan.error.empty()) {
+        std::fprintf(stderr, "lci: %s\n", scan.error.c_str());
+        return false;
+    }
+
+    absl::flat_hash_set<std::string> on_disk;
+    on_disk.reserve(scan.tasks.size());
+    batch = FileChangeBatch{};
+    batch.indexed.reserve(scan.tasks.size());
+    for (auto& task : scan.tasks) {
+        on_disk.insert(task.path);
+        batch.indexed.push_back(std::move(task.path));
+    }
+    // What could not be read (an unmounted disk, a locked folder) is not gone.
+    const absl::flat_hash_set<std::string> unreadable(scan.unreadable.begin(),
+                                                      scan.unreadable.end());
+    const auto unknown = [&unreadable](std::string_view path) {
+        if (unreadable.empty()) return false;
+        for (;;) {
+            if (unreadable.contains(path)) return true;
+            const size_t slash = path.rfind('/');
+            if (slash == std::string_view::npos || slash == 0) return false;
+            path = path.substr(0, slash);
+        }
+    };
+    for (const auto& [file, fid] : snap->file_map) {
+        if (on_disk.contains(file) || unknown(file)) continue;
+        deleted_.mark_deleted(fid);
+        batch.removed.push_back(file);
+    }
+    return true;
+}
+
 // Plans one queued path against the disk and the index. Runs on the
 // debouncer timer thread; nothing is written until on_rebuild applies the
 // whole batch.
@@ -396,12 +546,26 @@ void WatchPipeline::plan_path(const std::string& event_path,
         }
         return;
     }
-    if (fid == FileID{0} && fs::is_directory(path, ec) && !ec) {
+    if (fs::is_directory(path, ec) && !ec) {
         // A directory created, moved into place, or swapped in under a name
-        // that held another tree in the same debounce window.
+        // that held another tree, or a file, in the same debounce window.
+        if (fid != FileID{0}) {
+            deleted_.mark_deleted(fid);
+            batch.removed.push_back(path);
+        }
         dirs.present.insert(path);
         return;
     }
+    if (!watcher_.admits_file(path)) {
+        // The rules changed after the event was queued.
+        if (fid != FileID{0}) {
+            deleted_.mark_deleted(fid);
+            batch.removed.push_back(path);
+        }
+        return;
+    }
+    // A directory may have stood here until a moment ago.
+    if (fid == FileID{0}) dirs.vanished.insert(path);
     // A new file, or an indexed one whose bytes may have changed.
     batch.indexed.push_back(path);
 }
@@ -411,15 +575,22 @@ void WatchPipeline::plan_path(const std::string& event_path,
 // indexed as a scan would see it: every admitted file under it is (re)read,
 // so a same-name swap replaces old bytes, and an indexed file the tree no
 // longer holds is dropped instead of lingering as a ghost.
-void WatchPipeline::plan_directories(const DirectoryPlan& dirs,
+bool WatchPipeline::plan_directories(const DirectoryPlan& dirs,
                                      FileChangeBatch& batch) {
-    if (dirs.vanished.empty() && dirs.present.empty()) return;
+    if (dirs.vanished.empty() && dirs.present.empty()) return true;
+    for (const auto* paths : {&dirs.vanished, &dirs.present}) {
+        for (const auto& dir : *paths) {
+            if (watcher_.holds_rules_from(dir)) return false;
+        }
+    }
     absl::flat_hash_set<std::string> on_disk;
+    bool own_rules = false;
     for (const auto& dir : dirs.present) {
-        for (auto& file : watcher_.admitted_files_under(dir)) {
+        for (auto& file : watcher_.admitted_files_under(dir, &own_rules)) {
             on_disk.insert(file);
             batch.indexed.push_back(std::move(file));
         }
+        if (own_rules) return false;
     }
     const auto snap = index_.load_snapshot();
     for (const auto& [file, fid] : snap->file_map) {
@@ -437,6 +608,7 @@ void WatchPipeline::plan_directories(const DirectoryPlan& dirs,
             }
         }
     }
+    return true;
 }
 
 void WatchPipeline::on_rebuild(const std::vector<FileID>& file_ids) {
@@ -449,40 +621,48 @@ void WatchPipeline::on_rebuild(const std::vector<FileID>& file_ids) {
     // generation it just committed.
     index_.run_exclusive_of_index_writes([] {});
 
-    FileChangeBatch batch;
-    DirectoryPlan dirs;
+    absl::flat_hash_set<std::string> paths;
+    bool rescan = false;
+    bool events_lost = false;
     for (FileID fid : file_ids) {
         if (fid == kPathBatchId) {
             // Path-keyed batch: Remove and new-path events. Drain under the
             // lock, plan outside it.
-            absl::flat_hash_set<std::string> paths;
-            {
-                std::lock_guard lock(paths_mu_);
-                paths.swap(pending_paths_);
-            }
-            for (const auto& path : paths) plan_path(path, batch, dirs);
+            std::lock_guard lock(paths_mu_);
+            paths.merge(pending_paths_);
+            pending_paths_.clear();
+            rescan = std::exchange(rescan_pending_, false);
+            events_lost = std::exchange(events_lost_, false);
             continue;
         }
 
-        std::string path;
-        {
-            std::lock_guard lock(paths_mu_);
-            auto it = scheduled_paths_.find(fid);
-            if (it == scheduled_paths_.end()) continue;
-            path = std::move(it->second);
-            scheduled_paths_.erase(it);
-        }
-        plan_path(path, batch, dirs);
+        std::lock_guard lock(paths_mu_);
+        auto it = scheduled_paths_.find(fid);
+        if (it == scheduled_paths_.end()) continue;
+        paths.insert(std::move(it->second));
+        scheduled_paths_.erase(it);
     }
-    plan_directories(dirs, batch);
+
+    // A rescan covers every single path. If it cannot be done, they still
+    // count, planned under the rules it has put in force.
+    FileChangeBatch batch;
+    bool rescanned = rescan && rescan_root(events_lost, batch);
+    if (!rescanned) {
+        DirectoryPlan dirs;
+        for (const auto& path : paths) plan_path(path, batch, dirs);
+        if (!plan_directories(dirs, batch) && !rescan) {
+            rescanned = rescan_root(/*events_lost=*/false, batch);
+        }
+    }
 
     // Sorted and unique: a file can arrive both as its own event and from its
     // directory's scan, and the sort makes FileID assignment deterministic.
-    for (auto* paths : {&batch.removed, &batch.indexed}) {
-        std::sort(paths->begin(), paths->end());
-        paths->erase(std::unique(paths->begin(), paths->end()), paths->end());
+    for (auto* planned : {&batch.removed, &batch.indexed}) {
+        std::sort(planned->begin(), planned->end());
+        planned->erase(std::unique(planned->begin(), planned->end()), planned->end());
     }
     index_.apply_file_changes(batch);
+    if (rescanned) rescans_done_.fetch_add(1, std::memory_order_release);
 }
 
 }  // namespace lci

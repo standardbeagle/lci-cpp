@@ -59,7 +59,7 @@ lci search "myFunction"
 ### From source
 
 ```sh
-# Toolchain: GCC 13+ or Clang 17+, CMake 3.25+, vcpkg, Ninja
+# Toolchain: GCC 13+ or Clang 17+, CMake 3.27+, vcpkg, Ninja
 cmake --preset release \
   -DCMAKE_TOOLCHAIN_FILE=$VCPKG_ROOT/scripts/buildsystems/vcpkg.cmake
 cmake --build build/release --parallel

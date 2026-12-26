@@ -370,7 +370,7 @@ jobs:
       - name: Build
         run: cmake --build build/release --parallel
 
-      # patch-efsw.cmake patch 2 fixed the FSEvents teardown abort (exit 134).
+      # efsw 1.4.1 aborted here when a watcher stopped (exit 134).
       - name: Test (unit suite)
         run: ./build/release/tests/lci_tests
 

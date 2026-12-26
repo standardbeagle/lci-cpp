@@ -17,14 +17,18 @@ namespace lci {
 ///
 /// When ScheduleRebuild is called, the rebuilder waits for the debounce
 /// period with no new events before firing the callback.  Rapid saves
-/// from editors collapse into a single rebuild.
+/// from editors collapse into a single rebuild.  A batch waits no longer than
+/// `max_wait` after its first event, so a file written over and over (a log,
+/// a build output) cannot hold back every other change.
 class DebouncedRebuilder {
   public:
     using RebuildCallback = std::function<void(const std::vector<FileID>&)>;
 
     /// Creates a rebuilder with the given debounce delay (default 50ms).
+    /// `max_wait` 0 means the default: 2 s, or four debounce periods if longer.
     explicit DebouncedRebuilder(
-        std::chrono::milliseconds debounce = std::chrono::milliseconds{50});
+        std::chrono::milliseconds debounce = std::chrono::milliseconds{50},
+        std::chrono::milliseconds max_wait = std::chrono::milliseconds{0});
 
     ~DebouncedRebuilder();
 
@@ -55,6 +59,7 @@ class DebouncedRebuilder {
 
     RebuildCallback callback_;
     std::chrono::milliseconds debounce_;
+    std::chrono::milliseconds max_wait_;
 
     mutable std::mutex mu_;
     /// Serializes CALLBACK INVOCATION between the timer thread and
@@ -67,6 +72,8 @@ class DebouncedRebuilder {
     std::condition_variable cv_;
     absl::flat_hash_set<FileID> pending_;
     std::chrono::steady_clock::time_point deadline_;
+    /// When the first event of the pending batch arrived.
+    std::chrono::steady_clock::time_point batch_started_;
     bool has_pending_{false};
 
     std::thread timer_thread_;

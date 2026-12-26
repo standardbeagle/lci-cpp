@@ -750,6 +750,12 @@ bool MasterIndex::index_file_locked(const std::string& path,
 
     auto content_sv = file_content_store_->get_content(file_id);
     if (content_sv.empty()) return false;
+    // The bulk pipeline's check on loaded content: a binary without a telling
+    // extension (an executable built in the root) is no source file.
+    if (binary_detector_.is_binary_by_magic_number(content_sv)) {
+        retire_content(file_id);
+        return false;
+    }
 
     trigram_index_.index_file(file_id, content_sv);
     postings_index_.index_file(file_id, content_sv,
@@ -887,23 +893,37 @@ size_t MasterIndex::apply_file_changes(const FileChangeBatch& batch) {
     for (const auto& indexed : batch.indexed) {
         const std::string path = generic_path(indexed);
         const FileID id = draft_lookup(work, path);
-        if (id == FileID{0}) {
-            if (index_file_locked(path, work, parsed)) ++changed;
-            continue;
-        }
-        // Already indexed: index what a scan would. An emptied or oversized
-        // file is one the scanner skips, so it leaves the index instead of
-        // serving its old bytes; unchanged bytes cost no re-parse.
+        // Index what a scan would. A file the scanner skips (emptied, grown
+        // too large, turned binary, replaced by a symlink or by something
+        // that is no regular file) leaves the index instead of serving its
+        // old bytes; unchanged bytes cost no re-parse.
         std::error_code ec;
-        const auto size = std::filesystem::file_size(path, ec);
-        if (ec) continue;
+        const bool regular = std::filesystem::is_regular_file(path, ec);
+        const auto size = regular ? std::filesystem::file_size(path, ec) : 0;
+        std::error_code exists_ec;
+        if (ec && (std::filesystem::exists(path, exists_ec) || exists_ec)) {
+            continue;  // there, but unreadable now
+        }
         if (size == 0 ||
             static_cast<int64_t>(size) > config_.index.max_file_size) {
             if (remove_file_locked(path, work)) ++changed;
             continue;
         }
+        if (id == FileID{0}) {
+            if (index_file_locked(path, work, parsed)) ++changed;
+            continue;
+        }
+        if (!path_admissible_for_index(path, config_.project.root,
+                                       config_.index.follow_symlinks)) {
+            if (remove_file_locked(path, work)) ++changed;
+            continue;
+        }
         if (!read_file_bytes(path, bytes)) continue;
         if (bytes == file_content_store_->get_content(id)) continue;
+        if (binary_detector_.is_binary_by_magic_number(bytes)) {
+            if (remove_file_locked(path, work)) ++changed;
+            continue;
+        }
         if (update_file_locked(path, bytes, work, parsed)) ++changed;
     }
     if (parsed) ref_tracker_.process_all_references();
