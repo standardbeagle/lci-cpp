@@ -5,9 +5,27 @@ name: Models
 on:
   push:
     branches: [main]
-    paths-ignore: ["**/*.md", "docs/**", "site/**"]
+    # every change but .github/ and docs; this workflow's own file still runs it (workflow lint gates the rest)
+    paths:
+      - "**"
+      - "!.github/**"
+      - "!docs/**"
+      - "!**/*.md"
+      - "!site/**"
+      - ".github/scripts/**"
+      - ".github/actions/**"
+      - ".github/workflows/models.yml"
   pull_request:
-    paths-ignore: ["**/*.md", "docs/**", "site/**"]
+    # every change but .github/ and docs; this workflow's own file still runs it (workflow lint gates the rest)
+    paths:
+      - "**"
+      - "!.github/**"
+      - "!docs/**"
+      - "!**/*.md"
+      - "!site/**"
+      - ".github/scripts/**"
+      - ".github/actions/**"
+      - ".github/workflows/models.yml"
   workflow_dispatch:
 
 permissions:

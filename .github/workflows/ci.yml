@@ -3,16 +3,28 @@ name: CI
 on:
   push:
     branches: [main]
-    paths-ignore:
-      - "**/*.md"
-      - "docs/**"
-      - ".gitignore"
+    # every change but .github/ and docs; this workflow's own file still runs it (workflow lint gates the rest)
+    paths:
+      - "**"
+      - "!.github/**"
+      - "!docs/**"
+      - "!**/*.md"
+      - "!.gitignore"
+      - ".github/scripts/**"
+      - ".github/actions/**"
+      - ".github/workflows/ci.yml"
   pull_request:
     branches: [main]
-    paths-ignore:
-      - "**/*.md"
-      - "docs/**"
-      - ".gitignore"
+    # every change but .github/ and docs; this workflow's own file still runs it (workflow lint gates the rest)
+    paths:
+      - "**"
+      - "!.github/**"
+      - "!docs/**"
+      - "!**/*.md"
+      - "!.gitignore"
+      - ".github/scripts/**"
+      - ".github/actions/**"
+      - ".github/workflows/ci.yml"
   # Lets a branch run the (billed) macOS leg on demand for validation without
   # merging to main — see the macos job's event-name guard below.
   workflow_dispatch:
