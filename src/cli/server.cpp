@@ -159,7 +159,8 @@ std::unique_ptr<Client> await_index(std::unique_ptr<Client> client,
 std::unique_ptr<Client> ensure_server_running(const Config& cfg,
                                               const GlobalFlags& flags,
                                               std::string& error,
-                                              ServerWait wait) {
+                                              ServerWait wait,
+                                              OtherBuild other_build) {
     std::string socket_path = get_socket_path_for_root(cfg.project.root);
     auto client = std::make_unique<Client>(socket_path);
 
@@ -205,7 +206,8 @@ std::unique_ptr<Client> ensure_server_running(const Config& cfg,
             }
         }
 
-        if (ping && !ping->build_id_value.empty() &&
+        if (other_build == OtherBuild::Restart && ping &&
+            !ping->build_id_value.empty() &&
             ping->build_id_value != build_id()) {
             std::fprintf(stderr,
                          "Stale server detected (build %s != %s), "
@@ -417,8 +419,8 @@ int run_server(const GlobalFlags& flags, bool daemon, bool foreground) {
     mcp::register_all_handlers(mcp_registry, &server.index(), &mcp_engine,
                                &mcp_runtime);
     mcp::WarmupLatch mcp_warm_latch;
-    mcp_registry.set_readiness_gate([&mcp_warm_latch](std::string& error) {
-        return mcp_warm_latch.wait(error);
+    mcp_registry.set_readiness_gate([&](std::string& error) {
+        return mcp_warm_latch.wait(error) && server.index_is_whole(error);
     });
     server.set_mcp_dispatcher([&mcp_registry](const std::string& line) {
         return mcp_registry.dispatch_wire(line);
@@ -431,13 +433,22 @@ int run_server(const GlobalFlags& flags, bool daemon, bool foreground) {
 
     // Warm the MCP runtime once the server's own index build completes.
     std::thread mcp_warm_thread([&] {
+        bool failed = false;
         while (server.is_running() && !server.is_ready()) {
+            if (!failed) {
+                // Answer the waiting tool calls with the reason. A /reindex
+                // can still succeed, so keep watching.
+                if (auto error = server.index_error(); !error.empty()) {
+                    mcp_warm_latch.finish(std::move(error));
+                    failed = true;
+                }
+            }
             std::this_thread::sleep_for(std::chrono::milliseconds(200));
         }
         if (server.is_ready()) {
             mcp_runtime.warmup(server.index());
             mcp_warm_latch.finish({});
-        } else {
+        } else if (!failed) {
             mcp_warm_latch.finish(
                 "server stopped before its index build completed");
         }

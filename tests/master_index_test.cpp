@@ -1396,6 +1396,21 @@ TEST(MasterIndexTest, ThrowDuringReindexUnwindsIndexingStateAndAllowsRetry) {
     EXPECT_FALSE(mi.ref_tracker().pin()->find_symbols_by_name("AlphaSymbol").empty());
 }
 
+// A stop is for the run that was in flight. One that fails at once must not
+// look stopped, or its caller waits for a successor that never comes.
+TEST(MasterIndexTest, AMissingDirectoryIsAFailureNotAStop) {
+    TempDir dir;
+    Config cfg = make_default_config();
+    cfg.project.root = dir.path().string();
+    MasterIndex mi(cfg);
+    mi.request_stop();
+    EXPECT_FALSE(mi.index_directory((dir.path() / "gone").string()));
+    EXPECT_FALSE(mi.stop_requested());
+    EXPECT_FALSE(mi.is_indexing());
+    EXPECT_NE(mi.build_error().find("does not exist"), std::string::npos)
+        << mi.build_error();
+}
+
 // Pins the same-FileID re-integration fix: indexing an already-indexed
 // path went through FileIntegrator::integrate_file with the file's
 // EXISTING id, and the stale-data removal only fired when the id CHANGED

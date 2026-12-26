@@ -142,7 +142,7 @@ void IndexServer::handle_ping(const httplib::Request& /*req*/,
 void IndexServer::handle_status(const httplib::Request& /*req*/,
                                  httplib::Response& res) {
     bool active = indexing_active_.load(std::memory_order_acquire);
-    const bool ready = engine_published();
+    const bool ready = serving();
 
     int fc = 0;
     int sc = 0;
@@ -184,6 +184,9 @@ void IndexServer::handle_status(const httplib::Request& /*req*/,
     j["indexing_active"] = active;
     j["progress"] = ready ? 1.0 : 0.0;
     j["indexing_progress"] = std::move(indexing_progress);
+    if (std::string error = index_error(); !error.empty()) {
+        j["error"] = std::move(error);
+    }
     json_response(res, j);
 }
 
@@ -409,6 +412,7 @@ void IndexServer::handle_reindex(const httplib::Request& req,
     // observing shutdown); a cancelled run leaves the flag set so the
     // successor thread covers it.
     indexing_active_.store(true, std::memory_order_release);
+    set_index_error({});
     swap_indexing_thread([this, root_path] {
         // The previously published engine stays published for the whole
         // run. `search_engine_` is the readiness flag `require_ready` tests
@@ -439,7 +443,16 @@ void IndexServer::handle_reindex(const httplib::Request& req,
         //     until the single commit swaps it; the new counts land
         //     atomically with that commit.
 
-        const bool indexed = indexer_->index_directory(root_path);
+        // Again: an engine published since, for an earlier build, cleared it.
+        indexing_active_.store(true, std::memory_order_release);
+
+        std::string error;
+        const bool indexed = run_build(
+            [&] { return indexer_->index_directory(root_path); }, error);
+
+        // Also when superseded: the successor scans for a while, and half a
+        // generation must not be served meanwhile.
+        if (indexer_->incomplete()) publish_engine(nullptr);
 
         // Bail out (without clearing indexing_active_) if a successor
         // reindex superseded us — the successor is responsible for
@@ -450,14 +463,19 @@ void IndexServer::handle_reindex(const httplib::Request& req,
             return;
         }
         if (!indexed) {
-            // CAS lost to another bulk run (an externally managed index
-            // building under its owner): restore the previously published
-            // engine and say so, loudly.
+            // The scan refused the corpus, the build threw, or another bulk
+            // run holds an externally managed index. The previous generation
+            // is untouched, unless the build threw while it wrote the new
+            // one: keep serving it and say so, loudly. An engine published
+            // over an incomplete index serves nothing, so the reason counts.
+            if (!engine_published() || indexer_->incomplete()) {
+                set_index_error(std::move(error));
+                return;
+            }
             std::fprintf(stderr,
-                         "lci-server: reindex of %s did not run (another "
-                         "bulk run holds the index); keeping the previous "
-                         "engine\n",
-                         root_path.c_str());
+                         "lci-server: reindex of %s: %s; keeping the previous "
+                         "index\n",
+                         root_path.c_str(), error.c_str());
             indexing_active_.store(false, std::memory_order_release);
             return;
         }

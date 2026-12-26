@@ -279,6 +279,12 @@ bool Client::wait_for_ready(std::chrono::milliseconds timeout,
         auto status = get_status(err);
         if (status) {
             if (status->ready) return true;
+            if (!status->error.empty()) {
+                // The build is over and there is no index: waiting for
+                // progress would only turn the reason into "stalled".
+                error = status->error;
+                return false;
+            }
             // file_count/progress only move once the index is ready; the
             // in-flight signal is files_scanned/percent_complete from the
             // indexing_progress block. Key stall detection on all of them.
@@ -419,7 +425,7 @@ int Client::mcp_dispatch(const std::string& line, std::string& response_out,
     if (!valid_tcp_address(socket_path_)) {
         error = "failed to connect to server at " + socket_path_ +
                 ": invalid address";
-        return -1;
+        return kMcpUnreachable;
     }
     httplib::Client cli("http://" + socket_path_);
 #else
@@ -435,9 +441,13 @@ int Client::mcp_dispatch(const std::string& line, std::string& response_out,
 
     auto res = cli.Post("/mcp", line, "application/json");
     if (!res) {
-        error = "failed to connect to server at " + socket_path_ + ": " +
-                httplib::to_string(res.error());
-        return -1;
+        const bool unreachable =
+            res.error() == httplib::Error::Connection ||
+            res.error() == httplib::Error::ConnectionTimeout;
+        error = (unreachable ? "failed to connect to server at "
+                             : "lost the connection to the server at ") +
+                socket_path_ + ": " + httplib::to_string(res.error());
+        return unreachable ? kMcpUnreachable : kMcpLost;
     }
     response_out = res->body;
     return res->status;

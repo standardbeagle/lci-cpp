@@ -38,8 +38,17 @@ int process_id();
 void prime_ctype_narrow_cache();
 
 /// Absolute path of the running executable. Throws std::runtime_error on
-/// failure (fail fast — no caller has a sane fallback).
+/// failure (fail fast — no caller has a sane fallback). After an upgrade
+/// replaced the file, this is the path of the new one (see
+/// installed_executable_path).
 std::filesystem::path executable_path();
+
+/// The path to start again for a /proc/self/exe link target. Linux appends
+/// " (deleted)" to the target once the file is replaced or removed, so a
+/// process that outlived an upgrade could start no server: the name with the
+/// suffix never exists. Returns the target without it when that file exists.
+std::filesystem::path installed_executable_path(
+    const std::filesystem::path& link_target);
 
 /// Locale-independent string->double. Exists because libc++ (macOS) deletes
 /// floating-point std::from_chars. Same accept-a-numeric-prefix semantics as
