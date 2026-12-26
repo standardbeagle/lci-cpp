@@ -229,8 +229,7 @@ jobs:
       - name: Build
         run: cmake --build build/release --parallel
 
-      # FSEvents teardown abort fixed by patch-efsw.cmake (drains+releases the
-      # dispatch queue on teardown).
+      # efsw 1.4.1 aborted here when a watcher stopped (FSEvents teardown).
       - name: Test (unit suite)
         run: ./build/release/tests/lci_tests
 
