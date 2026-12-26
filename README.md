@@ -62,7 +62,7 @@ lci search "myFunction"
 # Toolchain: GCC 13+ or Clang 17+, CMake 3.27+, vcpkg, Ninja
 cmake --preset release \
   -DCMAKE_TOOLCHAIN_FILE=$VCPKG_ROOT/scripts/buildsystems/vcpkg.cmake
-cmake --build build/release --parallel
+cmake --build build/release --parallel $(nproc)
 ./build/release/src/lci --version
 
 # Install + package
@@ -169,7 +169,7 @@ Python, Rust, C#, PHP, Zig, and C/C++.
 ## Testing
 
 ```sh
-cmake --build build/release --parallel
+cmake --build build/release --parallel $(nproc)
 ctest --preset release --parallel $(nproc)
 ```
 
