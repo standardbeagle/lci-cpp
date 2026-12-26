@@ -1139,16 +1139,23 @@ void IndexServer::touch_activity() {
     }
 }
 
+namespace {
+
+std::string registry_entry_path(const std::string& dir,
+                                const std::string& address) {
+    char name[64];
+    std::snprintf(name, sizeof(name), "lci-srv-%u-%08x.json",
+                  current_user_id(), hash_project_root(address));
+    return (std::filesystem::path(dir) / name).string();
+}
+
+}  // namespace
+
 void IndexServer::publish_registry_entry() {
     if (registry_dir_.empty()) {
         return;
     }
-    const std::string address = socket_path();
-    char name[64];
-    std::snprintf(name, sizeof(name), "lci-srv-%u-%08x.json",
-                  current_user_id(), hash_project_root(address));
-    registry_path_ =
-        (std::filesystem::path(registry_dir_) / name).string();
+    registry_path_ = registry_entry_path(registry_dir_, socket_path());
     if (!write_registry_file()) {
         registry_path_.clear();
         return;
@@ -1231,6 +1238,62 @@ bool entry_owner_alive(const ServerInstance& inst) {
 }
 
 }  // namespace
+
+ServerInstance registered_instance(const std::string& dir,
+                                   const std::string& address) {
+    ServerInstance inst;
+    inst.address = address;
+    const std::string path = registry_entry_path(dir, address);
+    std::ifstream in(path);
+    const auto entry =
+        nlohmann::json::parse(in, nullptr, /*allow_exceptions=*/false);
+    if (!entry.is_object()) return inst;
+    try {
+        if (entry.value("address", "") != address) return inst;
+        inst.root = entry.value("root", "");
+        inst.pid = entry.value("pid", uint32_t{0});
+        inst.entry_path = path;
+    } catch (const nlohmann::json::exception&) {
+        // Garbage in the entry: the address is still known.
+    }
+    return inst;
+}
+
+bool wait_for_server_exit(const ServerInstance& inst,
+                          std::chrono::steady_clock::time_point asked,
+                          std::chrono::milliseconds limit) {
+    using Clock = std::chrono::steady_clock;
+    using std::chrono::milliseconds;
+    const auto deadline = asked + limit;
+    Client client(inst.address);
+    for (;;) {
+        const auto now = Clock::now();
+        const auto left =
+            std::chrono::duration_cast<milliseconds>(deadline - now);
+        client.set_timeout(
+            std::clamp(left, milliseconds{100}, milliseconds{1000}));
+        std::string err;
+        if (const auto ping = client.ping(err)) {
+            // A server that was there when it was asked is up for at least the
+            // time from then to this ping, however late the answer is read.
+            const std::chrono::duration<double> since = now - asked;
+            if (ping->uptime_seconds < since.count()) return true;
+        } else if (!entry_owner_alive(inst)) {
+            return true;
+        }
+#ifdef _WIN32
+        // No lock to look at here, and a host process can outlive its server:
+        // the registry entry is what teardown removes last.
+        else if (std::error_code ec;
+                 !inst.entry_path.empty() &&
+                 !std::filesystem::exists(inst.entry_path, ec)) {
+            return true;
+        }
+#endif
+        if (Clock::now() >= deadline) return false;
+        std::this_thread::sleep_for(milliseconds{50});
+    }
+}
 
 std::vector<ServerInstance> list_server_instances(
     const std::string& dir, const std::string& exclude_entry) {

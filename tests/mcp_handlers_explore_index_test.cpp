@@ -620,12 +620,13 @@ TEST_F(ListSymbolsScalingFixture,
             << "100-file corpus must carry 10 000 symbols";
     }
 
-    // A few-ms-per-call measurement: a 20-call batch (~50ms) spans ~50
-    // scheduler windows, and 20 interleaved rounds let each side's minimum
-    // settle on its uncontended floor under load. Kept far smaller than the
-    // get_context guard's 512-call batch precisely because this per-call cost
-    // is already ~300x larger.
-    constexpr int kBatch = 20;
+    // A few-ms-per-call measurement: a 5-call batch (~12ms) is far above clock
+    // resolution, and 20 interleaved rounds let each side's minimum settle on
+    // its uncontended floor under load. The minimum takes many short samples
+    // rather than few long ones: a short one is more often undisturbed. With 20
+    // calls a batch the test needed 134 s under TSan on a quiet machine, and
+    // passed its 300 s limit on a busy one.
+    constexpr int kBatch = 5;
     constexpr int kRounds = 20;
     for (int warm = 0; warm < 3; ++warm) {  // retire cold-cache/branch outliers
         (void)batch_list_symbols_us(*file_small->indexer, 1);
