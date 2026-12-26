@@ -44,8 +44,8 @@ jobs:
     # builds the vcpkg ports, the fetched deps and ~350 steps from scratch; the
     # instrumented legs run the whole suite at two jobs and need more.
     timeout-minutes: ${{ matrix.timeout_minutes || 120 }}
-    # The machine has 4 cores and 16 GB. cmake/ctest honor these when --parallel
-    # has no number.
+    # The machine has 4 cores and 16 GB. cmake --build honors this only without
+    # --parallel: with a bare --parallel the build tool takes its own default.
     env:
       CMAKE_BUILD_PARALLEL_LEVEL: "4"
       CTEST_PARALLEL_LEVEL: "4"
@@ -130,7 +130,7 @@ jobs:
 
       - name: Build
         if: ${{ !matrix.main_only || github.ref == 'refs/heads/main' }}
-        run: cmake --build build/${{ matrix.preset }} --parallel
+        run: cmake --build build/${{ matrix.preset }}
 
       - name: Test
         if: ${{ !matrix.main_only || github.ref == 'refs/heads/main' }}
@@ -188,7 +188,7 @@ jobs:
 
       - name: Build diff-engine unit tests
         if: matrix.preset == 'release'
-        run: cmake --build build/release --target parity_unit_tests --parallel
+        run: cmake --build build/release --target parity_unit_tests
 
       - name: Prep test corpora
         if: matrix.preset == 'release'
