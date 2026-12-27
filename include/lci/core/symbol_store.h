@@ -173,7 +173,9 @@ class SymbolLocationIndex {
     std::optional<Symbol> find_symbol_at_position(FileID file_id,
                                                   int line, int column) const;
 
-    /// Finds the symbol ID at a line/column position.
+    /// Finds the ID of the symbol that code at a line/column belongs to. A
+    /// function-local variable never is: a call in its initializer is made by
+    /// the function around it.
     /// Returns 0 if no symbol contains the position.
     SymbolID find_symbol_id_at_position(FileID file_id,
                                         int line, int column) const;
@@ -220,7 +222,8 @@ class SymbolLocationIndex {
 
     /// Finds the best-matching positioned symbol near a line/column.
     const PositionedSymbol* find_best_match(const FileSymbolMap& file_map,
-                                            int line, int column) const;
+                                            int line, int column,
+                                            bool skip_locals = false) const;
 };
 
 }  // namespace lci

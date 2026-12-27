@@ -658,8 +658,9 @@ class ReferenceTracker {
 
         /// One call site attributed (or attributable) to `name`. `caller` is
         /// the enclosing symbol the reference was extracted inside (0 = file
-        /// scope); `target` is the resolved definition for confirmed sites
-        /// and 0 for dynamic/unresolved ones.
+        /// scope); `target` is the resolved definition for confirmed sites,
+        /// the bodiless declaration for dynamic sites that resolve to one,
+        /// and 0 for the rest.
         struct CallSite {
             FileID file_id{};
             int line{};
@@ -686,7 +687,15 @@ class ReferenceTracker {
         /// Collects every live Call reference attributable to `name` (exact,
         /// or a qualified "Type.name" spelling for unresolved sites). Full
         /// ref scan; callers/inspect query paths only, never /search.
+        /// A bare `name` includes the C++ out-of-line definitions
+        /// ("Type::name").
         CallersResult collect_callers(std::string_view name) const;
+
+        /// Callable symbols named `name` or "Type::name" (how C++
+        /// out-of-line members are stored). Walks all symbols; query paths
+        /// only.
+        std::vector<SymbolHandle> find_callables_by_last_name(
+            std::string_view name) const;
 
         /// Number of live Call refs whose SOURCE is `symbol_id` that dispatch
         /// dynamically (unresolved + foreign_receiver): how many calls this

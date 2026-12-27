@@ -46,6 +46,7 @@ add_executable(lci_tests
     line_scanner_file_service_test.cpp
     parser_pool_test.cpp
     unified_extractor_test.cpp
+    answer_completeness_test.cpp
     language_extraction_test.cpp
     language_construct_conformance_test.cpp
     svelte_extraction_test.cpp

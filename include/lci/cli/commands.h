@@ -323,8 +323,8 @@ int run_inspect(const GlobalFlags& flags, const std::string& name,
 /// browse subcommand. Returns 0 on success, non-zero on error.
 int run_browse(const GlobalFlags& flags, const std::string& file_path,
                const std::string& kind, bool exported,
-               const std::string& sort, bool show_imports, bool show_stats,
-               bool json_output);
+               const std::string& sort, int max_results, bool show_locals,
+               bool show_imports, bool show_stats, bool json_output);
 
 // -- context save/load --------------------------------------------------------
 

@@ -296,6 +296,7 @@ struct BrowseFileRequest {
     std::string sort;
     int max{};
     std::string include;
+    bool locals{};
     bool show_imports{};
     bool show_stats{};
 };

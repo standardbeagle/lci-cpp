@@ -3,10 +3,13 @@
 #include <functional>
 #include <string>
 #include <string_view>
+#include <utility>
 
+#include <absl/container/flat_hash_map.h>
 #include <nlohmann/json.hpp>
 
 #include <lci/core/reference_tracker.h>
+#include <lci/language_map.h>
 
 namespace lci {
 
@@ -21,13 +24,22 @@ namespace lci {
 ///     "callers": [{"caller","caller_type","file_path","line",
 ///                  "call_lines":[...], "call_count":N}...],
 ///     "total_callers": N, "total_call_sites": N, "truncated": bool,
+///     "summary": "<one line that counts every kind of site>",
 ///     "dynamic_call_sites":    [{"caller","file_path","line"}...],
-///     "unresolved_call_sites": [{"caller","file_path","line"}...]
+///     "dynamic_certainty": "probable" | "possible",
+///     "unresolved_call_sites": [{"caller","file_path","line"}...],
+///     "other_language_call_sites": N
 ///   }
 /// `callers` groups confirmed sites by enclosing symbol, sorted by
 /// (file_path, line) — deterministic across machines. Dynamic/unresolved
 /// sites are listed separately and NEVER counted among confirmed callers
 /// (consistent with the dynamic-dispatch marking in code_insight).
+/// `total_callers` and `total_call_sites` count the confirmed ones only, so 0
+/// there does not mean unused: `summary` says what else was found. A dynamic
+/// site is "probable" when the index holds one implementation of the name and
+/// "possible" when several share it.
+/// Sites that only share the name with a definition in another language
+/// family are counted in `other_language_call_sites` and not listed.
 /// `max_callers` caps the confirmed caller groups (clamped to >= 1; every
 /// surface already clamps into [1,1000], so there is no unlimited mode);
 /// dynamic/unresolved lists are capped at the same bound.
@@ -35,5 +47,36 @@ namespace lci {
 nlohmann::json build_callers_report(
     const ReferenceTracker::Snapshot& snap, std::string_view name,
     int max_callers, const std::function<std::string(FileID)>& path_of);
+
+/// Call sites that may call a symbol although no resolved edge says so.
+struct UnattributedCalls {
+    int dynamic{};
+    int unresolved{};
+    /// Every dynamic site can only mean this one implementation.
+    bool probable{};
+};
+
+/// The calls that may reach a symbol beside its incoming references: sites of
+/// its name, in its language family, that the graph has no edge to it for.
+/// One scan of all references per name and family; keep one counter for all
+/// rows of an answer. `snap` must outlive it.
+class UnattributedCallCounter {
+  public:
+    UnattributedCallCounter(const ReferenceTracker::Snapshot& snap,
+                            std::function<std::string(FileID)> path_of)
+        : snap_(snap), path_of_(std::move(path_of)) {}
+
+    UnattributedCalls count(const EnhancedSymbol& symbol);
+
+  private:
+    struct ByName {
+        UnattributedCalls calls;
+        // Dynamic sites by the bodiless declaration they resolve to.
+        absl::flat_hash_map<SymbolID, int> to_declaration;
+    };
+    const ReferenceTracker::Snapshot& snap_;
+    std::function<std::string(FileID)> path_of_;
+    absl::flat_hash_map<std::pair<std::string, LangFamily>, ByName> by_name_;
+};
 
 }  // namespace lci

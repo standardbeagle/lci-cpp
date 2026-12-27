@@ -6,6 +6,7 @@
 #include <vector>
 
 #include <lci/core/callers_report.h>
+#include <lci/core/file_outline.h>
 #include <lci/core/reference_tracker.h>
 #include <lci/idcodec.h>
 #include <lci/pagination.h>
@@ -26,6 +27,10 @@ namespace {
 // browse_file lists at most this many candidates for an ambiguous path,
 // with ambiguous_total carrying the full count. Same cap as /browse-file.
 constexpr size_t kMaxAmbiguousPaths = 20;
+
+// Upper bound of browse_file's max. Above the symbol count of real files, so
+// that the max named by more_hint is always accepted.
+constexpr int kMaxOutline = 100000;
 
 
 /// Splits a comma-separated string into trimmed tokens.
@@ -230,23 +235,27 @@ bool equals_ci(std::string_view s, std::string_view lower) {
 /// incoming_refs is a lower bound whenever same-name call sites stayed
 /// unresolved — say so).
 void append_refs_section(nlohmann::json& j, const EnhancedSymbol& sym,
-                         ReferenceTracker& tracker) {
+                         const ReferenceTracker::Snapshot& snap,
+                         UnattributedCallCounter& unattributed) {
     j["incoming_refs"] = static_cast<int>(sym.incoming_ref_count);
     j["outgoing_refs"] = static_cast<int>(sym.outgoing_ref_count);
     bool callable = sym.symbol.type == SymbolType::Function ||
                     sym.symbol.type == SymbolType::Method ||
                     sym.symbol.type == SymbolType::Constructor;
     if (callable) {
-        auto snap = tracker.pin();
-        auto st = snap->classify_same_name_calls(sym.symbol.name);
+        const auto st = unattributed.count(sym);
+        const int total = st.dynamic + st.unresolved;
         // dynamic_callers: sites that call this NAME through an unknown
         // receiver (interface/virtual/duck) — real callers the static
         // graph cannot attribute. unresolved_callers: bare-name sites
         // whose target is not in the index (external/missing).
-        if (st.dynamic > 0) j["dynamic_callers"] = st.dynamic;
+        if (st.dynamic > 0) {
+            j["dynamic_callers"] = st.dynamic;
+            j["dynamic_certainty"] = st.probable ? "probable" : "possible";
+        }
         if (st.unresolved > 0) j["unresolved_callers"] = st.unresolved;
-        if (st.total() > 0) {
-            j["unresolved_same_name_calls"] = st.total();  // back-compat
+        if (total > 0) {
+            j["unresolved_same_name_calls"] = total;  // back-compat
             j["refs_note"] =
                 "incoming_refs is a lower bound: " +
                 std::to_string(st.dynamic) +
@@ -255,7 +264,7 @@ void append_refs_section(nlohmann::json& j, const EnhancedSymbol& sym,
                 " unresolved same-name call site(s) are not in the "
                 "static graph";
         }
-        int dyn_out = snap->count_dynamic_calls_out(sym.id);
+        int dyn_out = snap.count_dynamic_calls_out(sym.id);
         if (dyn_out > 0) j["dynamic_calls_out"] = dyn_out;
     }
 }
@@ -307,7 +316,9 @@ void attach_source_excerpt(nlohmann::json& j, const EnhancedSymbol& sym,
 nlohmann::json build_explore_symbol(const EnhancedSymbol& sym,
                                     std::string_view file_path,
                                     const std::vector<std::string>& includes,
-                                    ReferenceTracker& tracker) {
+                                    ReferenceTracker& tracker,
+                                    const ReferenceTracker::Snapshot& snap,
+                                    UnattributedCallCounter& unattributed) {
     nlohmann::json j;
     j["name"] = sym.symbol.name;
     j["type"] = std::string(to_string(sym.symbol.type));
@@ -344,7 +355,7 @@ nlohmann::json build_explore_symbol(const EnhancedSymbol& sym,
     }
 
     if (includes_has(includes, "refs")) {
-        append_refs_section(j, sym, tracker);
+        append_refs_section(j, sym, snap, unattributed);
     }
 
     if (includes_has(includes, "callers")) {
@@ -370,7 +381,9 @@ nlohmann::json build_explore_symbol(const EnhancedSymbol& sym,
 nlohmann::json build_inspect_result(const EnhancedSymbol& sym,
                                     const std::string& file_path,
                                     const std::vector<std::string>& includes,
-                                    MasterIndex& indexer) {
+                                    MasterIndex& indexer,
+                                    const ReferenceTracker::Snapshot& snap,
+                                    UnattributedCallCounter& unattributed) {
     auto& tracker = indexer.ref_tracker();
     nlohmann::json j;
     j["name"] = sym.symbol.name;
@@ -443,7 +456,7 @@ nlohmann::json build_inspect_result(const EnhancedSymbol& sym,
     }
 
     if (includes_has(includes, "refs")) {
-        append_refs_section(j, sym, tracker);
+        append_refs_section(j, sym, snap, unattributed);
     }
 
 
@@ -612,57 +625,6 @@ void sort_symbols(std::vector<SymbolWithFile>& symbols,
     }
 }
 
-/// Sorts enhanced symbol pointers by the given key.
-/// Every key applies a (line, column, name) tiebreaker so the order is a
-/// TOTAL order — mirrors sort_symbols above (karpathy #4: never rely on the
-/// hash-iteration order the input arrived in for user-visible output).
-void sort_enhanced_symbols(
-    std::vector<const EnhancedSymbol*>& symbols,
-    const std::string& sort_by) {
-    auto tiebreak = [](const EnhancedSymbol* a, const EnhancedSymbol* b) {
-        if (a->symbol.line != b->symbol.line)
-            return a->symbol.line < b->symbol.line;
-        if (a->symbol.column != b->symbol.column)
-            return a->symbol.column < b->symbol.column;
-        return a->symbol.name < b->symbol.name;
-    };
-    auto low = to_lower(sort_by);
-    if (low == "name") {
-        std::sort(symbols.begin(), symbols.end(),
-                  [&](const EnhancedSymbol* a, const EnhancedSymbol* b) {
-                      if (a->symbol.name != b->symbol.name)
-                          return a->symbol.name < b->symbol.name;
-                      return tiebreak(a, b);
-                  });
-    } else if (low == "type") {
-        std::sort(symbols.begin(), symbols.end(),
-                  [&](const EnhancedSymbol* a, const EnhancedSymbol* b) {
-                      auto at = to_string(a->symbol.type);
-                      auto bt = to_string(b->symbol.type);
-                      if (at != bt) return at < bt;
-                      return tiebreak(a, b);
-                  });
-    } else if (low == "complexity") {
-        std::sort(symbols.begin(), symbols.end(),
-                  [&](const EnhancedSymbol* a, const EnhancedSymbol* b) {
-                      if (a->complexity != b->complexity)
-                          return a->complexity > b->complexity;
-                      return tiebreak(a, b);
-                  });
-    } else if (low == "refs") {
-        std::sort(symbols.begin(), symbols.end(),
-                  [&](const EnhancedSymbol* a, const EnhancedSymbol* b) {
-                      if (a->incoming_ref_count != b->incoming_ref_count)
-                          return a->incoming_ref_count >
-                                 b->incoming_ref_count;
-                      return tiebreak(a, b);
-                  });
-    } else {
-        // Default: sort by line (tiebreak covers column + name).
-        std::sort(symbols.begin(), symbols.end(), tiebreak);
-    }
-}
-
 }  // namespace
 
 // -- handle_list_symbols ------------------------------------------------------
@@ -741,9 +703,13 @@ ToolResult handle_list_symbols(const nlohmann::json& params,
     // Build response
     nlohmann::json symbols_json = nlohmann::json::array();
     symbols_json.get_ref<nlohmann::json::array_t&>().reserve(all_symbols.size());
+    UnattributedCallCounter unattributed(*rt_snap, [&indexer](FileID fid) {
+        return std::string(indexer.get_file_path(fid));
+    });
     for (const auto& swf : all_symbols) {
         symbols_json.push_back(
-            build_explore_symbol(*swf.sym, swf.file_path, includes, tracker));
+            build_explore_symbol(*swf.sym, swf.file_path, includes, tracker,
+                                 *rt_snap, unattributed));
     }
 
     nlohmann::json response;
@@ -771,6 +737,9 @@ ToolResult handle_inspect_symbol(const nlohmann::json& params,
 
     auto& tracker = indexer.ref_tracker();
     auto rt_snap = tracker.pin();
+    UnattributedCallCounter unattributed(*rt_snap, [&indexer](FileID fid) {
+        return std::string(indexer.get_file_path(fid));
+    });
     auto includes = parse_inspect_includes(params.value("include", ""));
 
     std::vector<ReferenceTracker::Snapshot::SymbolHandle> matched;
@@ -824,7 +793,8 @@ ToolResult handle_inspect_symbol(const nlohmann::json& params,
         auto fp = indexer.get_file_path(sym->symbol.file_id);
         std::string rel(relative_to_root(fp, indexer.config().project.root));
         symbols_json.push_back(
-            build_inspect_result(*sym, rel, includes, indexer));
+            build_inspect_result(*sym, rel, includes, indexer, *rt_snap,
+                                 unattributed));
     }
 
     nlohmann::json response;
@@ -961,30 +931,22 @@ ToolResult handle_browse_file(const nlohmann::json& params,
         return {dump_json_lossy(miss), false};
     }
 
-    auto kinds = parse_symbol_kinds(params.value("kind", ""));
     auto includes = parse_explore_includes(params.value("include", ""));
-    int max_results = clamp_int(params.value("max", 100), 1, 1000);
-    auto sort_by = params.value("sort", "line");
+    int max_results = clamp_int(params.value("max", 100), 1, kMaxOutline);
+    const std::string sort_by = params.value("sort", "line");
 
     // Get symbols for the file
     auto symbols = rt_snap->get_file_enhanced_symbols(target_fid);
-    std::vector<const EnhancedSymbol*> filtered;
-    for (const auto& sym : symbols) {
-        if (!sym) continue;
-        if (!kind_matches(sym->symbol.type, kinds)) continue;
-
-        if (params.contains("exported")) {
-            bool want = params["exported"].get<bool>();
-            if (want && !sym->is_exported) continue;
-            if (!want && sym->is_exported) continue;
-        }
-
-        filtered.push_back(sym.get());
+    FileOutlineQuery query;
+    query.kinds = parse_symbol_kinds(params.value("kind", ""));
+    if (params.contains("exported")) {
+        query.exported = params["exported"].get<bool>();
     }
-
-    int total = static_cast<int>(filtered.size());
-
-    sort_enhanced_symbols(filtered, sort_by);
+    query.include_locals = params.value("locals", false);
+    query.sort = sort_by;
+    FileOutline outline = build_file_outline(symbols, query);
+    auto& filtered = outline.symbols;
+    const int total = static_cast<int>(filtered.size());
 
     if (static_cast<int>(filtered.size()) > max_results) {
         filtered.resize(static_cast<size_t>(max_results));
@@ -995,9 +957,13 @@ ToolResult handle_browse_file(const nlohmann::json& params,
     static const std::string kNoPerRowFile;
     nlohmann::json symbols_json = nlohmann::json::array();
     symbols_json.get_ref<nlohmann::json::array_t&>().reserve(filtered.size());
+    UnattributedCallCounter unattributed(*rt_snap, [&indexer](FileID fid) {
+        return std::string(indexer.get_file_path(fid));
+    });
     for (const auto& sym : filtered) {
         symbols_json.push_back(
-            build_explore_symbol(*sym, kNoPerRowFile, includes, tracker));
+            build_explore_symbol(*sym, kNoPerRowFile, includes, tracker,
+                                 *rt_snap, unattributed));
     }
 
     nlohmann::json response;
@@ -1013,8 +979,23 @@ ToolResult handle_browse_file(const nlohmann::json& params,
             "root-relative path was chosen — pass a longer path prefix or "
             "file_id to pick another";
     }
+    const int showing = static_cast<int>(symbols_json.size());
     response["symbols"] = std::move(symbols_json);
     response["total"] = total;
+    response["showing"] = showing;
+    response["has_more"] = showing < total;
+    if (showing < total) {
+        response["more_hint"] =
+            std::to_string(total - showing) + " of " + std::to_string(total) +
+            " symbols are not shown. Repeat the call with max=" +
+            std::to_string(total) + " for all of them.";
+    }
+    if (outline.locals_left_out > 0) {
+        response["locals_left_out"] = outline.locals_left_out;
+        response["locals_hint"] =
+            "variables and parameters inside functions are left out; "
+            "locals=true lists them.";
+    }
     if (total > 0) {
         response["hint"] =
             "This outline is extracted from source. For symbol names, types, "
@@ -1173,7 +1154,14 @@ void register_explore_handlers(McpServer& server, MasterIndex* indexer) {
           {"exported", "boolean", "Visibility filter", ""},
           {"sort", "string",
            "Sort by: line (default), name, type, complexity, refs", ""},
-          {"max", "integer", "Max symbols (default: 100)", ""},
+          {"max", "integer",
+           "Max symbols (default: 100); has_more and more_hint say when "
+           "some are left out",
+           ""},
+          {"locals", "boolean",
+           "Include variables and parameters inside functions "
+           "(default: false; locals_left_out counts them)",
+           ""},
           {"include", "string",
            "Same as list_symbols. Default: signature,ids", ""},
           {"show_stats", "boolean",

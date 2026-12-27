@@ -239,6 +239,23 @@ bool call_site_less(const ReferenceTracker::Snapshot::CallSite& a,
 
 }  // namespace
 
+std::vector<ReferenceTracker::Snapshot::SymbolHandle>
+ReferenceTracker::Snapshot::find_callables_by_last_name(
+    std::string_view name) const {
+    std::vector<SymbolHandle> out;
+    if (name.empty()) return out;
+    symbols.range([&](SymbolID id, const EnhancedSymbol& s) {
+        const std::string_view full = s.symbol.name;
+        if (!full.ends_with(name) || !is_callable_definition(s.symbol.type))
+            return true;
+        const std::string_view head = full.substr(0, full.size() - name.size());
+        if (!head.empty() && !head.ends_with("::")) return true;
+        if (auto h = get_enhanced_symbol(id)) out.push_back(std::move(h));
+        return true;
+    });
+    return out;
+}
+
 ReferenceTracker::Snapshot::CallersResult
 ReferenceTracker::Snapshot::collect_callers(std::string_view name) const {
     CallersResult out;
@@ -247,31 +264,19 @@ ReferenceTracker::Snapshot::collect_callers(std::string_view name) const {
     // Definition candidates: exact name matches that are callable. Resolution
     // already decided targets, so confirmed matching is by target ID.
     absl::flat_hash_set<SymbolID> def_ids;
-    for (auto& h : find_symbols_by_name(name)) {
-        if (!is_callable_definition(h->symbol.type)) continue;
-        def_ids.insert(h->id);
-        out.definitions.push_back(std::move(h));
-    }
     // C++ out-of-line member definitions are stored QUALIFIED
-    // (MasterIndex::update_file), so a bare-name lookup finds nothing.
-    // Fall back to a "::name" suffix scan over the store — callers/inspect
-    // query paths only, never /search.
-    if (out.definitions.empty() && name.find(':') == std::string_view::npos) {
-        const std::string suffix = "::" + std::string(name);
-        symbols.range([&](SymbolID id, const EnhancedSymbol& s) {
-            if (is_callable_definition(s.symbol.type) &&
-                s.symbol.name.size() > suffix.size() &&
-                std::string_view(s.symbol.name)
-                        .substr(s.symbol.name.size() - suffix.size()) ==
-                    suffix) {
-                if (auto h = get_enhanced_symbol(id)) {
-                    def_ids.insert(id);
-                    out.definitions.push_back(std::move(h));
-                }
-            }
-            return true;
-        });
+    // (MasterIndex::update_file), so a bare name needs a walk over all symbols
+    // to find them. An exact match elsewhere does not make them fewer: one
+    // class may define the name in its body and another out of line.
+    if (name.find(':') == std::string_view::npos) {
+        out.definitions = find_callables_by_last_name(name);
+    } else {
+        for (auto& h : find_symbols_by_name(name)) {
+            if (is_callable_definition(h->symbol.type))
+                out.definitions.push_back(std::move(h));
+        }
     }
+    for (const auto& h : out.definitions) def_ids.insert(h->id);
     std::sort(out.definitions.begin(), out.definitions.end(),
               [](const SymbolHandle& a, const SymbolHandle& b) {
                   if (a->symbol.file_id != b->symbol.file_id)
@@ -312,8 +317,8 @@ ReferenceTracker::Snapshot::collect_callers(std::string_view name) const {
                 if (tsym != nullptr && tsym->symbol.declaration_only) {
                     // Runtime dispatch through an interface/abstract spec:
                     // never a confirmed static caller (consistent with
-                    // call_resolution_totals).
-                    site.target = 0;
+                    // call_resolution_totals). The site keeps the
+                    // declaration as its target.
                     out.dynamic.push_back(site);
                 } else {
                     out.confirmed.push_back(site);
@@ -662,21 +667,21 @@ std::vector<EnhancedSymbol> ReferenceTracker::process_file(
             // A function-local variable is never API surface, whatever the
             // language or spelling: compute_is_exported's default branch
             // (C/C++, Java, Kotlin, Rust, C#, PHP, Zig) assumes exported
-            // for everything since it looks only at path + name, so every
-            // local in those languages was mis-marked [exported] (the
-            // extractor never wrote visibility for locals either, so the
-            // visibility check below cannot catch this case).
-            bool is_local_variable =
-                sm.type == SymbolType::Variable && !scope_chain.empty() &&
-                (scope_chain.back().type == ScopeType::Function ||
-                 scope_chain.back().type == ScopeType::Method);
+            // for everything since it looks only at path + name. The
+            // extractor marks locals from the syntax tree; the scope chain
+            // covers symbols that come without the mark.
+            sm.is_local =
+                sm.is_local ||
+                (sm.type == SymbolType::Variable && !scope_chain.empty() &&
+                 (scope_chain.back().type == ScopeType::Function ||
+                  scope_chain.back().type == ScopeType::Method));
 
             // Declared visibility beats the name heuristic: a `private
             // function` is not API whatever its spelling (before the
             // extractor wrote visibility, every PHP/C#/Java private method
             // counted as exported).
             bool is_exported =
-                is_local_variable ||
+                sm.is_local ||
                         sm.visibility == SymbolVisibility::Private ||
                         sm.visibility == SymbolVisibility::Protected ||
                         sm.visibility == SymbolVisibility::Internal
@@ -1231,6 +1236,7 @@ SymbolID ReferenceTracker::find_symbol_at_location(
     auto file_syms = s.symbols.get_symbols_by_file(file_id);
     for (SymbolID id : file_syms) {
         if (const auto* sym = s.symbols.get(id)) {
+            if (sym->symbol.is_local) continue;
             if (sym->symbol.line <= line && sym->symbol.end_line >= line) {
                 if (sym->symbol.line == line) {
                     if (col >= sym->symbol.column &&
@@ -1330,6 +1336,11 @@ bool symbol_matches_receiver_type(const EnhancedSymbol& sym,
                                   std::string_view recv_type) {
     if (go_signature_receiver(sym.signature) == recv_type) return true;
     for (const auto& sc : sym.scope_chain) {
+        // The chain holds every enclosing scope, the symbol's own included:
+        // a METHOD named List is no evidence that its owner is a type List.
+        if (sc.type == ScopeType::Function || sc.type == ScopeType::Method ||
+            sc.type == ScopeType::Variable || sc.type == ScopeType::Block)
+            continue;
         if (bare_type_name(sc.name) == recv_type) return true;
     }
     return false;
@@ -1504,6 +1515,21 @@ SymbolID ReferenceTracker::resolve_reference_target(
                 fmit->second.language_family == LangFamily::kGo) {
                 go_owner = true;
             }
+            // A type is only a receiver for code of its own language family:
+            // C# `new Desktop(...)` never builds a TypeScript interface of
+            // that name (unknown families stay eligible, as below).
+            LangFamily owner_family = LangFamily::kUnknown;
+            if (auto omit = file_resolution_meta_.find(owner_fid);
+                omit != file_resolution_meta_.end()) {
+                owner_family = omit->second.language_family;
+            }
+            auto other_family = [&](const EnhancedSymbol& sym) {
+                if (owner_family == LangFamily::kUnknown) return false;
+                auto mit = file_resolution_meta_.find(sym.symbol.file_id);
+                return mit != file_resolution_meta_.end() &&
+                       mit->second.language_family != LangFamily::kUnknown &&
+                       mit->second.language_family != owner_family;
+            };
             auto stem_matches = [&](const EnhancedSymbol& sym,
                                     std::string_view rtype) {
                 auto mit = file_resolution_meta_.find(sym.symbol.file_id);
@@ -1533,7 +1559,7 @@ SymbolID ReferenceTracker::resolve_reference_target(
                 auto typed_candidate = [&](SymbolID id,
                                            bool receiver_in_name) -> SymbolID {
                     const auto* sym = s.symbols.get(id);
-                    if (sym == nullptr) return 0;
+                    if (sym == nullptr || other_family(*sym)) return 0;
                     if (!receiver_in_name &&
                         !symbol_matches_receiver_type(*sym, rtype) &&
                         !stem_matches(*sym, rtype))
@@ -1569,7 +1595,7 @@ SymbolID ReferenceTracker::resolve_reference_target(
                 // Expand: outgoing Extends refs of type symbols named rtype.
                 for (SymbolID tid : s.symbols.get_symbols_by_name(rtype)) {
                     const auto* tsym = s.symbols.get(tid);
-                    if (tsym == nullptr ||
+                    if (tsym == nullptr || other_family(*tsym) ||
                         !is_type_like_symbol(tsym->symbol.type))
                         continue;
                     auto oit = s.outgoing_refs.find(tid);

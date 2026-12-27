@@ -673,8 +673,26 @@ int run_inspect(const GlobalFlags& flags, const std::string& name,
                 }
                 std::printf("\n");
             }
-            std::printf("  Refs: %d incoming, %d outgoing\n",
-                        sym.value("incoming_refs", 0),
+            // A resolved count of 0 is no proof of an unused symbol while
+            // calls of its name stay unattributed: name them beside it.
+            const int dynamic = sym.value("dynamic_callers", 0);
+            const int unresolved = sym.value("unresolved_callers", 0);
+            const int incoming = sym.value("incoming_refs", 0);
+            std::string in = std::to_string(incoming) + " incoming";
+            if (dynamic + unresolved > 0) {
+                in = incoming > 0 ? std::to_string(incoming) +
+                                        " confirmed incoming"
+                                  : std::string("none confirmed incoming");
+                if (dynamic > 0) {
+                    in += " + " + std::to_string(dynamic) + " " +
+                          sym.value("dynamic_certainty", "possible") +
+                          " (receiver type unknown)";
+                }
+                if (unresolved > 0) {
+                    in += " + " + std::to_string(unresolved) + " unresolved";
+                }
+            }
+            std::printf("  Refs: %s, %d outgoing\n", in.c_str(),
                         sym.value("outgoing_refs", 0));
             ++idx;
         }
@@ -685,10 +703,42 @@ int run_inspect(const GlobalFlags& flags, const std::string& name,
 
 // -- browse command -----------------------------------------------------------
 
+namespace {
+
+/// Says what the outline left out, in the answer itself and with the command
+/// that shows it.
+void print_browse_left_out(const nlohmann::json& result,
+                           const std::string& file_path,
+                           const std::string& kind, bool exported,
+                           const std::string& sort, bool show_locals) {
+    std::string command = "lci browse '" + file_path + "'";
+    if (!kind.empty()) command += " --kind " + kind;
+    if (exported) command += " --exported";
+    if (!sort.empty() && sort != "line") command += " --sort " + sort;
+    if (show_locals) command += " --locals";
+
+    const int total = result.value("total", 0);
+    const int left_out = total - static_cast<int>(result["symbols"].size());
+    const int locals = result.value("locals_left_out", 0);
+    if (left_out > 0) {
+        std::printf("  ... %d of %d symbols not shown; all of them: %s "
+                    "--max %d\n",
+                    left_out, total, command.c_str(), total);
+    }
+    if (locals > 0) {
+        std::printf("  ... %d local variable%s left out; with them: %s "
+                    "--locals --max %d\n",
+                    locals, locals == 1 ? "" : "s", command.c_str(),
+                    total + locals);
+    }
+}
+
+}  // namespace
+
 int run_browse(const GlobalFlags& flags, const std::string& file_path,
                const std::string& kind, bool exported,
-               const std::string& sort, bool show_imports, bool show_stats,
-               bool json_output) {
+               const std::string& sort, int max_results, bool show_locals,
+               bool show_imports, bool show_stats, bool json_output) {
     Config cfg;
     if (std::string err = load_config_with_overrides(flags, cfg); !err.empty()) {
         std::cerr << "Error: " << err << "\n";
@@ -706,6 +756,8 @@ int run_browse(const GlobalFlags& flags, const std::string& file_path,
     req.file = file_path;
     req.kind = kind;
     req.sort = sort;
+    req.max = max_results;
+    req.locals = show_locals;
     req.show_imports = show_imports;
     req.show_stats = show_stats;
     if (exported) {
@@ -773,6 +825,8 @@ int run_browse(const GlobalFlags& flags, const std::string& file_path,
                         sym.value("type", "").c_str(), sig.c_str(),
                         exp_str.c_str());
         }
+        print_browse_left_out(*result, file_path, kind, exported, sort,
+                              show_locals);
     }
 
     return 0;

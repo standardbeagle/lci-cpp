@@ -142,6 +142,7 @@ void UnifiedExtractor::extract_function(TSNode node,
     sym.end_column = static_cast<int>(end.column) + 1;
     sym.parameter_count = count_parameter_names(node);
     sym.visibility = effective_visibility(node);
+    sym.abstract_method = is_abstract_method(node);
     sym.test_scaffold =
         lang_ == LangId::Rust && is_rust_test_scaffold(node);
     symbols_.push_back(std::move(sym));
@@ -184,7 +185,88 @@ SymbolVisibility UnifiedExtractor::effective_visibility(TSNode node) {
         if (is_rust_test_scaffold(node)) return SymbolVisibility::Private;
         if (v == SymbolVisibility::Default) return SymbolVisibility::Private;
     }
+    if (lang_ == LangId::CSharp && v == SymbolVisibility::Default)
+        return csharp_default_visibility(node);
     return v;
+}
+
+// What C# gives a declaration that names no access modifier: a member of an
+// interface is public, any other member (nested types included) is private,
+// a type outside of a type is internal. Default when the source of this node
+// does not settle it: a `partial` type may name its modifier in another part
+// (a partial member may not), and an explicit interface implementation is
+// callable through the interface.
+SymbolVisibility UnifiedExtractor::csharp_default_visibility(TSNode node) {
+    const std::string_view type = get_node_type(node);
+    const bool is_type =
+        type == "class_declaration" || type == "struct_declaration" ||
+        type == "interface_declaration" || type == "enum_declaration" ||
+        type == "record_declaration" ||
+        type == "record_struct_declaration" || type == "delegate_declaration";
+    if (!is_type && type != "field_declaration" &&
+        type != "event_field_declaration" && type != "event_declaration" &&
+        type != "property_declaration" && type != "indexer_declaration" &&
+        type != "method_declaration" && type != "constructor_declaration") {
+        return SymbolVisibility::Default;
+    }
+    const uint32_t count = ts_node_named_child_count(node);
+    for (uint32_t i = 0; i < count; ++i) {
+        TSNode child = ts_node_named_child(node, i);
+        const std::string_view ct = get_node_type(child);
+        if (ct == "explicit_interface_specifier" ||
+            (is_type && ct == "modifier" && node_text(child) == "partial")) {
+            return SymbolVisibility::Default;
+        }
+    }
+    TSNode list = ts_node_parent(node);
+    if (!ts_node_is_null(list) && get_node_type(list) == "declaration_list") {
+        TSNode owner = ts_node_parent(list);
+        const std::string_view ot =
+            ts_node_is_null(owner) ? std::string_view{} : get_node_type(owner);
+        if (ot == "interface_declaration") return SymbolVisibility::Public;
+        if (ot == "class_declaration" || ot == "struct_declaration" ||
+            ot == "record_declaration" || ot == "record_struct_declaration") {
+            return SymbolVisibility::Private;
+        }
+    }
+    return is_type ? SymbolVisibility::Internal : SymbolVisibility::Default;
+}
+
+// No body here because other code in the index has it: an interface or abstract
+// method, the declaring half of a partial one. An extern or native method is
+// not one of them: its declaration is all there is.
+bool UnifiedExtractor::is_abstract_method(TSNode node) {
+    if (lang_ == LangId::Kotlin) {
+        if (get_node_type(node) != "function_declaration" ||
+            !ts_node_is_null(first_named_child_typed(node, "function_body")))
+            return false;
+    } else if (lang_ == LangId::CSharp || lang_ == LangId::Java ||
+               lang_ == LangId::PHP) {
+        if (get_node_type(node) != "method_declaration" ||
+            !ts_node_is_null(ts_node_child_by_field_name(
+                node, "body", static_cast<uint32_t>(std::strlen("body")))))
+            return false;
+    } else {
+        return false;
+    }
+    auto is_foreign = [&](TSNode modifier) {
+        const std::string_view text = node_text(modifier);
+        return text == "extern" || text == "native" || text == "external";
+    };
+    const uint32_t count = ts_node_named_child_count(node);
+    for (uint32_t i = 0; i < count; ++i) {
+        TSNode child = ts_node_named_child(node, i);
+        // C# has a node per modifier, Java and Kotlin one around them all,
+        // annotations included.
+        const std::string_view type = get_node_type(child);
+        if (type != "modifier" && type != "modifiers") continue;
+        if (is_foreign(child)) return false;
+        const uint32_t parts = ts_node_child_count(child);
+        for (uint32_t j = 0; j < parts; ++j) {
+            if (is_foreign(ts_node_child(child, j))) return false;
+        }
+    }
+    return true;
 }
 
 // Declared visibility from modifier children (PHP visibility_modifier, C#/
@@ -261,6 +343,7 @@ void UnifiedExtractor::extract_method(TSNode node,
     sym.end_column = static_cast<int>(end.column) + 1;
     sym.parameter_count = count_parameter_names(node);
     sym.visibility = effective_visibility(node);
+    sym.abstract_method = is_abstract_method(node);
     sym.test_scaffold =
         lang_ == LangId::Rust && is_rust_test_scaffold(node);
     symbols_.push_back(std::move(sym));

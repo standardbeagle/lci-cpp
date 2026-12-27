@@ -560,6 +560,10 @@ bool callers_report_valid(const nlohmann::json& report, std::string& error) {
     };
     if (!need_array(report, "definitions")) return false;
     if (!need_array(report, "callers")) return false;
+    if (!report.contains("summary") || !report["summary"].is_string()) {
+        error = "callers report missing or invalid 'summary'";
+        return false;
+    }
     for (const auto& c : report["callers"]) {
         if (!need_array(c, "call_lines")) return false;
     }
@@ -613,10 +617,7 @@ int run_callers(const GlobalFlags& flags, const std::string& symbol,
     }
 
     const int total_callers = j.value("total_callers", 0);
-    const int total_sites = j.value("total_call_sites", 0);
-    std::printf("%d caller%s, %d call site%s\n", total_callers,
-                total_callers == 1 ? "" : "s", total_sites,
-                total_sites == 1 ? "" : "s");
+    std::printf("%s\n", j["summary"].get_ref<const std::string&>().c_str());
     for (const auto& c : j["callers"]) {
         std::string lines;
         for (const auto& ln : c["call_lines"]) {
@@ -650,8 +651,11 @@ int run_callers(const GlobalFlags& flags, const std::string& symbol,
         }
     };
     print_sites("dynamic_call_sites", "dynamic_count",
-                "dynamic call sites (receiver type unknown at index time; "
-                "not attributable statically)");
+                j.value("dynamic_certainty", "") == "probable"
+                    ? "probable call sites (receiver type unknown at index "
+                      "time; the index has one implementation of the name)"
+                    : "possible call sites (receiver type unknown at index "
+                      "time; not attributable statically)");
     print_sites("unresolved_call_sites", "unresolved_count",
                 "unresolved call sites (target not in the index)");
 

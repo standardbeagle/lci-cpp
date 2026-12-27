@@ -949,6 +949,18 @@ int main(int argc, char* argv[]) {
     browse_cmd->add_option("-s,--sort", browse_sort,
                            "Sort by: line, name, type, complexity, refs");
 
+    int browse_max = 100;
+    browse_cmd
+        ->add_option("-m,--max", browse_max,
+                     "Maximum symbols listed; the answer says how many are "
+                     "left out")
+        ->check(CLI::PositiveNumber)
+        ->capture_default_str();
+
+    bool browse_locals = false;
+    browse_cmd->add_flag("--locals", browse_locals,
+                         "Include variables and parameters inside functions");
+
     bool browse_imports = false;
     browse_cmd->add_flag("--imports", browse_imports, "Show import list");
 
@@ -961,8 +973,9 @@ int main(int argc, char* argv[]) {
 
     browse_cmd->callback([&]() {
         std::exit(run_browse(gflags, browse_file, browse_kind,
-                             browse_exported, browse_sort, browse_imports,
-                             browse_stats, browse_json));
+                             browse_exported, browse_sort, browse_max,
+                             browse_locals, browse_imports, browse_stats,
+                             browse_json));
     });
 
     // -- Context subcommand ---------------------------------------------------

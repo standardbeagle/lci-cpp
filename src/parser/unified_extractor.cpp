@@ -216,6 +216,7 @@ void UnifiedExtractor::reset() {
     in_import_context_ = false;
     in_trait_or_impl_body_ = false;
     visit_depth_ = 0;
+    function_body_depth_ = 0;
     depth_limit_hit_ = false;
 
     complexity_stack_.clear();
@@ -402,7 +403,30 @@ void UnifiedExtractor::visit_node(TSNode node) {
     }
 
     // === SYMBOL/BLOCK/IMPORT EXTRACTION ===
+    const std::size_t first_symbol = symbols_.size();
     process_symbol_node(node, node_type);
+    // Every kind of symbol carries its declared visibility, not only the
+    // functions and methods whose extractors set it: a private field without
+    // it counts as exported. Rust items keep what their extractor set.
+    if (symbols_.size() > first_symbol && lang_ != LangId::Rust) {
+        const SymbolVisibility declared = effective_visibility(node);
+        if (declared != SymbolVisibility::Default) {
+            for (std::size_t i = first_symbol; i < symbols_.size(); ++i) {
+                if (symbols_[i].visibility == SymbolVisibility::Default)
+                    symbols_[i].visibility = declared;
+            }
+        }
+    }
+    if (function_body_depth_ > 0) {
+        for (std::size_t i = first_symbol; i < symbols_.size(); ++i) {
+            const SymbolType type = symbols_[i].type;
+            symbols_[i].is_local = type == SymbolType::Variable ||
+                                   type == SymbolType::Constant;
+        }
+    }
+    // After this node's own symbols: `const f = () => ...` is not inside f.
+    const bool holds_locals = is_local_owner_node(node_type);
+    if (holds_locals) ++function_body_depth_;
 
     // === SCOPE EXTRACTION ===
     ScopeStackEntry scope_entry;
@@ -520,6 +544,7 @@ void UnifiedExtractor::visit_node(TSNode node) {
     if (env_boundary) local_var_types_ = std::move(saved_env);
     if (kotlin_prop_boundary) kotlin_property_types_ = std::move(saved_props);
 
+    if (holds_locals) --function_body_depth_;
     --visit_depth_;
 }
 
@@ -562,6 +587,27 @@ bool UnifiedExtractor::is_function_node(std::string_view t) {
            t == "function_expression" || t == "generator_function" ||
            t == "generator_function_declaration" || t == "func_literal" ||
            t == "constructor_definition";
+}
+
+// Nodes whose variables and constants are gone when they return. Wider than
+// is_function_node, which leaves out the bodies that carry no name of their
+// own in the call graph (constructors, accessors, lambdas).
+bool UnifiedExtractor::is_local_owner_node(std::string_view t) {
+    return is_function_node(t) || t == "singleton_method" ||
+           t == "constructor_declaration" ||
+           t == "compact_constructor_declaration" ||
+           t == "secondary_constructor" || t == "destructor_declaration" ||
+           t == "operator_declaration" ||
+           t == "conversion_operator_declaration" ||
+           t == "accessor_declaration" || t == "arrow_expression_clause" ||
+           t == "local_function_statement" || t == "lambda_expression" ||
+           t == "lambda" || t == "lambda_literal" ||
+           t == "anonymous_method_expression" ||
+           t == "anonymous_function" ||
+           t == "anonymous_function_creation_expression" ||
+           t == "closure_expression" || t == "getter" || t == "setter" ||
+           t == "static_initializer" || t == "class_static_block" ||
+           t == "anonymous_initializer";
 }
 
 bool UnifiedExtractor::is_loop_node(std::string_view t) {
@@ -706,6 +752,16 @@ bool UnifiedExtractor::process_scope_node(TSNode node,
                lang_ == LangId::Kotlin) {
         scope_type = ScopeType::Class;
         TSNode n = first_named_child_typed(node, "type_identifier");
+        if (!ts_node_is_null(n)) name = std::string(node_text(n));
+
+    } else if (node_type == "record_declaration" ||
+               (node_type == "struct_declaration" &&
+                lang_ == LangId::CSharp)) {
+        // C#/Java records and C# structs own their members like a class.
+        // Class scope for both: enclosing_class_name() looks for that.
+        scope_type = ScopeType::Class;
+        TSNode n = ts_node_child_by_field_name(
+            node, "name", static_cast<uint32_t>(std::strlen("name")));
         if (!ts_node_is_null(n)) name = std::string(node_text(n));
 
     } else if (node_type == "type_declaration") {
