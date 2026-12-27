@@ -51,64 +51,6 @@ namespace lci {
 
 
 namespace {
-using KindSet = std::vector<SymbolType>;
-
-KindSet parse_symbol_kinds(const std::string& kind_str) {
-    if (kind_str.empty() || kind_str == "all") {
-        return {};
-    }
-    KindSet result;
-    std::string token;
-    auto flush = [&] {
-        if (token.empty()) return;
-        // Normalize to lowercase
-        std::string low;
-        low.reserve(token.size());
-        for (char c : token) {
-            low.push_back(static_cast<char>(
-                std::tolower(static_cast<unsigned char>(c))));
-        }
-        if (low == "func" || low == "fn" || low == "function") {
-            result.push_back(SymbolType::Function);
-        } else if (low == "type") {
-            result.push_back(SymbolType::Type);
-            result.push_back(SymbolType::Struct);
-            result.push_back(SymbolType::Interface);
-            result.push_back(SymbolType::Class);
-            result.push_back(SymbolType::Enum);
-            result.push_back(SymbolType::Record);
-            result.push_back(SymbolType::Trait);
-        } else if (low == "struct") {
-            result.push_back(SymbolType::Struct);
-        } else if (low == "interface" || low == "iface") {
-            result.push_back(SymbolType::Interface);
-        } else if (low == "method") {
-            result.push_back(SymbolType::Method);
-        } else if (low == "class" || low == "cls") {
-            result.push_back(SymbolType::Class);
-        } else if (low == "enum") {
-            result.push_back(SymbolType::Enum);
-        } else if (low == "variable" || low == "var") {
-            result.push_back(SymbolType::Variable);
-        } else if (low == "constant" || low == "const") {
-            result.push_back(SymbolType::Constant);
-        } else if (low == "field") {
-            result.push_back(SymbolType::Field);
-        }
-        token.clear();
-    };
-
-    for (char c : kind_str) {
-        if (c == ',') {
-            flush();
-        } else if (c != ' ') {
-            token.push_back(c);
-        }
-    }
-    flush();
-    return result;
-}
-
 // Classifies programming language from file extension via the central
 // ext->language table (lci::language_map). Unknown/extensionless paths report
 // "" (empty), matching Go's httpLanguageFromPath default and the field-omission
@@ -171,7 +113,11 @@ void IndexServer::handle_list_symbols(const httplib::Request& req,
         return;
     }
 
-    filter.kinds = parse_symbol_kinds(kind_str);
+    filter.kinds = parse_symbol_kinds(kind_str, decode_error);
+    if (!decode_error.empty()) {
+        error_response(res, 400, decode_error);
+        return;
+    }
     const auto page = normalize_page(body);
     const int max_results = page.max;
     const int offset = page.offset;
@@ -333,6 +279,12 @@ void IndexServer::handle_inspect_symbol(const httplib::Request& req,
         return;
     }
 
+    const auto type_kinds = parse_symbol_kinds(type_filter, decode_error);
+    if (!decode_error.empty()) {
+        error_response(res, 400, decode_error);
+        return;
+    }
+
     std::vector<ReferenceTracker::Snapshot::SymbolHandle> matched;
 
     // Pin the RCU snapshot for the lifetime of every pointer pulled from the
@@ -359,7 +311,6 @@ void IndexServer::handle_inspect_symbol(const httplib::Request& req,
 
     // Apply disambiguators (file, type)
     if (!file_filter.empty() || !type_filter.empty()) {
-        auto type_kinds = parse_symbol_kinds(type_filter);
 
         std::vector<ReferenceTracker::Snapshot::SymbolHandle> filtered;
         for (const auto& sym : matched) {
@@ -567,6 +518,13 @@ void IndexServer::handle_browse_file(const httplib::Request& req,
         return;
     }
 
+    FileOutlineQuery query;
+    query.kinds = parse_symbol_kinds(kind_str, decode_error);
+    if (!decode_error.empty()) {
+        error_response(res, 400, decode_error);
+        return;
+    }
+
     FileID target_fid = 0;
     std::string target_path;
     bool found = false;
@@ -620,8 +578,6 @@ void IndexServer::handle_browse_file(const httplib::Request& req,
     auto rt_snap = indexer_->ref_tracker().pin();
     auto symbols = rt_snap->get_file_enhanced_symbols(target_fid);
 
-    FileOutlineQuery query;
-    query.kinds = parse_symbol_kinds(kind_str);
     query.exported = exported_filter;
     query.include_locals = include_locals;
     query.sort = sort_key;

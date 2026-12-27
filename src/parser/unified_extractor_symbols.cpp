@@ -1086,12 +1086,58 @@ void UnifiedExtractor::extract_namespace(TSNode node) {
 void UnifiedExtractor::extract_variable(TSNode node) {
     TSNode name_node = ts_node_child_by_field_name(
         node, "name", static_cast<uint32_t>(std::strlen("name")));
+    // C# `var (a, b) = pair;` has the pattern without a field name.
+    if (ts_node_is_null(name_node)) name_node = ts_node_named_child(node, 0);
     if (ts_node_is_null(name_node)) return;
-    std::string_view name = node_text(name_node);
+    const std::string_view type = get_node_type(name_node);
+    if (type == "object_pattern" || type == "array_pattern" ||
+        type == "tuple_pattern") {
+        extract_pattern_variables(name_node, visit_depth_);
+        return;
+    }
+    add_variable(node_text(name_node), node);
+}
+
+// `{ a, b: c = 1, ...rest }` declares a, c and rest. b is the property that
+// is read, and a default value or a computed key declares nothing.
+void UnifiedExtractor::extract_pattern_variables(TSNode pattern, int depth) {
+    // visit_node stops at the same depth and says so.
+    if (depth >= kMaxVisitDepth) return;
+    const std::string_view type = get_node_type(pattern);
+    if (type == "identifier" ||
+        type == "shorthand_property_identifier_pattern") {
+        add_variable(node_text(pattern), pattern);
+        return;
+    }
+    const char* declaring_field = nullptr;
+    if (type == "pair_pattern") {
+        declaring_field = "value";
+    } else if (type == "assignment_pattern" ||
+               type == "object_assignment_pattern") {
+        declaring_field = "left";
+    }
+    if (declaring_field != nullptr) {
+        TSNode child = ts_node_child_by_field_name(
+            pattern, declaring_field,
+            static_cast<uint32_t>(std::strlen(declaring_field)));
+        if (!ts_node_is_null(child)) extract_pattern_variables(child, depth + 1);
+        return;
+    }
+    if (type != "object_pattern" && type != "array_pattern" &&
+        type != "rest_pattern" && type != "tuple_pattern") {
+        return;
+    }
+    const uint32_t count = ts_node_named_child_count(pattern);
+    for (uint32_t i = 0; i < count; ++i) {
+        extract_pattern_variables(ts_node_named_child(pattern, i), depth + 1);
+    }
+}
+
+void UnifiedExtractor::add_variable(std::string_view name, TSNode span) {
     if (name.empty()) return;
 
-    TSPoint start = ts_node_start_point(node);
-    TSPoint end = ts_node_end_point(node);
+    TSPoint start = ts_node_start_point(span);
+    TSPoint end = ts_node_end_point(span);
 
     Symbol sym;
     sym.name = std::string(name);

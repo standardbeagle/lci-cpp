@@ -262,7 +262,7 @@ Enumerate + filter symbols across the index. The "ls" for code.
 
 | Param | Type | Default | Description |
 |-------|------|---------|-------------|
-| `kind` | string | — | **Required.** Comma list: `func`/`fn`, `type`, `struct`, `interface`/`iface`, `method`, `class`/`cls`, `enum`, `variable`/`var`, `constant`/`const`, `field`, `property`, `module`, `namespace`, `constructor`, `trait`, or `all`. |
+| `kind` | string | — | **Required.** Comma list: `func`/`fn`, `type`, `struct`, `interface`/`iface`, `method`, `class`/`cls`, `enum`, `variable`/`var`, `constant`/`const`, `field`, `property`, `module`, `namespace`, `constructor`, `trait` and every other `type` an answer shows, or `all`. An unknown kind is an error that lists the known ones. |
 | `file` | string | (empty) | Glob path filter (exact / basename / suffix). |
 | `exported` | boolean | (omit) | true = exported only; false = unexported only. |
 | `name` | string | (empty) | Case-insensitive substring on name. |

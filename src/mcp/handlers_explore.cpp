@@ -66,53 +66,6 @@ std::string language_from_path(const std::string& path) {
     return std::string(to_string(info.language));
 }
 
-/// Parses a kind string (comma-separated) into a set of SymbolType values.
-/// Returns empty set meaning "all" if kindStr is empty or "all".
-std::vector<SymbolType> parse_symbol_kinds(const std::string& kind_str) {
-    if (kind_str.empty() || to_lower(kind_str) == "all") return {};
-    std::vector<SymbolType> kinds;
-    for (const auto& k : parse_list(kind_str)) {
-        auto low = to_lower(k);
-        if (low == "func" || low == "fn" || low == "function")
-            kinds.push_back(SymbolType::Function);
-        else if (low == "type") {
-            kinds.push_back(SymbolType::Type);
-            kinds.push_back(SymbolType::Struct);
-            kinds.push_back(SymbolType::Interface);
-            kinds.push_back(SymbolType::Class);
-            kinds.push_back(SymbolType::Enum);
-            kinds.push_back(SymbolType::Record);
-            kinds.push_back(SymbolType::Trait);
-        } else if (low == "struct")
-            kinds.push_back(SymbolType::Struct);
-        else if (low == "interface" || low == "iface")
-            kinds.push_back(SymbolType::Interface);
-        else if (low == "method")
-            kinds.push_back(SymbolType::Method);
-        else if (low == "class" || low == "cls")
-            kinds.push_back(SymbolType::Class);
-        else if (low == "enum")
-            kinds.push_back(SymbolType::Enum);
-        else if (low == "variable" || low == "var")
-            kinds.push_back(SymbolType::Variable);
-        else if (low == "constant" || low == "const")
-            kinds.push_back(SymbolType::Constant);
-        else if (low == "field")
-            kinds.push_back(SymbolType::Field);
-        else if (low == "property")
-            kinds.push_back(SymbolType::Property);
-        else if (low == "module")
-            kinds.push_back(SymbolType::Module);
-        else if (low == "namespace")
-            kinds.push_back(SymbolType::Namespace);
-        else if (low == "constructor")
-            kinds.push_back(SymbolType::Constructor);
-        else if (low == "trait")
-            kinds.push_back(SymbolType::Trait);
-    }
-    return kinds;
-}
-
 /// Parses the "include" parameter into a set of section names.
 /// Default includes: signature, ids.
 std::vector<std::string> parse_explore_includes(const std::string& include) {
@@ -440,9 +393,10 @@ struct ListFilters {
 };
 
 ListFilters make_list_filters(const nlohmann::json& params,
-                              const std::string& kind_str) {
+                              const std::string& kind_str,
+                              std::string& error) {
     ListFilters f;
-    f.symbol.kinds = parse_symbol_kinds(kind_str);
+    f.symbol.kinds = parse_symbol_kinds(kind_str, error);
     if (params.contains("exported")) {
         f.symbol.exported = params["exported"].get<bool>();
     }
@@ -553,7 +507,11 @@ ToolResult handle_list_symbols(const nlohmann::json& params,
     auto& tracker = indexer.ref_tracker();
     auto rt_snap = tracker.pin();
     auto includes = parse_explore_includes(params.value("include", ""));
-    const ListFilters filters = make_list_filters(params, kind_str);
+    std::string kind_error;
+    const ListFilters filters =
+        make_list_filters(params, kind_str, kind_error);
+    if (!kind_error.empty())
+        return make_error_response("list_symbols", kind_error);
 
     const auto page = normalize_page(params);
     const int max_results = page.max;
@@ -678,7 +636,10 @@ ToolResult handle_inspect_symbol(const nlohmann::json& params,
     auto file_filter = params.value("file", "");
     auto type_filter = params.value("type", "");
     if (!file_filter.empty() || !type_filter.empty()) {
-        auto type_kinds = parse_symbol_kinds(type_filter);
+        std::string kind_error;
+        const auto type_kinds = parse_symbol_kinds(type_filter, kind_error);
+        if (!kind_error.empty())
+            return make_error_response("inspect_symbol", kind_error);
         std::vector<ReferenceTracker::Snapshot::SymbolHandle> filtered;
         for (const auto& sym : matched) {
             if (!file_filter.empty()) {
@@ -839,7 +800,10 @@ ToolResult handle_browse_file(const nlohmann::json& params,
     // Get symbols for the file
     auto symbols = rt_snap->get_file_enhanced_symbols(target_fid);
     FileOutlineQuery query;
-    query.kinds = parse_symbol_kinds(params.value("kind", ""));
+    std::string kind_error;
+    query.kinds = parse_symbol_kinds(params.value("kind", ""), kind_error);
+    if (!kind_error.empty())
+        return make_error_response("browse_file", kind_error);
     if (params.contains("exported")) {
         query.exported = params["exported"].get<bool>();
     }
