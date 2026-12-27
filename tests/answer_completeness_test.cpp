@@ -276,6 +276,46 @@ TEST_F(AnswerCompletenessTest, TypeScriptAndSvelteAreOneFamily) {
     EXPECT_TRUE(callees("start").count("store.ts:load"));
 }
 
+TEST_F(AnswerCompletenessTest, ACallInALocalsInitializerBelongsToItsFunction) {
+    // The variable is the smallest symbol around the call, but it calls
+    // nothing: crediting it drops the call from the function's tree.
+    write("A.cs", R"(public class A
+{
+    public int Helper() { return 1; }
+    public int Outer()
+    {
+        var got = Helper();
+        return got;
+    }
+}
+)");
+    write("a.ts",
+          "export function helperTs() { return 1; }\n"
+          "export function outerTs() {\n  const got = helperTs();\n"
+          "  return got;\n}\n");
+    write("A.svelte",
+          "<script lang=\"ts\">\nfunction helperSv() { return 1; }\n"
+          "function outerSv() {\n  const got = helperSv();\n"
+          "  return got;\n}\n</script>\n<p>hi</p>\n");
+    write("a.go",
+          "package a\n\nfunc helperGo() int { return 1 }\n\n"
+          "func outerGo() int {\n\tvar got = helperGo()\n\treturn got\n}\n");
+    write("a.py",
+          "def helper_py():\n    return 1\n\n\ndef outer_py():\n"
+          "    got = helper_py()\n    return got\n");
+    write("a.cpp",
+          "int helper_cpp() { return 1; }\n"
+          "int outer_cpp() {\n  int got = helper_cpp();\n  return got;\n}\n");
+    index();
+    EXPECT_EQ(callees("Outer"), Names{"A.cs:Helper"});
+    EXPECT_EQ(callees("outerTs"), Names{"a.ts:helperTs"});
+    EXPECT_EQ(callees("outerSv"), Names{"A.svelte:helperSv"});
+    EXPECT_EQ(callees("outerGo"), Names{"a.go:helperGo"});
+    EXPECT_EQ(callees("outer_py"), Names{"a.py:helper_py"});
+    EXPECT_EQ(callees("outer_cpp"), Names{"a.cpp:helper_cpp"});
+    EXPECT_EQ(callers("helperTs")["callers"][0]["caller"], "outerTs");
+}
+
 constexpr const char* kLayoutService = R"(public class LayoutService
 {
     public void MoveProcess(int id) { }
