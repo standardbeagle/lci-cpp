@@ -687,10 +687,9 @@ class ReferenceTracker {
         /// Collects every live Call reference attributable to `name` (exact,
         /// or a qualified "Type.name" spelling for unresolved sites). Full
         /// ref scan; callers/inspect query paths only, never /search.
-        /// A bare `name` without a definition takes the C++ out-of-line ones
-        /// ("Type::name"); `with_out_of_line` adds them to those it has.
-        CallersResult collect_callers(std::string_view name,
-                                      bool with_out_of_line = false) const;
+        /// A bare `name` includes the C++ out-of-line definitions
+        /// ("Type::name").
+        CallersResult collect_callers(std::string_view name) const;
 
         /// Callable symbols named `name` or "Type::name" (how C++
         /// out-of-line members are stored). Walks all symbols; query paths

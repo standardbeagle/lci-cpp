@@ -100,16 +100,6 @@ std::string_view last_name(std::string_view name) {
     return name;
 }
 
-/// collect_callers with every C++ definition of a bare name: one class may
-/// define it in its body and another out of line.
-Snapshot::CallersResult collect(const Snapshot& snap, std::string_view name,
-                                FamilyLookup& family_of) {
-    bool cpp = false;
-    for (const auto& h : snap.find_symbols_by_name(name))
-        cpp = cpp || family_of(h->symbol.file_id) == LangFamily::kCFamily;
-    return snap.collect_callers(name, cpp);
-}
-
 bool is_constructor(const Symbol& s) {
     if (s.type == SymbolType::Constructor) return true;
     // C++ out of line: Type::Type.
@@ -121,7 +111,8 @@ bool is_constructor(const Symbol& s) {
 }
 
 /// Code that a call of the name can run. What an interface or abstract class
-/// declares is not, and a constructor is counted with its type.
+/// declares is not, and a constructor is counted with its type. `all`: the
+/// definitions of the name in the language of `def`.
 bool is_implementation(const EnhancedSymbol& def,
                        const std::vector<Snapshot::SymbolHandle>& all) {
     if (def.symbol.declaration_only || def.symbol.abstract_method) return false;
@@ -129,9 +120,12 @@ bool is_implementation(const EnhancedSymbol& def,
     const bool out_of_line = def.symbol.type != SymbolType::Constructor;
     return std::none_of(all.begin(), all.end(), [&](const auto& d) {
         if (is_constructor(d->symbol)) return false;
-        return out_of_line || (d->symbol.file_id == def.symbol.file_id &&
-                               d->symbol.line <= def.symbol.line &&
-                               d->symbol.end_line >= def.symbol.end_line);
+        if (out_of_line)
+            return d->symbol.type == SymbolType::Class ||
+                   d->symbol.type == SymbolType::Struct;
+        return d->symbol.file_id == def.symbol.file_id &&
+               d->symbol.line <= def.symbol.line &&
+               d->symbol.end_line >= def.symbol.end_line;
     });
 }
 
@@ -153,11 +147,14 @@ bool single_implementation(const Snapshot& snap, std::string_view name,
         const LangFamily family = family_of(site.file_id);
         auto [it, fresh] = implementations.try_emplace(family, 0);
         if (fresh) {
-            for (const auto& d : all) {
-                if (same_family(family_of(d->symbol.file_id), family) &&
-                    is_implementation(*d, all))
-                    ++it->second;
-            }
+            auto same = all;
+            std::erase_if(same, [&](const auto& d) {
+                return !same_family(family_of(d->symbol.file_id), family);
+            });
+            it->second = static_cast<int>(
+                std::count_if(same.begin(), same.end(), [&](const auto& d) {
+                    return is_implementation(*d, same);
+                }));
         }
         if (it->second != 1) return false;
     }
@@ -210,7 +207,7 @@ UnattributedCalls UnattributedCallCounter::count(const EnhancedSymbol& symbol) {
     ByName& found = it->second;
     if (fresh) {
         FamilyLookup family_of(path_of_);
-        auto result = collect(snap_, symbol.symbol.name, family_of);
+        auto result = snap_.collect_callers(symbol.symbol.name);
         std::erase_if(result.definitions, [&](const auto& d) {
             return !same_family(family_of(d->symbol.file_id), family);
         });
@@ -235,7 +232,7 @@ nlohmann::json build_callers_report(
     const Snapshot& snap, std::string_view name, int max_callers,
     const std::function<std::string(FileID)>& path_of) {
     FamilyLookup family_of(path_of);
-    auto result = collect(snap, name, family_of);
+    auto result = snap.collect_callers(name);
     const int other_language = drop_other_languages(result, family_of);
     const bool probable = single_implementation(snap, name, result, family_of);
 

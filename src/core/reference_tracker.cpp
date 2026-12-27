@@ -257,28 +257,26 @@ ReferenceTracker::Snapshot::find_callables_by_last_name(
 }
 
 ReferenceTracker::Snapshot::CallersResult
-ReferenceTracker::Snapshot::collect_callers(std::string_view name,
-                                            bool with_out_of_line) const {
+ReferenceTracker::Snapshot::collect_callers(std::string_view name) const {
     CallersResult out;
     if (name.empty()) return out;
 
     // Definition candidates: exact name matches that are callable. Resolution
     // already decided targets, so confirmed matching is by target ID.
     absl::flat_hash_set<SymbolID> def_ids;
-    for (auto& h : find_symbols_by_name(name)) {
-        if (!is_callable_definition(h->symbol.type)) continue;
-        def_ids.insert(h->id);
-        out.definitions.push_back(std::move(h));
-    }
     // C++ out-of-line member definitions are stored QUALIFIED
-    // (MasterIndex::update_file), so a bare-name lookup finds nothing.
-    // Fall back to a "::name" suffix scan over the store — callers/inspect
-    // query paths only, never /search.
-    if ((out.definitions.empty() || with_out_of_line) &&
-        name.find(':') == std::string_view::npos) {
+    // (MasterIndex::update_file), so a bare name needs a walk over all symbols
+    // to find them. An exact match elsewhere does not make them fewer: one
+    // class may define the name in its body and another out of line.
+    if (name.find(':') == std::string_view::npos) {
         out.definitions = find_callables_by_last_name(name);
-        for (const auto& h : out.definitions) def_ids.insert(h->id);
+    } else {
+        for (auto& h : find_symbols_by_name(name)) {
+            if (is_callable_definition(h->symbol.type))
+                out.definitions.push_back(std::move(h));
+        }
     }
+    for (const auto& h : out.definitions) def_ids.insert(h->id);
     std::sort(out.definitions.begin(), out.definitions.end(),
               [](const SymbolHandle& a, const SymbolHandle& b) {
                   if (a->symbol.file_id != b->symbol.file_id)

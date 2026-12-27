@@ -454,6 +454,25 @@ TEST_F(AnswerCompletenessTest, CppMethodsOfOtherClassesShareTheName) {
     }
 }
 
+TEST_F(AnswerCompletenessTest, ANameInAnotherLanguageHidesNoCppMethod) {
+    write("ui.ts",
+          "export function clear() {}\nexport function Foo() {}\n");
+    write("cache.cpp",
+          "struct Cache { void clear(); };\nvoid Cache::clear() { }\n"
+          "void flush(Cache* p) {\n  Cache c;\n  c.clear();\n"
+          "  p->clear();\n}\n"
+          "Foo::Foo() { }\nvoid make(Bar* x) { x->Foo(); }\n");
+    index();
+    auto report = callers("clear");
+    EXPECT_EQ(report["definitions"].size(), 2u) << report.dump(2);
+    EXPECT_EQ(report["total_call_sites"], 1) << report.dump(2);
+    EXPECT_EQ(report.value("dynamic_count", 0), 1);
+    EXPECT_FALSE(report.contains("other_language_call_sites"));
+    // The class is not in the index: its constructor is the implementation.
+    EXPECT_EQ(callers("Foo::Foo")["dynamic_certainty"], "probable")
+        << callers("Foo::Foo").dump(2);
+}
+
 TEST_F(AnswerCompletenessTest, ANativeMethodIsAnImplementation) {
     write("A.java",
           "class A {\n\t@Deprecated\n\tnative void runJava();\n"
