@@ -21,6 +21,7 @@
 // <tree_sitter/api.h> include as a conflicting declaration.
 extern "C" {
 struct TSNode;
+struct TSPoint;
 struct TSTree;
 }
 
@@ -137,6 +138,14 @@ class UnifiedExtractor {
     // Returns cached type or queries and caches it.
     std::string_view get_node_type(TSNode node);
 
+    /// The first child that is no attribute, annotation or decorator; null
+    /// when there is none.
+    TSNode first_declaring_child(TSNode node);
+
+    /// Where a declaration is placed: past the attributes in front of it, so
+    /// that `[Fact]` on a line of its own does not move the method up.
+    TSPoint declaration_start(TSNode node);
+
     // True when entering this node swaps in a fresh local type env (a
     // function/method definition in every language whose reference handler
     // clears local_var_types_). visit_node snapshots the enclosing env on
@@ -226,6 +235,7 @@ class UnifiedExtractor {
     void extract_kotlin_companion(TSNode node);
     void extract_struct(TSNode node);
     void extract_enum(TSNode node);
+    void add_enum_member(TSNode name_node);
     void extract_trait(TSNode node);
     void extract_impl(TSNode node);
     void extract_module(TSNode node);
@@ -233,7 +243,7 @@ class UnifiedExtractor {
     void extract_variable(TSNode node);
     /// Adds one variable per name that a destructuring pattern declares.
     void extract_pattern_variables(TSNode pattern, int depth);
-    void add_variable(std::string_view name, TSNode span);
+    void add_symbol(std::string_view name, SymbolType type, TSNode span);
     /// Python `name = value` at module or class-body level -> Variable.
     /// Function-local assignments are deliberately not indexed.
     void extract_python_assignment(TSNode node);
@@ -254,6 +264,8 @@ class UnifiedExtractor {
     void extract_constructor(TSNode node);
     void extract_property(TSNode node);
     void extract_field(TSNode node);
+    void extract_cpp_fields(TSNode node);
+    void extract_go_embedded_field(TSNode node);
 
     // --- Language-specific extraction (in parse_methods.cpp) ---
     // Java

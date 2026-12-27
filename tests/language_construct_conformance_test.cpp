@@ -943,5 +943,115 @@ end
                   {"Service.initialize", ReferenceType::Call}});
 }
 
+/// "name:kind@line" of every symbol, in the order of the file.
+std::vector<std::string> placed_symbols(Language language,
+                                        std::string_view extension,
+                                        std::string_view source) {
+    auto graph = extract_spec_fixture(language, extension,
+                                      "fixture" + std::string(extension),
+                                      source);
+    std::vector<std::string> out;
+    for (const auto& s : graph.symbols) {
+        out.push_back(s.name + ":" + std::string(to_string(s.type)) + "@" +
+                      std::to_string(s.line));
+    }
+    return out;
+}
+
+using Placed = std::vector<std::string>;
+
+TEST(DeclarationPlace, AttributesDoNotMoveADeclaration) {
+    EXPECT_EQ(placed_symbols(Language::CSharp, ".cs", R"([Serializable]
+public class Tests
+{
+    [Fact]
+    [Trait("a", "b")]
+    // why
+    public void Runs() { }
+
+    [Obsolete] public int Count { get; }
+}
+)"),
+              (Placed{"Tests:class@2", "Runs:method@7", "Count:property@9"}));
+    EXPECT_EQ(placed_symbols(Language::Java, ".java", R"(class Plan {
+    @Override
+    public String toString() { return ""; }
+    @Test
+    void runs() { }
+}
+)"),
+              (Placed{"Plan:class@1", "toString:method@3", "runs:method@5"}));
+}
+
+TEST(DeclarationPlace, SignatureLeavesTheAttributesOut) {
+    auto graph = extract_spec_fixture(Language::CSharp, ".cs", "fixture.cs",
+                                      R"(class Tests
+{
+    /// <summary>
+    /// Runs it.
+    /// </summary>
+    [Fact]
+    public void Runs(int n) { }
+}
+)");
+    UnifiedExtractor extractor;
+    bool found = false;
+    for (const auto& [place, info] : graph.declarations) {
+        if (info.signature.empty()) continue;
+        found = true;
+        EXPECT_EQ(info.signature, "public void Runs(int n)");
+        EXPECT_EQ(info.doc_comment,
+                  "/// <summary>\n    /// Runs it.\n    /// </summary>");
+    }
+    EXPECT_TRUE(found);
+}
+
+TEST(DeclarationNames, CppFieldsOfEveryShape) {
+    EXPECT_EQ(placed_symbols(Language::Cpp, ".h", R"(struct Plan {
+  std::vector<Node*>*
+      nodes_;
+  int a, *b;
+  char name[8];
+  void (*done)(int);
+  bool more_to_do() const;
+};
+)"),
+              (Placed{"Plan:struct@1", "nodes_:field@3", "a:field@4",
+                      "b:field@4", "name:field@5", "done:field@6"}));
+}
+
+TEST(DeclarationNames, GoEmbeddedFields) {
+    EXPECT_EQ(placed_symbols(Language::Go, ".go", R"(package p
+
+type Service struct {
+	Base
+	*Clock
+	http.Handler
+	name string
+}
+)"),
+              (Placed{"Service:struct@3", "Base:field@4", "Clock:field@5",
+                      "Handler:field@6", "name:field@7"}));
+}
+
+TEST(DeclarationNames, PythonUnpackingAndForOf) {
+    EXPECT_EQ(placed_symbols(Language::Python, ".py", R"(release, version = split()
+(first, *rest) = parts
+object.attribute = 1
+def run():
+    a, b = 1, 2
+)"),
+              (Placed{"release:variable@1", "version:variable@1",
+                      "first:variable@2", "rest:variable@2",
+                      "run:function@4"}));
+    EXPECT_EQ(placed_symbols(Language::TypeScript, ".ts",
+                             R"(for (const [key, value] of pairs) {}
+for (known of list) {}
+for (const one in map) {}
+)"),
+              (Placed{"key:variable@1", "value:variable@1",
+                      "one:variable@3"}));
+}
+
 }  // namespace
 }  // namespace lci::parser
