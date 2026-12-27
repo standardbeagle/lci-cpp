@@ -3545,6 +3545,11 @@ TEST_F(HandlersFixture, FindFilesMultiWordRespectsHidden) {
                   std::string::npos)
             << r["path"];
     }
+    EXPECT_EQ(json.value("hidden_left_out", 0), 1) << result.text;
+
+    params["include_hidden"] = true;
+    json = nlohmann::json::parse(handle_find_files(params, *indexer_).text);
+    EXPECT_FALSE(json.contains("hidden_left_out")) << json.dump();
 }
 
 // ... and the filter. A filter excluding every file must also exclude

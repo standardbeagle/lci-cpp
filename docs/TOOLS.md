@@ -167,7 +167,9 @@ File-path search (like `find`/`fd`): fuzzy, glob, type filter.
 | `include_hidden` | boolean | false | Include dot-prefixed components. |
 | `directory` / `path` | string | (empty) | Restrict to a path prefix. `path` is an alias, matching `search`'s parameter name. |
 
-**Output**: `{results[], total_matches, pattern}`. Each result: `path`, `score`,
+**Output**: `{results[], total_matches, pattern}`, plus `hidden_left_out` (how
+many matches a dot-prefixed name keeps out) when there are any and
+`include_hidden` is false. Each result: `path`, `score`,
 `match_type` (`exact`, `exact_filename`, `exact_filename_noext`, `substring`,
 `fuzzy`, `path_component`, `word_substring`), `file_id`.
 
