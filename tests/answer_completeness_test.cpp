@@ -295,6 +295,19 @@ TEST_F(AnswerCompletenessTest, ADestructuringListsEachNameItDeclares) {
     }
 }
 
+TEST_F(AnswerCompletenessTest, ATupleInCSharpListsEachNameItDeclares) {
+    write("a.cs",
+          "class A\n{\n    void Run()\n    {\n"
+          "        var (left, (right, _)) = Pair();\n    }\n}\n");
+    index();
+    std::set<std::string> got;
+    const auto answer =
+        browse({{"file", "a.cs"}, {"kind", "variable"}, {"locals", true}});
+    for (const auto& s : answer["symbols"]) got.insert(s["name"]);
+    EXPECT_TRUE(got.contains("left")) << answer.dump();
+    EXPECT_TRUE(got.contains("right")) << answer.dump();
+}
+
 TEST_F(AnswerCompletenessTest, AnUnknownKindIsAnErrorNotEveryKind) {
     write("a.cs", "public class A\n{\n    public int Size { get; set; }\n}\n");
     index();
