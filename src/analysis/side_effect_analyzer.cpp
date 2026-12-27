@@ -116,14 +116,35 @@ std::string callee_impurity_reason(std::string_view callee, uint32_t cat,
     if (line >= 0) reason += " at line " + std::to_string(line);
     return reason;
 }
+
+/// Calls on the files of the `os` package of Go and the `os` module of Python
+/// whose name alone says nothing: `create`, `remove` and `stat` are also what
+/// in-memory code calls its functions.
+bool is_os_file_call(const UnresolvedCallInfo& call) {
+    if (call.qualifier != "os") return false;
+    static constexpr std::string_view names[] = {
+        // Go
+        "Chdir", "Chtimes", "CopyFS", "Create", "CreateTemp", "DirFS", "Link",
+        "Lstat", "MkdirTemp", "Readlink", "Remove", "Rename", "Stat",
+        // Python
+        "chdir", "link", "listdir", "lstat", "makedirs", "readlink", "remove",
+        "removedirs", "rename", "renames", "replace", "scandir", "stat",
+        "utime", "walk"};
+    return std::find(std::begin(names), std::end(names),
+                     std::string_view(call.function_name)) != std::end(names);
+}
 }  // namespace
 
 
 void SideEffectAnalyzer::begin_function(std::string_view name,
                                         std::string_view file,
                                         int start_line, int end_line,
-                                        int start_column) {
+                                        int start_column, bool nested) {
     current_func_storage_ = FunctionAnalysisContext{};
+    if (nested) {
+        current_func_storage_.nested = true;
+        current_func_storage_.outer_scopes.push_back(enclosing_names_);
+    }
     current_func_storage_.name = std::string(name);
     current_func_storage_.file = std::string(file);
     current_func_storage_.start_line = start_line;
@@ -137,6 +158,14 @@ SideEffectInfo SideEffectAnalyzer::end_function() {
 
     auto& ctx = *current_func_;
     SideEffectInfo info{};
+    if (ctx.nested) {
+        // The enclosing function has already reported these.
+        ctx.catch_sites.clear();
+        ctx.error_findings.clear();
+        ctx.work_ops.clear();
+        ctx.resource_acquires.clear();
+        ctx.resource_releases.clear();
+    }
 
     info.function_name = ctx.name;
     info.file_path = ctx.file;
@@ -262,6 +291,9 @@ SideEffectInfo SideEffectAnalyzer::end_function() {
     // rendered no `reasons` for an impure result.
     for (const auto& uc : ctx.unresolved_calls) {
         uint32_t cat = classify_callee_category(uc.function_name);
+        if (cat == side_effect::kNone && is_os_file_call(uc)) {
+            cat = side_effect::kIO;
+        }
         if (cat == side_effect::kNone) continue;
         info.categories |= cat;
         info.impurity_reasons.push_back(
@@ -294,6 +326,12 @@ SideEffectInfo SideEffectAnalyzer::end_function() {
     results_[make_result_key(ctx.file, ctx.start_line, ctx.start_column)] =
         info;
 
+    if (!ctx.nested) {
+        enclosing_names_ = std::move(ctx.local_variables);
+        for (const auto& [name, index] : ctx.parameters) {
+            enclosing_names_.emplace(name, index);
+        }
+    }
     current_func_ = nullptr;
     return info;
 }

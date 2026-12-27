@@ -376,23 +376,19 @@ void UnifiedExtractor::visit_node(TSNode node) {
     bool is_func = false;
     if (is_function_node(node_type)) {
         is_func = true;
-        TSPoint start = declaration_start(node);
+        TSPoint start = function_start(node);
         func_key = {static_cast<int>(start.row) + 1,
                      static_cast<int>(start.column) + 1};
         complexity_stack_.push_back(1);  // base complexity = 1
 
-        // Side-effect lifecycle: open a per-function context on entry to the
-        // outermost tracked function. Nested functions/closures fold their
-        // effects into the enclosing context (analyzer holds one context).
+        // Side-effect lifecycle: the outermost function takes the effects of
+        // the functions written inside it. A named one among those is read
+        // once more on its own when the outermost is done.
         if (side_effects_) {
             if (se_func_depth_ == 0) {
-                std::string_view fname = extract_function_name(node, node_type);
-                int start_line = static_cast<int>(start.row) + 1;
-                int start_column = static_cast<int>(start.column) + 1;
-                int end_line = static_cast<int>(ts_node_end_point(node).row) + 1;
-                side_effects_->begin_function(fname, path_, start_line,
-                                              end_line, start_column);
-                register_function_signature(node, node_type);
+                begin_side_effects(node, node_type, /*nested=*/false);
+            } else if (!extract_function_name(node, node_type).empty()) {
+                nested_functions_.push_back(node);
             }
             ++se_func_depth_;
         }
@@ -452,45 +448,7 @@ void UnifiedExtractor::visit_node(TSNode node) {
         process_side_effect_node(node, node_type);
     }
 
-    // Cleanup-guard scope (defer/finally/ensure/using/with): calls inside
-    // carry guarded release credit for the side-effect resource pairing.
-    bool se_guard = false;
-    if (side_effects_ && is_se_guard_node(node_type)) {
-        se_guard = true;
-        ++se_guard_depth_;
-        // A finally that returns or throws deletes the in-flight exception.
-        if (node_type == "finally_clause" || node_type == "finally_block" ||
-            node_type == "ensure") {
-            check_finally_hijack(node);
-        }
-    }
-
-    // Alternative-branch scope: state changes in sibling arms are choices, not
-    // a sequence, so an error cannot leave one arm half-applied by the other.
-    uint32_t prev_branch = se_branch_id_;
-    if (side_effects_ && is_se_branch_node(node_type)) {
-        se_branch_id_ = ts_node_start_byte(node);
-    } else if (side_effects_ && node_type == "control_structure_body") {
-        // Kotlin spells the else arm as a control_structure_body under the
-        // `alternative` field, not as an else_clause node (okhttp's
-        // CallServerInterceptor: one write per if/else arm read as torn).
-        TSNode parent = ts_node_parent(node);
-        if (!ts_node_is_null(parent) &&
-            get_node_type(parent) == "if_expression") {
-            // The second body of an if_expression is the else arm.
-            uint32_t nc = ts_node_named_child_count(parent);
-            bool seen_body = false;
-            for (uint32_t i = 0; i < nc; ++i) {
-                TSNode c = ts_node_named_child(parent, i);
-                if (get_node_type(c) != "control_structure_body") continue;
-                if (ts_node_eq(c, node)) {
-                    if (seen_body) se_branch_id_ = ts_node_start_byte(node);
-                    break;
-                }
-                seen_body = true;
-            }
-        }
-    }
+    const SideEffectArm arm = enter_side_effect_arm(node, node_type);
 
     // Track import context
     bool was_import = in_import_context_;
@@ -510,8 +468,7 @@ void UnifiedExtractor::visit_node(TSNode node) {
         visit_node(ts_node_child(node, i));
     }
 
-    if (se_guard) --se_guard_depth_;
-    se_branch_id_ = prev_branch;
+    leave_side_effect_arm(arm);
 
     // Restore context flags
     if (node_type == "import_statement") {
@@ -537,6 +494,7 @@ void UnifiedExtractor::visit_node(TSNode node) {
     if (is_func && side_effects_ && se_func_depth_ > 0) {
         if (--se_func_depth_ == 0) {
             side_effects_->end_function();
+            analyze_nested_functions();
         }
     }
 
@@ -743,6 +701,19 @@ TSNode UnifiedExtractor::first_declaring_child(TSNode node) {
         return child;
     }
     return TSNode{};
+}
+
+TSPoint UnifiedExtractor::function_start(TSNode node) {
+    const std::string_view type = get_node_type(node);
+    if (type == "arrow_function" || type == "function_expression" ||
+        type == "generator_function") {
+        TSNode parent = ts_node_parent(node);
+        if (!ts_node_is_null(parent) &&
+            get_node_type(parent) == "variable_declarator") {
+            return ts_node_start_point(parent);
+        }
+    }
+    return declaration_start(node);
 }
 
 TSPoint UnifiedExtractor::declaration_start(TSNode node) {

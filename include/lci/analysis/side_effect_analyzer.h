@@ -29,6 +29,7 @@ struct FunctionAnalysisContext {
     int start_line{};
     int start_column{};
     int end_line{};
+    bool nested{};
 
     absl::flat_hash_map<std::string, int> parameters;
     std::string receiver_name;
@@ -121,8 +122,11 @@ class SideEffectAnalyzer {
     // `start_column` distinguishes functions that share a start line
     // (minified JS, one-liners); the result key is file:line:column.
     // Callers without column information pass 0 (the pre-fix behaviour).
+    // `nested`: the function is written inside the one that ended last, which
+    // has reported its error handling and resources already.
     void begin_function(std::string_view name, std::string_view file,
-                        int start_line, int end_line, int start_column = 0);
+                        int start_line, int end_line, int start_column = 0,
+                        bool nested = false);
     SideEffectInfo end_function();
 
     /// Per-file suppression directives (see finding_suppressions.h). Set by
@@ -310,6 +314,9 @@ class SideEffectAnalyzer {
     FunctionAnalysisContext* current_func_{};
     FindingSuppressions suppressions_;
     FunctionAnalysisContext current_func_storage_;
+    /// Parameters and locals of the function that ended last: what a function
+    /// nested in it writes to is a closure variable, not a global.
+    absl::flat_hash_map<std::string, int> enclosing_names_;
     absl::flat_hash_map<std::string, SideEffectInfo> results_;
     SideEffectAnalyzerConfig config_;
 
