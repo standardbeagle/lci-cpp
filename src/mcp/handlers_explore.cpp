@@ -377,6 +377,10 @@ nlohmann::json build_inspect_result(const EnhancedSymbol& sym,
 
     if (includes_has(includes, "refs")) {
         append_refs_section(j, sym, snap, unattributed);
+        const auto held =
+            indexer.count_lines_with_name(std::string(last_name(sym.symbol.name)));
+        j["lines_with_name"] = held.count;
+        if (held.more) j["lines_with_name_more"] = true;
     }
 
 
@@ -709,6 +713,9 @@ ToolResult handle_callers(const nlohmann::json& params, MasterIndex& indexer) {
             relative_to_root(indexer.get_file_path(fid), root));
     };
     auto report = build_callers_report(*rt_snap, name, max_callers, path_of);
+    const auto held =
+        indexer.count_lines_with_name(std::string(last_name(name)));
+    add_lines_with_name(report, held.count, held.more);
 
     // Empty lookup fails loud: hint + fuzzy near-miss suggestions.
     if (report["definitions"].empty() && !report.contains("dynamic_count") &&

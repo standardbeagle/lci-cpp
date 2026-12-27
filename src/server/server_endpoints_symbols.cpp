@@ -13,6 +13,8 @@
 #include <malloc.h>
 #endif
 
+#include <absl/container/flat_hash_map.h>
+
 #include <lci/core/callers_report.h>
 #include <lci/core/file_outline.h>
 #include <lci/core/symbol_filter.h>
@@ -340,6 +342,13 @@ void IndexServer::handle_inspect_symbol(const httplib::Request& req,
         return std::string(indexer_->get_file_path(fid));
     };
     UnattributedCallCounter unattributed(*rt_snap, path_of);
+    absl::flat_hash_map<std::string, MasterIndex::NameLines> name_lines;
+    const auto lines_with_name = [&](const std::string& full) -> const auto& {
+        const std::string name(last_name(full));
+        const auto [it, fresh] = name_lines.try_emplace(name);
+        if (fresh) it->second = indexer_->count_lines_with_name(name);
+        return it->second;
+    };
     nlohmann::json symbols = nlohmann::json::array();
     for (const auto& sym : matched) {
         auto fp = indexer_->get_file_path(sym->symbol.file_id);
@@ -377,6 +386,9 @@ void IndexServer::handle_inspect_symbol(const httplib::Request& req,
         if (sym->incoming_ref_count != 0) {
             e["incoming_refs"] = static_cast<int>(sym->incoming_ref_count);
         }
+        const auto& held = lines_with_name(sym->symbol.name);
+        e["lines_with_name"] = held.count;
+        if (held.more) e["lines_with_name_more"] = true;
         // Calls that no resolved edge carries: without them incoming_refs
         // reads as "unused" for a method called through an injected field.
         if (sym->symbol.type == SymbolType::Function ||

@@ -348,6 +348,16 @@ class MasterIndex {
         const std::string& pattern) const;
 
     /// Searches for symbol references (usages only).
+    /// The lines that hold `name` as a whole word, in code, comments and
+    /// strings. The references of a symbol are among them, so this is what a
+    /// count of resolved references is held against.
+    struct NameLines {
+        int count{};
+        /// There are more than `count`; counting stopped.
+        bool more{};
+    };
+    NameLines count_lines_with_name(const std::string& name) const;
+
     std::vector<SearchResult> search_references(
         const std::string& symbol) const;
 

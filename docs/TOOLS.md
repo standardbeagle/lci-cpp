@@ -205,7 +205,9 @@ incoming-reference count excluding the definition's own self-reference,
 omitted at zero; always an integer, never an array), and `purity`
 {`is_pure`, `purity_score`, `confidence`, `local_effects[]`,
 `transitive_effects[]`, `reasons[]`} for functions/methods. Name+mode path
-adds `caller_names[]`, `callees[]`, `call_tree` (cycle-marked); the
+adds `caller_names[]`, `callees[]`, `call_tree` (cycle-marked) and
+`lines_with_name` (indexed lines holding the name, also those of a call whose
+receiver type is unknown and that has no entry in `caller_names`); the
 hierarchy lists are separate keys so `callers` keeps one type in every mode.
 
 **Errors**: neither `id` nor `name`; both `id` and `name`; per-id resolution

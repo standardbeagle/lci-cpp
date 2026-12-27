@@ -658,6 +658,13 @@ int run_callers(const GlobalFlags& flags, const std::string& symbol,
                       "time; not attributable statically)");
     print_sites("unresolved_call_sites", "unresolved_count",
                 "unresolved call sites (target not in the index)");
+    if (j.contains("lines_with_name")) {
+        std::printf("lines with this name: %d%s, uses that are no call "
+                    "included (lci refs %s)\n",
+                    j["lines_with_name"].get<int>(),
+                    j.value("lines_with_name_more", false) ? "+" : "",
+                    symbol.c_str());
+    }
 
     return 0;
 }

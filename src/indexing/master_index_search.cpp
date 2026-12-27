@@ -3,7 +3,10 @@
 #include <algorithm>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
+
+#include <absl/container/flat_hash_set.h>
 
 namespace lci {
 
@@ -129,6 +132,20 @@ std::vector<SearchResult> MasterIndex::search_definitions(
     options.declaration_only = true;
     options.max_context_lines = 5;
     return search_with_options(pattern, options);
+}
+
+MasterIndex::NameLines MasterIndex::count_lines_with_name(
+    const std::string& name) const {
+    constexpr int kMostLines = 2000;
+    SearchOptions options;
+    options.word_boundary = true;
+    options.max_results = kMostLines;
+    const auto found = search_with_options(name, options);
+    absl::flat_hash_set<std::pair<FileID, int>> lines;
+    lines.reserve(found.size());
+    for (const auto& r : found) lines.emplace(r.file_id, r.line);
+    return {static_cast<int>(lines.size()),
+            static_cast<int>(found.size()) >= kMostLines};
 }
 
 std::vector<SearchResult> MasterIndex::search_references(

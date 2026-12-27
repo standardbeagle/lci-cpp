@@ -6,6 +6,7 @@
       "file": "${CORPUS}/a.go",
       "is_exported": true,
       "line": 3,
+      "lines_with_name": 1,
       "name": "Add",
       "object_id": "B",
       "outgoing_refs": 2,

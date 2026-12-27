@@ -590,5 +590,19 @@ TEST_F(AnswerCompletenessTest, CallersWithoutAnySiteStillSaysNone) {
     EXPECT_EQ(callers("MoveProcess")["summary"], "0 callers, 0 call sites");
 }
 
+TEST_F(AnswerCompletenessTest, CallersAndInspectSayHowManyLinesHoldTheName) {
+    // Line 3 uses the function as a value and calls nothing.
+    write("a.go",
+          "package a\n\nvar handlers = map[string]func(){\"x\": handle}\n\n"
+          "func handle() {}\n\nfunc handleAll() {}\n");
+    index();
+    EXPECT_EQ(callers("handle")["lines_with_name"], 2);
+    auto result = mcp::handle_inspect_symbol(
+        {{"name", "handle"}, {"include", "refs"}}, *index_);
+    ASSERT_FALSE(result.is_error) << result.text;
+    EXPECT_EQ(nlohmann::json::parse(result.text)["symbols"][0]["lines_with_name"],
+              2);
+}
+
 }  // namespace
 }  // namespace lci
