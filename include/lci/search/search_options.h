@@ -327,6 +327,11 @@ bool line_is_comment_only_with_spans(std::string_view content,
 /// Returns true if there is a word boundary at the given position.
 bool is_word_boundary(std::string_view content, int pos);
 
+/// True when no word character continues the match `[start, end)` on either
+/// side. An end that is no word character itself (`operator==`) has nothing
+/// to continue.
+bool is_whole_word(std::string_view content, int start, int end);
+
 /// Returns a pattern complexity score (higher = more specific).
 int calculate_pattern_complexity(std::string_view pattern);
 

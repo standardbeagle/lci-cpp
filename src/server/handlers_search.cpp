@@ -280,6 +280,8 @@ void IndexServer::handle_references(const httplib::Request& req,
     SearchOptions opts;
     opts.max_results = request->max_results;
     opts.max_context_lines = 5;
+    // `NewList` inside `TestNewList` is another name, not a reference.
+    opts.word_boundary = true;
 
     // RCU read: no shared_lock on mu_ (see /callers).
     std::vector<SearchResult> results =

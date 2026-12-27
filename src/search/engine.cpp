@@ -1170,8 +1170,7 @@ std::vector<SearchMatch> find_content_matches(
                     continue;
                 }
                 if (options.word_boundary) {
-                    if (!is_word_boundary(content, start) ||
-                        !is_word_boundary(content, end)) {
+                    if (!is_whole_word(content, start, end)) {
                         cursor = local + 1;
                         continue;
                     }
@@ -1247,8 +1246,7 @@ std::vector<SearchMatch> find_content_matches(
         int end = start + static_cast<int>(pattern.size());
 
         if (options.word_boundary) {
-            if (!is_word_boundary(content, start) ||
-                !is_word_boundary(content, end)) {
+            if (!is_whole_word(content, start, end)) {
                 offset = found + 1;
                 continue;
             }

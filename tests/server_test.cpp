@@ -1326,6 +1326,14 @@ TEST_F(ServerTest, ListSymbolsEndpoint) {
     }
 }
 
+TEST_F(ServerTest, AReferenceIsTheWholeNameNotAPartOfAnother) {
+    const auto whole = post("/references", {{"pattern", "Add"}});
+    ASSERT_FALSE(whole["references"].empty());
+    // `Ad` is a part of `Add` and names nothing here.
+    const auto part = post("/references", {{"pattern", "Ad"}});
+    EXPECT_TRUE(part["references"].empty()) << part.dump();
+}
+
 TEST_F(ServerTest, AnUnknownKindIsAnErrorNotEveryKind) {
     const std::vector<std::pair<std::string, nlohmann::json>> requests = {
         {"/list-symbols", {{"kind", "propperty"}}},
