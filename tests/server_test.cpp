@@ -2228,7 +2228,8 @@ TEST(ServerExitTest, StatusAndDebugDoNotReportTheServerOfAnotherRoot) {
     std::string out;
     EXPECT_TRUE(subprocess::run_capture(
         {lci_bin.string(), "status", "-r", wanted_root}, "", out));
-    EXPECT_EQ(out, "Status: not running\n");
+    EXPECT_EQ(out.substr(0, out.find_first_of("\r\n")), "Status: not running");
+    EXPECT_EQ(out.find("Root"), std::string::npos) << out;
     EXPECT_FALSE(subprocess::run_capture(
         {lci_bin.string(), "debug", "info", "-r", wanted_root}, "", out));
     EXPECT_NE(out.find("server not running"), std::string::npos) << out;
@@ -2295,8 +2296,10 @@ TEST(ServerExitTest, ShutdownCommandLeavesTheServerOfAnotherRoot) {
         {lci_bin.string(), "shutdown", "-r", wanted_root});
     const std::string out = ::testing::internal::GetCapturedStderr();
     EXPECT_EQ(code, 1) << out;
+#ifndef _WIN32  // there a child does not write to the captured stderr
     EXPECT_NE(out.find("serves " + config.project.root), std::string::npos)
         << out;
+#endif
     // An accepted request stops the listener about 100 ms after its answer.
     std::this_thread::sleep_for(std::chrono::milliseconds(500));
     EXPECT_TRUE(server.is_running()) << out;
@@ -2327,12 +2330,22 @@ TEST(ServerExitTest, ShutdownCommandFindsItsServerBehindAnotherRoot) {
         std::unique_ptr<IndexServer> server;
     };
     // A registry of its own: the user's lists the servers in use here.
-    TempDir runtime;
-    std::filesystem::permissions(runtime.path(),
-                                 std::filesystem::perms::owner_all);
+    // Under /tmp: a socket path is short, and macOS's TMPDIR is not.
+    struct RuntimeDir {
+        RuntimeDir() {
+            std::filesystem::create_directory(path);
+            std::filesystem::permissions(path,
+                                         std::filesystem::perms::owner_all);
+        }
+        ~RuntimeDir() {
+            std::error_code ec;
+            std::filesystem::remove_all(path, ec);
+        }
+        const std::filesystem::path path{"/tmp/lci_rt_" + test::unique_suffix()};
+    } runtime;
     const char* old = std::getenv("XDG_RUNTIME_DIR");
     const std::string saved = old != nullptr ? old : "";
-    ::setenv("XDG_RUNTIME_DIR", runtime.path().c_str(), 1);
+    ::setenv("XDG_RUNTIME_DIR", runtime.path.c_str(), 1);
     struct Restore {
         const std::string* saved;
         ~Restore() {
@@ -2343,7 +2356,7 @@ TEST(ServerExitTest, ShutdownCommandFindsItsServerBehindAnotherRoot) {
             }
         }
     } restore{old != nullptr ? &saved : nullptr};
-    ASSERT_TRUE(user_runtime_dir().starts_with(runtime.path().string()))
+    ASSERT_TRUE(user_runtime_dir().starts_with(runtime.path.string()))
         << user_runtime_dir();
 
     // The wanted server had to bind elsewhere; the registry knows where.
