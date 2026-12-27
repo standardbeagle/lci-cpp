@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <filesystem>
 #include <fstream>
+#include <map>
 #include <memory>
 #include <set>
 #include <string>
@@ -258,6 +259,38 @@ TEST_F(AnswerCompletenessTest, BrowseLeavesLocalsOutAndCountsThem) {
         EXPECT_EQ(outline["locals_left_out"].get<int>(),
                   full["total"].get<int>() - outline["total"].get<int>());
         EXPECT_FALSE(full.contains("locals_left_out"));
+    }
+}
+
+TEST_F(AnswerCompletenessTest, ADestructuringListsEachNameItDeclares) {
+    const std::string script =
+        "let {\n"
+        "  file,\n"
+        "  onSave: save = () => {},\n"
+        "  size: { width, height = 2 },\n"
+        "  [computed]: value,\n"
+        "  theme = fallback,\n"
+        "  ...rest\n"
+        "} = $props();\n"
+        "const [first, , [second], ...others] = list;\n"
+        "const {} = nothing;\n";
+    write("Editor.svelte", "<script lang=\"ts\">\n" + script + "</script>\n");
+    write("editor.ts", script);
+    write("editor.js", script);
+    index();
+    const std::map<std::string, int> lines = {
+        {"file", 2},  {"save", 3},   {"width", 4}, {"height", 4},
+        {"value", 5}, {"theme", 6},  {"rest", 7},  {"first", 9},
+        {"second", 9}, {"others", 9}};
+    for (const auto& [name, offset] :
+         std::map<std::string, int>{
+             {"Editor.svelte", 1}, {"editor.ts", 0}, {"editor.js", 0}}) {
+        SCOPED_TRACE(name);
+        std::map<std::string, int> got;
+        const auto answer = browse({{"file", name}, {"kind", "variable"}});
+        for (const auto& s : answer["symbols"])
+            got[s["name"]] = s["line"].get<int>() - offset;
+        EXPECT_EQ(got, lines);
     }
 }
 
