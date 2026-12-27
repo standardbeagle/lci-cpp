@@ -8,6 +8,7 @@ add_library(lci_lib STATIC
     core/symbol_store.cpp
     core/callers_report.cpp
     core/file_outline.cpp
+    core/symbol_filter.cpp
     core/reference_tracker.cpp
     core/import_resolver.cpp
     core/portable.cpp

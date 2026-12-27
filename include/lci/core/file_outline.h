@@ -33,4 +33,18 @@ FileOutline build_file_outline(
     const std::vector<ReferenceTracker::Snapshot::SymbolHandle>& file_symbols,
     const FileOutlineQuery& query);
 
+/// Counts over every symbol of a file, whatever the outline leaves out.
+struct FileOutlineStats {
+    int symbols{};
+    int functions{};
+    int types{};
+    int exported{};
+    int max_complexity{};
+    /// Mean over the functions that have a complexity; nothing without one.
+    std::optional<double> avg_complexity;
+};
+
+FileOutlineStats file_outline_stats(
+    const std::vector<ReferenceTracker::Snapshot::SymbolHandle>& file_symbols);
+
 }  // namespace lci

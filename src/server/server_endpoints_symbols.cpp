@@ -15,6 +15,7 @@
 
 #include <lci/core/callers_report.h>
 #include <lci/core/file_outline.h>
+#include <lci/core/symbol_filter.h>
 #include <lci/core/reference_tracker.h>
 #include <lci/core/text.h>
 #include <lci/pagination.h>
@@ -50,11 +51,6 @@ namespace lci {
 
 
 namespace {
-// /browse-file lists at most this many candidates for an ambiguous path,
-// with ambiguous_total carrying the full count. Same cap as MCP browse_file.
-constexpr size_t kMaxAmbiguousPaths = 20;
-
-
 using KindSet = std::vector<SymbolType>;
 
 KindSet parse_symbol_kinds(const std::string& kind_str) {
@@ -113,11 +109,6 @@ KindSet parse_symbol_kinds(const std::string& kind_str) {
     return result;
 }
 
-bool kind_matches(SymbolType st, const KindSet& kinds) {
-    if (kinds.empty()) return true;
-    return std::find(kinds.begin(), kinds.end(), st) != kinds.end();
-}
-
 // Classifies programming language from file extension via the central
 // ext->language table (lci::language_map). Unknown/extensionless paths report
 // "" (empty), matching Go's httpLanguageFromPath default and the field-omission
@@ -139,11 +130,9 @@ void IndexServer::handle_list_symbols(const httplib::Request& req,
         return;
     }
 
-    std::string kind_str, file_filter, name_filter, receiver_filter;
+    std::string kind_str, file_filter;
     std::string sort_key;
-    std::optional<bool> exported_filter;
-    std::optional<int> min_complexity, max_complexity;
-    std::optional<int> min_params, max_params;
+    SymbolFilter filter;
     int page_max = 0, page_offset = 0;
     std::string decode_error;
     if (!server_request::require_object(body, decode_error) ||
@@ -151,25 +140,27 @@ void IndexServer::handle_list_symbols(const httplib::Request& req,
                                          decode_error) ||
         !server_request::optional_string(body, "file", file_filter,
                                          decode_error) ||
-        !server_request::optional_string(body, "name", name_filter,
+        !server_request::optional_string(body, "name", filter.name,
                                          decode_error) ||
-        !server_request::optional_string(body, "receiver", receiver_filter,
+        !server_request::optional_string(body, "receiver", filter.receiver,
                                          decode_error) ||
         !server_request::optional_string(body, "sort", sort_key,
                                          decode_error) ||
         !server_request::optional_nullable_field(body, "exported",
-                                                 exported_filter,
+                                                 filter.exported,
                                                  decode_error) ||
         !server_request::optional_nullable_field(body, "min_complexity",
-                                                 min_complexity,
+                                                 filter.min_complexity,
                                                  decode_error) ||
         !server_request::optional_nullable_field(body, "max_complexity",
-                                                 max_complexity,
+                                                 filter.max_complexity,
                                                  decode_error) ||
         !server_request::optional_nullable_field(body, "min_params",
-                                                 min_params, decode_error) ||
+                                                 filter.min_params,
+                                                 decode_error) ||
         !server_request::optional_nullable_field(body, "max_params",
-                                                 max_params, decode_error) ||
+                                                 filter.max_params,
+                                                 decode_error) ||
         // Validated as integers here so normalize_page's value() reads
         // below can never throw a type_error into httplib.
         !server_request::optional_field(body, "max", page_max,
@@ -180,7 +171,7 @@ void IndexServer::handle_list_symbols(const httplib::Request& req,
         return;
     }
 
-    auto kinds = parse_symbol_kinds(kind_str);
+    filter.kinds = parse_symbol_kinds(kind_str);
     const auto page = normalize_page(body);
     const int max_results = page.max;
     const int offset = page.offset;
@@ -218,34 +209,7 @@ void IndexServer::handle_list_symbols(const httplib::Request& req,
 
         auto symbols = rt_snap->get_file_enhanced_symbols(fid);
         for (const auto& sym : symbols) {
-            if (!kind_matches(sym->symbol.type, kinds)) continue;
-            if (exported_filter.has_value()) {
-                if (*exported_filter != sym->is_exported) continue;
-            }
-            if (!name_filter.empty() &&
-                !text::ascii_contains_ci(sym->symbol.name, name_filter)) {
-                continue;
-            }
-            if (!receiver_filter.empty() &&
-                text::ascii_lower(sym->receiver_type) != text::ascii_lower(receiver_filter)) {
-                continue;
-            }
-            if (min_complexity.has_value() &&
-                sym->complexity < *min_complexity) {
-                continue;
-            }
-            if (max_complexity.has_value() &&
-                sym->complexity > *max_complexity) {
-                continue;
-            }
-            if (min_params.has_value() &&
-                static_cast<int>(sym->parameter_count) < *min_params) {
-                continue;
-            }
-            if (max_params.has_value() &&
-                static_cast<int>(sym->parameter_count) > *max_params) {
-                continue;
-            }
+            if (!filter.matches(*sym)) continue;
 
             if (rows.empty() || row_paths.back() != file_path) {
                 row_paths.push_back(file_path);
@@ -614,42 +578,33 @@ void IndexServer::handle_browse_file(const httplib::Request& req,
         if (!target_path.empty()) found = true;
     }
 
-    // Try by file path. An exact path wins; otherwise every path-component
-    // suffix match is collected and the smallest path is picked, so the
-    // answer cannot depend on get_all_file_ids() hash order, and the other
-    // candidates are reported (capped) instead of silently dropped.
+    // Try by file path. An exact path wins; otherwise every path that ends in
+    // it is a candidate.
     std::vector<std::string> ambiguous_paths;
     size_t ambiguous_total = 0;
     if (!found && !file_str.empty()) {
-        std::vector<std::pair<std::string, FileID>> candidates;
+        std::vector<FileCandidate> candidates;
         for (auto fid : indexer_->get_all_file_ids()) {
             auto fp = indexer_->get_file_path(fid);
             if (fp.empty()) continue;
             if (fp == file_str) {
-                candidates.assign(1, {std::string(fp), fid});
+                candidates.assign(1, FileCandidate{std::string(fp), fid});
                 break;
             }
             if (fp.size() > file_str.size()) {
                 auto sep = fp[fp.size() - file_str.size() - 1];
                 if ((sep == '/' || sep == '\\') &&
                     fp.substr(fp.size() - file_str.size()) == file_str) {
-                    candidates.emplace_back(std::string(fp), fid);
+                    candidates.push_back({std::string(fp), fid});
                 }
             }
         }
-        if (!candidates.empty()) {
-            std::sort(candidates.begin(), candidates.end());
-            target_fid = candidates.front().second;
-            target_path = candidates.front().first;
+        if (auto choice = choose_file(std::move(candidates))) {
+            target_fid = choice->id;
+            target_path = indexer_->get_file_path(target_fid);
             found = true;
-            if (candidates.size() > 1) {
-                ambiguous_total = candidates.size();
-                const size_t shown =
-                    std::min(candidates.size(), kMaxAmbiguousPaths);
-                for (size_t i = 0; i < shown; ++i) {
-                    ambiguous_paths.push_back(candidates[i].first);
-                }
-            }
+            ambiguous_paths = std::move(choice->ambiguous);
+            ambiguous_total = choice->ambiguous_total;
         }
     }
 
@@ -739,40 +694,14 @@ void IndexServer::handle_browse_file(const httplib::Request& req,
 
     // Optional stats
     if (show_stats) {
-        int func_count = 0;
-        int type_count = 0;
-        int exported_count = 0;
-        int max_cx = 0;
-        int total_cx = 0;
-        int cx_count = 0;
-
-        for (const auto& sym : symbols) {
-            if (sym->is_exported) ++exported_count;
-            if (sym->symbol.type == SymbolType::Function ||
-                sym->symbol.type == SymbolType::Method) {
-                ++func_count;
-                if (sym->complexity > 0) {
-                    total_cx += sym->complexity;
-                    ++cx_count;
-                    if (sym->complexity > max_cx) max_cx = sym->complexity;
-                }
-            } else if (sym->symbol.type == SymbolType::Type ||
-                       sym->symbol.type == SymbolType::Struct ||
-                       sym->symbol.type == SymbolType::Interface ||
-                       sym->symbol.type == SymbolType::Class ||
-                       sym->symbol.type == SymbolType::Enum) {
-                ++type_count;
-            }
-        }
-
+        const FileOutlineStats counts = file_outline_stats(symbols);
         nlohmann::json stats;
-        stats["symbol_count"] = static_cast<int>(symbols.size());
-        stats["function_count"] = func_count;
-        stats["type_count"] = type_count;
-        stats["avg_complexity"] =
-            cx_count > 0 ? static_cast<double>(total_cx) / cx_count : 0.0;
-        stats["max_complexity"] = max_cx;
-        stats["exported_count"] = exported_count;
+        stats["symbol_count"] = counts.symbols;
+        stats["function_count"] = counts.functions;
+        stats["type_count"] = counts.types;
+        stats["exported_count"] = counts.exported;
+        stats["max_complexity"] = counts.max_complexity;
+        stats["avg_complexity"] = counts.avg_complexity.value_or(0.0);
         j["stats"] = stats;
     }
 

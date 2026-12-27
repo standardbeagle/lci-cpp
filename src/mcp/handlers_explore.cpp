@@ -1,6 +1,7 @@
 #include <lci/mcp/handlers_explore.h>
 
 #include <algorithm>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -8,6 +9,7 @@
 #include <lci/core/callers_report.h>
 #include <lci/core/file_outline.h>
 #include <lci/core/reference_tracker.h>
+#include <lci/core/symbol_filter.h>
 #include <lci/idcodec.h>
 #include <lci/pagination.h>
 #include <lci/indexing/master_index.h>
@@ -24,10 +26,6 @@ namespace mcp {
 // -- Helpers ------------------------------------------------------------------
 
 namespace {
-// browse_file lists at most this many candidates for an ambiguous path,
-// with ambiguous_total carrying the full count. Same cap as /browse-file.
-constexpr size_t kMaxAmbiguousPaths = 20;
-
 // Upper bound of browse_file's max. Above the symbol count of real files, so
 // that the max named by more_hint is always accepted.
 constexpr int kMaxOutline = 100000;
@@ -115,12 +113,6 @@ std::vector<SymbolType> parse_symbol_kinds(const std::string& kind_str) {
     return kinds;
 }
 
-/// Returns true if the given type is in the kinds list (empty = all match).
-bool kind_matches(SymbolType type, const std::vector<SymbolType>& kinds) {
-    if (kinds.empty()) return true;
-    return std::find(kinds.begin(), kinds.end(), type) != kinds.end();
-}
-
 /// Parses the "include" parameter into a set of section names.
 /// Default includes: signature, ids.
 std::vector<std::string> parse_explore_includes(const std::string& include) {
@@ -202,31 +194,6 @@ bool path_matches_glob(std::string_view path, std::string_view pattern) {
         return true;
     }
     return false;
-}
-
-/// Case-insensitive substring test; needle must already be lowercase.
-/// Allocation-free (karpathy #2): runs per symbol on the list_symbols read
-/// path, so lowering a copy of the symbol name per call is not acceptable.
-bool contains_ci(std::string_view haystack, std::string_view needle_lower) {
-    if (needle_lower.empty()) return true;
-    if (needle_lower.size() > haystack.size()) return false;
-    auto it = std::search(
-        haystack.begin(), haystack.end(), needle_lower.begin(),
-        needle_lower.end(), [](char a, char b) {
-            return std::tolower(static_cast<unsigned char>(a)) == b;
-        });
-    return it != haystack.end();
-}
-
-/// Case-insensitive equality; `lower` must already be lowercase.
-bool equals_ci(std::string_view s, std::string_view lower) {
-    if (s.size() != lower.size()) return false;
-    for (size_t i = 0; i < s.size(); ++i) {
-        if (std::tolower(static_cast<unsigned char>(s[i])) != lower[i]) {
-            return false;
-        }
-    }
-    return true;
 }
 
 /// Emits the refs section shared by explore and inspect responses:
@@ -465,53 +432,33 @@ nlohmann::json build_inspect_result(const EnhancedSymbol& sym,
     return j;
 }
 
-/// list_symbols filter set, parsed ONCE from the request params. The
-/// per-symbol predicate below runs on the read path over every indexed
-/// symbol — re-reading the JSON params and re-lowering the needles per
-/// symbol (the old shape) paid three JSON lookups plus string copies per
-/// candidate (karpathy #2: no allocation in per-symbol loops).
+/// list_symbols filter set, read from the request once: the predicate below
+/// runs over every indexed symbol and must not allocate (karpathy #2).
 struct ListFilters {
-    std::vector<SymbolType> kinds;  // empty = all
-    bool has_exported = false;
-    bool want_exported = false;
-    std::string name_lower;      // empty = unset; pre-lowered needle
-    std::string receiver_lower;  // empty = unset; pre-lowered needle
-    bool has_min_complexity = false;
-    int min_complexity = 0;
-    bool has_max_complexity = false;
-    int max_complexity = 0;
-    bool has_min_params = false;
-    int min_params = 0;
-    bool has_max_params = false;
-    int max_params = 0;
+    SymbolFilter symbol;
     std::vector<std::string> flags_lower;  // pre-lowered tokens
 };
 
 ListFilters make_list_filters(const nlohmann::json& params,
                               const std::string& kind_str) {
     ListFilters f;
-    f.kinds = parse_symbol_kinds(kind_str);
+    f.symbol.kinds = parse_symbol_kinds(kind_str);
     if (params.contains("exported")) {
-        f.has_exported = true;
-        f.want_exported = params["exported"].get<bool>();
+        f.symbol.exported = params["exported"].get<bool>();
     }
-    f.name_lower = to_lower(params.value("name", ""));
-    f.receiver_lower = to_lower(params.value("receiver", ""));
+    f.symbol.name = params.value("name", "");
+    f.symbol.receiver = params.value("receiver", "");
     if (params.contains("min_complexity")) {
-        f.has_min_complexity = true;
-        f.min_complexity = params["min_complexity"].get<int>();
+        f.symbol.min_complexity = params["min_complexity"].get<int>();
     }
     if (params.contains("max_complexity")) {
-        f.has_max_complexity = true;
-        f.max_complexity = params["max_complexity"].get<int>();
+        f.symbol.max_complexity = params["max_complexity"].get<int>();
     }
     if (params.contains("min_params")) {
-        f.has_min_params = true;
-        f.min_params = params["min_params"].get<int>();
+        f.symbol.min_params = params["min_params"].get<int>();
     }
     if (params.contains("max_params")) {
-        f.has_max_params = true;
-        f.max_params = params["max_params"].get<int>();
+        f.symbol.max_params = params["max_params"].get<int>();
     }
     for (auto& flag : parse_list(params.value("flags", ""))) {
         f.flags_lower.push_back(to_lower(flag));
@@ -520,8 +467,6 @@ ListFilters make_list_filters(const nlohmann::json& params,
 }
 
 /// Returns true if the symbol matches the pre-parsed filter set.
-/// Allocation-free: all case-insensitive compares run on string_views
-/// against needles lowered once in make_list_filters.
 bool matches_list_filters(const EnhancedSymbol& sym,
                           const ListFilters& f) {
     // Anonymous symbols (empty name) are unaddressable closures/lambdas — they
@@ -530,38 +475,7 @@ bool matches_list_filters(const EnhancedSymbol& sym,
     // every name), burying the real symbols. Drop them outright.
     if (sym.symbol.name.empty()) return false;
 
-    if (!kind_matches(sym.symbol.type, f.kinds)) return false;
-
-    if (f.has_exported) {
-        if (f.want_exported && !sym.is_exported) return false;
-        if (!f.want_exported && sym.is_exported) return false;
-    }
-
-    if (!f.name_lower.empty() &&
-        !contains_ci(sym.symbol.name, f.name_lower)) {
-        return false;
-    }
-
-    if (!f.receiver_lower.empty() &&
-        !equals_ci(sym.receiver_type, f.receiver_lower)) {
-        return false;
-    }
-
-    if (f.has_min_complexity && sym.complexity < f.min_complexity) {
-        return false;
-    }
-    if (f.has_max_complexity && sym.complexity > f.max_complexity) {
-        return false;
-    }
-
-    if (f.has_min_params &&
-        static_cast<int>(sym.parameter_count) < f.min_params) {
-        return false;
-    }
-    if (f.has_max_params &&
-        static_cast<int>(sym.parameter_count) > f.max_params) {
-        return false;
-    }
+    if (!f.symbol.matches(sym)) return false;
 
     for (const auto& low : f.flags_lower) {
         if (low == "async" && !sym.is_async_func()) return false;
@@ -870,8 +784,6 @@ ToolResult handle_browse_file(const nlohmann::json& params,
     FileID target_fid = 0;
     std::string target_path;
     bool found = false;
-    // The first kMaxAmbiguousPaths candidates in sorted order, plus the full
-    // count: a broad basename or glob must not answer with the whole repo.
     std::vector<std::string> ambiguous_paths;
     size_t ambiguous_total = 0;
 
@@ -884,12 +796,9 @@ ToolResult handle_browse_file(const nlohmann::json& params,
     if (!found && !file_pattern.empty()) {
         const std::string& proj_root = indexer.config().project.root;
         auto file_ids = indexer.get_all_file_ids();
-        // Collect EVERY match, then pick the lexicographically smallest
-        // relative path. get_all_file_ids() iterates a hash-keyed structure
-        // whose order varies per process — breaking at the first hit made a
-        // basename collision ("index.ts" in two dirs) answer with a
-        // different file per process (karpathy #4: determinism).
-        std::vector<std::pair<std::string, FileID>> candidates;
+        // Collect EVERY match: get_all_file_ids() has no stable order, so the
+        // first hit would name a different file per process (karpathy #4).
+        std::vector<FileCandidate> candidates;
         for (auto fid : file_ids) {
             auto fp = indexer.get_file_path(fid);
             if (fp.empty()) continue;
@@ -897,24 +806,16 @@ ToolResult handle_browse_file(const nlohmann::json& params,
             if (path_matches_glob(fp, file_pattern) ||
                 path_matches_glob(relative_to_root(fp, proj_root),
                                   file_pattern)) {
-                candidates.emplace_back(
-                    std::string(relative_to_root(fp, proj_root)), fid);
+                candidates.push_back(
+                    {std::string(relative_to_root(fp, proj_root)), fid});
             }
         }
-        if (!candidates.empty()) {
-            std::sort(candidates.begin(), candidates.end());
-            target_fid = candidates.front().second;
+        if (auto choice = choose_file(std::move(candidates))) {
+            target_fid = choice->id;
             target_path = indexer.get_file_path(target_fid);
             found = true;
-            if (candidates.size() > 1) {
-                ambiguous_total = candidates.size();
-                const size_t shown =
-                    std::min(candidates.size(), kMaxAmbiguousPaths);
-                ambiguous_paths.reserve(shown);
-                for (size_t i = 0; i < shown; ++i) {
-                    ambiguous_paths.push_back(candidates[i].first);
-                }
-            }
+            ambiguous_paths = std::move(choice->ambiguous);
+            ambiguous_total = choice->ambiguous_total;
         }
     }
 
@@ -1005,44 +906,15 @@ ToolResult handle_browse_file(const nlohmann::json& params,
 
     // Optional stats
     if (params.value("show_stats", false)) {
-        int func_count = 0;
-        int type_count = 0;
-        int exported_count = 0;
-        int total_complexity = 0;
-        int complexity_count = 0;
-        int max_complexity = 0;
-
-        for (const auto& sym : symbols) {
-            if (!sym) continue;
-            if (sym->is_exported) ++exported_count;
-            if (sym->symbol.type == SymbolType::Function ||
-                sym->symbol.type == SymbolType::Method) {
-                ++func_count;
-                if (sym->complexity > 0) {
-                    total_complexity += sym->complexity;
-                    ++complexity_count;
-                    if (sym->complexity > max_complexity)
-                        max_complexity = sym->complexity;
-                }
-            } else if (sym->symbol.type == SymbolType::Type ||
-                       sym->symbol.type == SymbolType::Struct ||
-                       sym->symbol.type == SymbolType::Interface ||
-                       sym->symbol.type == SymbolType::Class ||
-                       sym->symbol.type == SymbolType::Enum) {
-                ++type_count;
-            }
-        }
-
+        const FileOutlineStats counts = file_outline_stats(symbols);
         nlohmann::json stats;
-        stats["symbol_count"] = static_cast<int>(symbols.size());
-        stats["function_count"] = func_count;
-        stats["type_count"] = type_count;
-        stats["exported_count"] = exported_count;
-        stats["max_complexity"] = max_complexity;
-        if (complexity_count > 0) {
-            stats["avg_complexity"] =
-                static_cast<double>(total_complexity) /
-                static_cast<double>(complexity_count);
+        stats["symbol_count"] = counts.symbols;
+        stats["function_count"] = counts.functions;
+        stats["type_count"] = counts.types;
+        stats["exported_count"] = counts.exported;
+        stats["max_complexity"] = counts.max_complexity;
+        if (counts.avg_complexity) {
+            stats["avg_complexity"] = *counts.avg_complexity;
         }
         response["stats"] = std::move(stats);
     }
