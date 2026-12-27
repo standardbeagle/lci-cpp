@@ -148,6 +148,9 @@ class UnifiedExtractor {
     // Returns true if the node type represents a function definition.
     static bool is_function_node(std::string_view node_type);
 
+    // Returns true if variables inside the node are local to it.
+    static bool is_local_owner_node(std::string_view node_type);
+
     // Returns true if the node type represents a loop construct.
     static bool is_loop_node(std::string_view node_type);
 
@@ -192,6 +195,7 @@ class UnifiedExtractor {
     /// scan_declared_visibility adjusted for Rust (no pub = private; mod
     /// tests = private test scaffolding).
     SymbolVisibility effective_visibility(TSNode node);
+    SymbolVisibility csharp_default_visibility(TSNode node);
     /// Rust: item under `mod tests` or carrying #[cfg(test)].
     bool is_rust_test_scaffold(TSNode node);
     /// A function_definition directly in a class body (Python def in a
@@ -258,6 +262,7 @@ class UnifiedExtractor {
     void extract_csharp_property(TSNode node);
     void extract_using_directive(TSNode node);
     void extract_delegate(TSNode node);
+    void extract_csharp_declarators(TSNode node, SymbolType type);
     void extract_event(TSNode node);
     void extract_csharp_field(TSNode node);
     // PHP
@@ -401,6 +406,9 @@ class UnifiedExtractor {
     // far inside an 8 MiB stack at visit_node's frame size.
     static constexpr int kMaxVisitDepth = 512;
     int visit_depth_{};
+    // Open is_local_owner_node nodes: a variable found while it is above
+    // zero is local to a function.
+    int function_body_depth_{};
     bool depth_limit_hit_{};
 
     // Side-effect sink (optional). When set, the tree walk drives the

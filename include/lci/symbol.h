@@ -39,6 +39,10 @@ struct Symbol {
     // implementation — complexity/purity population counts skip it so the
     // denominators keep meaning "functions with bodies".
     bool declaration_only{};
+    // Variable or constant (parameters included) that lives inside a function,
+    // method, accessor or lambda. Never API, and left out of a file's outline
+    // unless asked for. Fits the same tail padding.
+    bool is_local{};
 };
 
 /// A struct/class field's declared type: owner type -> field name -> bare

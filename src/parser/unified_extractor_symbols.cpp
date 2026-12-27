@@ -184,7 +184,51 @@ SymbolVisibility UnifiedExtractor::effective_visibility(TSNode node) {
         if (is_rust_test_scaffold(node)) return SymbolVisibility::Private;
         if (v == SymbolVisibility::Default) return SymbolVisibility::Private;
     }
+    if (lang_ == LangId::CSharp && v == SymbolVisibility::Default)
+        return csharp_default_visibility(node);
     return v;
+}
+
+// What C# gives a declaration that names no access modifier: a member of an
+// interface is public, any other member (nested types included) is private,
+// a type outside of a type is internal. Default when the source of this node
+// does not settle it: a `partial` type or member may name its modifier in
+// another part, and an explicit interface implementation is callable through
+// the interface.
+SymbolVisibility UnifiedExtractor::csharp_default_visibility(TSNode node) {
+    const std::string_view type = get_node_type(node);
+    const bool is_type =
+        type == "class_declaration" || type == "struct_declaration" ||
+        type == "interface_declaration" || type == "enum_declaration" ||
+        type == "record_declaration" ||
+        type == "record_struct_declaration" || type == "delegate_declaration";
+    if (!is_type && type != "field_declaration" &&
+        type != "event_field_declaration" && type != "event_declaration" &&
+        type != "property_declaration" && type != "indexer_declaration" &&
+        type != "method_declaration" && type != "constructor_declaration") {
+        return SymbolVisibility::Default;
+    }
+    const uint32_t count = ts_node_named_child_count(node);
+    for (uint32_t i = 0; i < count; ++i) {
+        TSNode child = ts_node_named_child(node, i);
+        const std::string_view ct = get_node_type(child);
+        if (ct == "explicit_interface_specifier" ||
+            (ct == "modifier" && node_text(child) == "partial")) {
+            return SymbolVisibility::Default;
+        }
+    }
+    TSNode list = ts_node_parent(node);
+    if (!ts_node_is_null(list) && get_node_type(list) == "declaration_list") {
+        TSNode owner = ts_node_parent(list);
+        const std::string_view ot =
+            ts_node_is_null(owner) ? std::string_view{} : get_node_type(owner);
+        if (ot == "interface_declaration") return SymbolVisibility::Public;
+        if (ot == "class_declaration" || ot == "struct_declaration" ||
+            ot == "record_declaration" || ot == "record_struct_declaration") {
+            return SymbolVisibility::Private;
+        }
+    }
+    return is_type ? SymbolVisibility::Internal : SymbolVisibility::Default;
 }
 
 // Declared visibility from modifier children (PHP visibility_modifier, C#/
