@@ -590,6 +590,29 @@ TEST_F(AnswerCompletenessTest, CallersWithoutAnySiteStillSaysNone) {
     EXPECT_EQ(callers("MoveProcess")["summary"], "0 callers, 0 call sites");
 }
 
+TEST_F(AnswerCompletenessTest, AUseCountsOnceAndADeclarationIsNoUse) {
+    write("a.py",
+          "LIMIT = 3\n\n\ndef load(size):\n    return size\n\n\n"
+          "def run():\n    load(LIMIT)\n    return load(size=1)\n");
+    write("a.go",
+          "package a\n\ntype Store struct{ Size int }\n\n"
+          "func Fill(s Store) int {\n\treturn s.Size\n}\n\n"
+          "func Both() int {\n\ts := Store{}\n\treturn Fill(s) + Fill(s)\n}\n");
+    write("a.ts",
+          "export function area(w: number) { return w; }\n"
+          "export function twice() { return area(1) + area(2); }\n");
+    index();
+    auto snap = index_->ref_tracker().pin();
+    const std::map<std::string, int> uses = {
+        {"load", 2}, {"LIMIT", 1}, {"Fill", 2}, {"Store", 2}, {"area", 2}};
+    for (const auto& [name, count] : uses) {
+        const auto found = snap->find_symbols_by_name(name);
+        ASSERT_EQ(found.size(), 1u) << name;
+        EXPECT_EQ(static_cast<int>(found[0]->incoming_ref_count), count)
+            << name;
+    }
+}
+
 TEST_F(AnswerCompletenessTest, CallersAndInspectSayHowManyLinesHoldTheName) {
     // Line 3 uses the function as a value and calls nothing.
     write("a.go",

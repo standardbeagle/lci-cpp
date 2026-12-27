@@ -5,11 +5,10 @@
     {
       "complexity": 1,
       "file": "${CORPUS}/mux.go",
-      "incoming_refs": 1,
       "is_exported": true,
       "line": 11,
       "name": "Register",
-      "outgoing_refs": 5,
+      "outgoing_refs": 3,
       "parameter_count": 2,
       "receiver_type": "Mux",
       "type": "method"
@@ -17,11 +16,10 @@
     {
       "complexity": 1,
       "file": "${CORPUS}/mux.go",
-      "incoming_refs": 1,
       "is_exported": true,
       "line": 7,
       "name": "ServeHTTP",
-      "outgoing_refs": 6,
+      "outgoing_refs": 4,
       "parameter_count": 1,
       "receiver_type": "Mux",
       "type": "method"
