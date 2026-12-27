@@ -62,7 +62,7 @@ lci search "myFunction"
 # Toolchain: GCC 13+ or Clang 17+, CMake 3.27+, vcpkg, Ninja
 cmake --preset release \
   -DCMAKE_TOOLCHAIN_FILE=$VCPKG_ROOT/scripts/buildsystems/vcpkg.cmake
-cmake --build build/release --parallel
+cmake --build build/release --parallel $(nproc)
 ./build/release/src/lci --version
 
 # Install + package
@@ -169,21 +169,31 @@ Python, Rust, C#, PHP, Zig, and C/C++.
 ## Testing
 
 ```sh
-cmake --build build/release --parallel
+cmake --build build/release --parallel $(nproc)
 ctest --preset release --parallel $(nproc)
 ```
 
 The preset excludes the separately gated benchmark target. Run
 `./build/release/tests/lci_benchmarks` explicitly for performance checks.
-CI gates the synthetic suite against
-`tests/benchmarks/baseline/linux-x64.json` via `scripts/bench_gate.py`
-(fails on >1.5x regression); regenerate the baseline on the benchmark
-runner with `scripts/bench_gate.py --update` when benchmarks change.
+CI builds and runs the synthetic suite of three commits in the same job:
+the new one, the previous one on main and the last release.
+`scripts/bench_compare.py` runs them in alternating rounds and fails when a
+benchmark takes more than 1.5 times as long as in either of the other two,
+by the median of the rounds. A slowdown beyond that stays red until it is
+fixed or released. A benchmark that the last release doesn't have is
+compared with the previous commit only, with a warning, until the next
+release.
+
+The times in `tests/benchmarks/baseline/linux-x64.json` come from another
+day and are only reported. Its list of names is enforced: a new, renamed or
+deleted benchmark changes that file in the same commit
+(`scripts/bench_gate.py --update` on the benchmark runner).
+
 The gate only judges a quiet machine: when the runner's 1-minute load
-average before the run exceeds `--max-load` (default 2.0), it prints the
-numbers, reports SKIPPED with a workflow warning, and exits 0 without
+average before the first round exceeds `--max-load` (default 2.0), it prints
+the numbers, reports SKIPPED with a workflow warning, and exits 0 without
 enforcing anything. A green benchmark job is therefore not evidence of no
-regression unless its log says `bench_gate: OK`.
+regression unless its log says `bench_compare: OK`.
 
 The suite covers unit tests, integration tests (bundled per-binary for
 in-process cache amortization), real-project tests (chi, fastapi, trpc,
@@ -209,7 +219,7 @@ and skip cleanly when corpora are absent.
 |---------|-------|
 | C++ binary install | TGZ / DEB / RPM via CPack |
 | MCP server | 15 tools, all engine-backed |
-| Performance | synthetic benchmark suite gated in CI (fails on >1.5x regression vs stored baseline); real-project benches run locally |
+| Performance | synthetic benchmark suite gated in CI (fails when >1.5x slower than the previous commit or the last release); real-project benches run locally |
 
 ## License
 
