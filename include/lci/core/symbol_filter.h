@@ -32,6 +32,9 @@ struct SymbolFilter {
 /// does not depend on the hash order of the index; the others are reported.
 struct FileChoice {
     FileID id{};
+    /// As the candidate gave it. Looking the id up again can find nothing
+    /// when the file is indexed anew in between.
+    std::string path;
     /// The first candidates in order, the chosen one included. Empty when
     /// there is only one.
     std::vector<std::string> ambiguous;

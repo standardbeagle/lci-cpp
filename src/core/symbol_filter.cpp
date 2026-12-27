@@ -46,6 +46,7 @@ std::optional<FileChoice> choose_file(std::vector<FileCandidate> candidates) {
               });
     FileChoice out;
     out.id = candidates.front().id;
+    out.path = candidates.front().path;
     if (candidates.size() == 1) return out;
     out.ambiguous_total = candidates.size();
     const size_t shown = std::min(candidates.size(), kMaxAmbiguousPaths);

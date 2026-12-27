@@ -601,7 +601,7 @@ void IndexServer::handle_browse_file(const httplib::Request& req,
         }
         if (auto choice = choose_file(std::move(candidates))) {
             target_fid = choice->id;
-            target_path = indexer_->get_file_path(target_fid);
+            target_path = std::move(choice->path);
             found = true;
             ambiguous_paths = std::move(choice->ambiguous);
             ambiguous_total = choice->ambiguous_total;
