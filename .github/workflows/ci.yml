@@ -372,6 +372,9 @@ jobs:
 
       # efsw 1.4.1 aborted here when a watcher stopped (exit 134).
       - name: Test (unit suite)
+        # Takes about two minutes. A hung test must fail this step with its name
+        # in the log, not consume the job's whole ceiling.
+        timeout-minutes: 20
         run: ./build/release/tests/lci_tests
 
   # ---------------------------------------------------------------------------
