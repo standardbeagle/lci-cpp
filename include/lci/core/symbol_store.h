@@ -96,6 +96,12 @@ class SymbolStore {
     /// Returns symbols matching a name.
     std::span<const SymbolID> get_symbols_by_name(std::string_view name) const;
 
+    /// Returns the C++ members defined out of line whose last name is `name`:
+    /// "Type::name" is stored whole, and get_symbols_by_name finds it only by
+    /// the whole name.
+    std::span<const SymbolID> get_members_by_last_name(
+        std::string_view name) const;
+
     /// Returns entry-point symbols (exported functions/methods).
     std::vector<SymbolID> get_entry_points() const;
 
@@ -115,6 +121,8 @@ class SymbolStore {
 
     absl::flat_hash_map<FileID, std::vector<SymbolID>> symbols_by_file_;
     absl::flat_hash_map<std::string, std::vector<SymbolID>> symbols_by_name_;
+    absl::flat_hash_map<std::string, std::vector<SymbolID>>
+        members_by_last_name_;
 
     SymbolStoreStats stats_{};
 

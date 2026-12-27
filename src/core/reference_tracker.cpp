@@ -240,18 +240,11 @@ bool call_site_less(const ReferenceTracker::Snapshot::CallSite& a,
 }  // namespace
 
 std::vector<ReferenceTracker::Snapshot::SymbolHandle>
-ReferenceTracker::Snapshot::find_callables_by_last_name(
+ReferenceTracker::Snapshot::find_callables_by_name(
     std::string_view name) const {
-    std::vector<SymbolHandle> out;
-    if (name.empty()) return out;
-    symbols.range([&](SymbolID id, const EnhancedSymbol& s) {
-        const std::string_view full = s.symbol.name;
-        if (!full.ends_with(name) || !is_callable_definition(s.symbol.type))
-            return true;
-        const std::string_view head = full.substr(0, full.size() - name.size());
-        if (!head.empty() && !head.ends_with("::")) return true;
-        if (auto h = get_enhanced_symbol(id)) out.push_back(std::move(h));
-        return true;
+    auto out = find_symbols_by_name(name);
+    std::erase_if(out, [](const SymbolHandle& h) {
+        return !is_callable_definition(h->symbol.type);
     });
     return out;
 }
@@ -264,18 +257,7 @@ ReferenceTracker::Snapshot::collect_callers(std::string_view name) const {
     // Definition candidates: exact name matches that are callable. Resolution
     // already decided targets, so confirmed matching is by target ID.
     absl::flat_hash_set<SymbolID> def_ids;
-    // C++ out-of-line member definitions are stored QUALIFIED
-    // (MasterIndex::update_file), so a bare name needs a walk over all symbols
-    // to find them. An exact match elsewhere does not make them fewer: one
-    // class may define the name in its body and another out of line.
-    if (name.find(':') == std::string_view::npos) {
-        out.definitions = find_callables_by_last_name(name);
-    } else {
-        for (auto& h : find_symbols_by_name(name)) {
-            if (is_callable_definition(h->symbol.type))
-                out.definitions.push_back(std::move(h));
-        }
-    }
+    out.definitions = find_callables_by_name(name);
     for (const auto& h : out.definitions) def_ids.insert(h->id);
     std::sort(out.definitions.begin(), out.definitions.end(),
               [](const SymbolHandle& a, const SymbolHandle& b) {
@@ -393,12 +375,15 @@ std::vector<Reference> ReferenceTracker::Snapshot::get_references_by_id(
 
 std::vector<ReferenceTracker::Snapshot::SymbolHandle>
 ReferenceTracker::Snapshot::find_symbols_by_name(std::string_view name) const {
-    auto ids = symbols.get_symbols_by_name(name);
+    const auto exact = symbols.get_symbols_by_name(name);
+    const auto members = symbols.get_members_by_last_name(name);
     std::vector<SymbolHandle> result;
-    result.reserve(ids.size());
-    for (SymbolID id : ids) {
-        if (const auto* s = symbols.get(id)) {
-            result.emplace_back(shared_from_this(), s);
+    result.reserve(exact.size() + members.size());
+    for (const auto ids : {exact, members}) {
+        for (SymbolID id : ids) {
+            if (const auto* s = symbols.get(id)) {
+                result.emplace_back(shared_from_this(), s);
+            }
         }
     }
     return result;
