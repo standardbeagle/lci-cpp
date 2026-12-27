@@ -429,6 +429,51 @@ TEST_F(AnswerCompletenessTest, AConstructorIsCountedWithItsType) {
     EXPECT_EQ(report["dynamic_certainty"], "probable") << report.dump(2);
 }
 
+TEST_F(AnswerCompletenessTest, CppMethodsOfOtherClassesShareTheName) {
+    // An untyped x->clear() may mean any of them, in the class body or out of
+    // it, however the question names the method.
+    write("a.cpp",
+          "struct A { void clear(); };\nvoid A::clear() { }\n"
+          "struct B { void clear(); };\nvoid B::clear() { }\n"
+          "struct C { void wipe(); };\nvoid C::wipe() { }\n"
+          "struct D { void reset() { } };\n"
+          "struct E { void reset(); };\nvoid E::reset() { }\n"
+          "void go(A* x, C* y, D* z) {\n"
+          "  x->clear();\n  y->wipe();\n  z->reset();\n}\n");
+    index();
+    for (const char* name : {"A::clear", "clear", "E::reset", "reset"}) {
+        auto report = callers(name);
+        EXPECT_EQ(report["dynamic_certainty"], "possible")
+            << name << "\n" << report.dump(2);
+    }
+    EXPECT_EQ(callers("reset")["definitions"].size(), 2u);
+    for (const char* name : {"C::wipe", "wipe"}) {
+        auto report = callers(name);
+        EXPECT_EQ(report["dynamic_certainty"], "probable")
+            << name << "\n" << report.dump(2);
+    }
+}
+
+TEST_F(AnswerCompletenessTest, ANativeMethodIsAnImplementation) {
+    write("A.java",
+          "class A {\n\t@Deprecated\n\tnative void runJava();\n"
+          "  void first() { find().runJava(); }\n}\n"
+          "abstract class B {\n"
+          "  @SuppressWarnings(\"use native code\") abstract void goJava();\n"
+          "}\n"
+          "class C extends B {\n  void goJava() { }\n"
+          "  void second() { find().goJava(); }\n}\n");
+    write("a.kt",
+          "class K {\n  @JsName(\"foo\")\n  external fun runKt()\n"
+          "  fun first() { find().runKt() }\n}\n");
+    index();
+    for (const char* name : {"runJava", "goJava", "runKt"}) {
+        auto report = callers(name);
+        EXPECT_EQ(report["dynamic_certainty"], "probable")
+            << name << "\n" << report.dump(2);
+    }
+}
+
 TEST_F(AnswerCompletenessTest, InspectCountsCallsOfItsOwnLanguage) {
     write("Service.cs",
           "public class Service\n{\n    public void Save() { }\n}\n");

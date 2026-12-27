@@ -239,8 +239,26 @@ bool call_site_less(const ReferenceTracker::Snapshot::CallSite& a,
 
 }  // namespace
 
+std::vector<ReferenceTracker::Snapshot::SymbolHandle>
+ReferenceTracker::Snapshot::find_callables_by_last_name(
+    std::string_view name) const {
+    std::vector<SymbolHandle> out;
+    if (name.empty()) return out;
+    symbols.range([&](SymbolID id, const EnhancedSymbol& s) {
+        const std::string_view full = s.symbol.name;
+        if (!full.ends_with(name) || !is_callable_definition(s.symbol.type))
+            return true;
+        const std::string_view head = full.substr(0, full.size() - name.size());
+        if (!head.empty() && !head.ends_with("::")) return true;
+        if (auto h = get_enhanced_symbol(id)) out.push_back(std::move(h));
+        return true;
+    });
+    return out;
+}
+
 ReferenceTracker::Snapshot::CallersResult
-ReferenceTracker::Snapshot::collect_callers(std::string_view name) const {
+ReferenceTracker::Snapshot::collect_callers(std::string_view name,
+                                            bool with_out_of_line) const {
     CallersResult out;
     if (name.empty()) return out;
 
@@ -256,21 +274,10 @@ ReferenceTracker::Snapshot::collect_callers(std::string_view name) const {
     // (MasterIndex::update_file), so a bare-name lookup finds nothing.
     // Fall back to a "::name" suffix scan over the store — callers/inspect
     // query paths only, never /search.
-    if (out.definitions.empty() && name.find(':') == std::string_view::npos) {
-        const std::string suffix = "::" + std::string(name);
-        symbols.range([&](SymbolID id, const EnhancedSymbol& s) {
-            if (is_callable_definition(s.symbol.type) &&
-                s.symbol.name.size() > suffix.size() &&
-                std::string_view(s.symbol.name)
-                        .substr(s.symbol.name.size() - suffix.size()) ==
-                    suffix) {
-                if (auto h = get_enhanced_symbol(id)) {
-                    def_ids.insert(id);
-                    out.definitions.push_back(std::move(h));
-                }
-            }
-            return true;
-        });
+    if ((out.definitions.empty() || with_out_of_line) &&
+        name.find(':') == std::string_view::npos) {
+        out.definitions = find_callables_by_last_name(name);
+        for (const auto& h : out.definitions) def_ids.insert(h->id);
     }
     std::sort(out.definitions.begin(), out.definitions.end(),
               [](const SymbolHandle& a, const SymbolHandle& b) {
