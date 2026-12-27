@@ -7,12 +7,15 @@
 #include <ctime>
 #include <filesystem>
 #include <functional>
+#include <map>
 #include <thread>
 
 #if defined(__GLIBC__)
 #include <malloc.h>
 #endif
 
+#include <lci/core/callers_report.h>
+#include <lci/core/file_outline.h>
 #include <lci/core/reference_tracker.h>
 #include <lci/core/text.h>
 #include <lci/pagination.h>
@@ -552,7 +555,8 @@ void IndexServer::handle_browse_file(const httplib::Request& req,
     }
 
     std::optional<int> file_id_raw;
-    std::string file_str, kind_str;
+    std::string file_str, kind_str, sort_key;
+    bool include_locals = false;
     std::optional<bool> exported_filter;
     int max_results = 100;
     bool show_imports = false, show_stats = false;
@@ -568,6 +572,10 @@ void IndexServer::handle_browse_file(const httplib::Request& req,
                                                  exported_filter,
                                                  decode_error) ||
         !server_request::optional_field(body, "max", max_results,
+                                        decode_error) ||
+        !server_request::optional_string(body, "sort", sort_key,
+                                         decode_error) ||
+        !server_request::optional_field(body, "locals", include_locals,
                                         decode_error) ||
         !server_request::optional_field(body, "show_imports", show_imports,
                                         decode_error) ||
@@ -634,22 +642,22 @@ void IndexServer::handle_browse_file(const httplib::Request& req,
         return;
     }
 
-    auto kinds = parse_symbol_kinds(kind_str);
     if (max_results <= 0) max_results = 100;
 
     auto rt_snap = indexer_->ref_tracker().pin();
     auto symbols = rt_snap->get_file_enhanced_symbols(target_fid);
 
+    FileOutlineQuery query;
+    query.kinds = parse_symbol_kinds(kind_str);
+    query.exported = exported_filter;
+    query.include_locals = include_locals;
+    query.sort = sort_key;
+    const FileOutline outline = build_file_outline(symbols, query);
+    const int total = static_cast<int>(outline.symbols.size());
+
     nlohmann::json entries = nlohmann::json::array();
-    int total = 0;
-    for (const auto& sym : symbols) {
-        if (!kind_matches(sym->symbol.type, kinds)) continue;
-        if (exported_filter.has_value() &&
-            *exported_filter != sym->is_exported) {
-            continue;
-        }
-        ++total;
-        if (static_cast<int>(entries.size()) >= max_results) continue;
+    for (const EnhancedSymbol* sym : outline.symbols) {
+        if (static_cast<int>(entries.size()) >= max_results) break;
 
         // Same omitempty treatment as /list-symbols so HTTP browse-file
         // shape matches Go's reference encoder field-for-field. Go's
@@ -693,6 +701,11 @@ void IndexServer::handle_browse_file(const httplib::Request& req,
     j["file"]["language"] = language_from_path(target_path);
     j["symbols"] = entries;
     j["total"] = total;
+    j["showing"] = static_cast<int>(entries.size());
+    j["has_more"] = static_cast<int>(entries.size()) < total;
+    if (outline.locals_left_out > 0) {
+        j["locals_left_out"] = outline.locals_left_out;
+    }
     if (!ambiguous_paths.empty()) {
         j["ambiguous"] = std::move(ambiguous_paths);
         j["ambiguous_total"] = ambiguous_total;

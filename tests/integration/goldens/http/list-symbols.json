@@ -43,7 +43,7 @@
     },
     {
       "file": "${CORPUS}/c.cpp",
-      "is_exported": true,
+      "is_exported": false,
       "line": 1,
       "name": "a",
       "type": "variable"

@@ -402,6 +402,7 @@ std::optional<nlohmann::json> Client::browse_file(
     if (!req.sort.empty()) body["sort"] = req.sort;
     if (req.max > 0) body["max"] = req.max;
     if (!req.include.empty()) body["include"] = req.include;
+    if (req.locals) body["locals"] = true;
     if (req.show_imports) body["show_imports"] = true;
     if (req.show_stats) body["show_stats"] = true;
 

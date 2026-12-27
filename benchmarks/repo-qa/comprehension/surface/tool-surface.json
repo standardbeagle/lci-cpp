@@ -34,8 +34,12 @@
             "description": "Filter by symbol kinds (same as list_symbols)",
             "type": "string"
           },
+          "locals": {
+            "description": "Include variables and parameters inside functions (default: false; locals_left_out counts them)",
+            "type": "boolean"
+          },
           "max": {
-            "description": "Max symbols (default: 100)",
+            "description": "Max symbols (default: 100); has_more and more_hint say when some are left out",
             "type": "integer"
           },
           "path": {
