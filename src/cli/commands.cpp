@@ -819,7 +819,7 @@ int run_tree(const GlobalFlags& flags, const std::string& function_name,
 
 // -- list command -------------------------------------------------------------
 
-int run_list(const GlobalFlags& flags, bool verbose) {
+int run_list(const GlobalFlags& flags, bool verbose, bool left_out) {
     Config cfg;
     if (std::string err = load_config_with_overrides(flags, cfg); !err.empty()) {
         std::cerr << "Error: " << err << "\n";
@@ -843,11 +843,20 @@ int run_list(const GlobalFlags& flags, bool verbose) {
         std::cerr << "Error: " << scan_result.error << "\n";
         return 1;
     }
+    scanner.leave_out_binary_content(scan_result);
     if (scan_result.skipped_files > 0) {
         std::fprintf(stderr,
                      "Warning: corpus budget reached — %d lower-priority "
                      "files omitted from this listing\n",
                      scan_result.skipped_files);
+    }
+    if (left_out) {
+        for (const auto& entry : scan_result.left_out) {
+            std::printf("%s\t%.*s\n", entry.path.c_str(),
+                        static_cast<int>(entry.reason.size()),
+                        entry.reason.data());
+        }
+        return 0;
     }
     auto tasks = std::move(scan_result.tasks);
 
@@ -872,6 +881,23 @@ int run_list(const GlobalFlags& flags, bool verbose) {
     if (!verbose) {
         std::fprintf(stderr, "\nTotal: %zu files would be indexed\n",
                      tasks.size());
+    }
+    if (!scan_result.left_out.empty()) {
+        struct Count {
+            int folders{};
+            int files{};
+        };
+        std::map<std::string_view, Count> by_reason;
+        for (const auto& entry : scan_result.left_out) {
+            Count& count = by_reason[entry.reason];
+            ++(entry.path.ends_with('/') ? count.folders : count.files);
+        }
+        std::fprintf(stderr, "Left out (lci list --left-out names them):\n");
+        for (const auto& [reason, count] : by_reason) {
+            std::fprintf(stderr, "  %.*s: %d folders, %d files\n",
+                         static_cast<int>(reason.size()), reason.data(),
+                         count.folders, count.files);
+        }
     }
     return 0;
 }
