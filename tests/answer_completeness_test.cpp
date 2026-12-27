@@ -19,6 +19,7 @@
 #include <lci/core/reference_tracker.h>
 #include <lci/core/symbol_filter.h>
 #include <lci/indexing/master_index.h>
+#include <lci/mcp/handlers_core.h>
 #include <lci/mcp/handlers_explore.h>
 
 #include "unique_temp.h"
@@ -601,6 +602,27 @@ TEST_F(AnswerCompletenessTest, CallersWithoutAnySiteStillSaysNone) {
     write("LayoutService.cs", kLayoutService);
     index();
     EXPECT_EQ(callers("MoveProcess")["summary"], "0 callers, 0 call sites");
+}
+
+TEST_F(AnswerCompletenessTest, ACppMemberIsFoundByItsBareName) {
+    write("a.cc",
+          "namespace n {\nvoid Log::Open() {}\nvoid Store::Open() {}\n"
+          "void Store::Close() {}\n}\n");
+    index();
+    const auto lines = [](const nlohmann::json& found) {
+        std::set<int> out;
+        for (const auto& s : found) out.insert(s["line"].get<int>());
+        return out;
+    };
+    auto result = mcp::handle_inspect_symbol({{"name", "Open"}}, *index_);
+    ASSERT_FALSE(result.is_error) << result.text;
+    EXPECT_EQ(lines(nlohmann::json::parse(result.text)["symbols"]),
+              (std::set<int>{2, 3}));
+
+    result = mcp::handle_get_context({{"name", "Close"}}, *index_);
+    ASSERT_FALSE(result.is_error) << result.text;
+    EXPECT_EQ(lines(nlohmann::json::parse(result.text)["contexts"]),
+              (std::set<int>{4}));
 }
 
 }  // namespace
