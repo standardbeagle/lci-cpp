@@ -6,9 +6,10 @@ on:
   push:
     # Main's run saves the caches: a pull request reads main's, never another one's.
     branches: [main]
-    paths-ignore: ["**/*.md", "docs/**", ".gitignore"]
+    # Texts don't reach a test, but for the tool reference and the fixtures.
+    paths: &code ["**", "!**/*.md", "!docs/**", "!.gitignore", "docs/TOOLS.md", "tests/**/*.md"]
   pull_request:
-    paths-ignore: ["**/*.md", "docs/**", ".gitignore"]
+    paths: *code
 
 permissions:
   contents: read

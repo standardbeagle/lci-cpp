@@ -276,7 +276,8 @@ jobs:
       - name: Upload lci.exe
         uses: actions/upload-artifact@v4
         with:
-          name: lci-windows-amd64
+          # Not the name release-build.yml uses: a merge can run both, and a run takes a name once.
+          name: lci-windows-amd64-suite
           path: dist/lci.exe
           retention-days: 14
           if-no-files-found: error
