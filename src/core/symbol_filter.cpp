@@ -68,7 +68,8 @@ std::vector<SymbolType> parse_symbol_kinds(std::string_view list,
         std::string word = text::ascii_lower(list.substr(0, comma));
         list = comma == std::string_view::npos ? std::string_view{}
                                                : list.substr(comma + 1);
-        std::erase(word, ' ');
+        word.erase(0, word.find_first_not_of(" \t"));
+        word.erase(word.find_last_not_of(" \t") + 1);
         if (word.empty() || add(word)) continue;
         error = "unknown symbol kind '" + word + "'. Known kinds: all";
         for (int i = 0; i < kSymbolTypeCount; ++i) {
