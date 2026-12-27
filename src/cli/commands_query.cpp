@@ -710,11 +710,12 @@ namespace {
 void print_browse_left_out(const nlohmann::json& result,
                            const std::string& file_path,
                            const std::string& kind, bool exported,
-                           const std::string& sort) {
+                           const std::string& sort, bool show_locals) {
     std::string command = "lci browse '" + file_path + "'";
     if (!kind.empty()) command += " --kind " + kind;
     if (exported) command += " --exported";
     if (!sort.empty() && sort != "line") command += " --sort " + sort;
+    if (show_locals) command += " --locals";
 
     const int total = result.value("total", 0);
     const int left_out = total - static_cast<int>(result["symbols"].size());
@@ -824,7 +825,8 @@ int run_browse(const GlobalFlags& flags, const std::string& file_path,
                         sym.value("type", "").c_str(), sig.c_str(),
                         exp_str.c_str());
         }
-        print_browse_left_out(*result, file_path, kind, exported, sort);
+        print_browse_left_out(*result, file_path, kind, exported, sort,
+                              show_locals);
     }
 
     return 0;

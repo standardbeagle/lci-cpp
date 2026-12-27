@@ -3697,6 +3697,15 @@ TEST(CommandsTextTest, BrowseNamesWhatItLeftOutAndTheCommandForIt) {
         << out;
     EXPECT_EQ(out.find("f109"), std::string::npos) << out;
 
+    // Asked with the locals, the command keeps them.
+    ASSERT_TRUE(run_lci_search(
+        lci_bin, root,
+        {lci_bin.string(), "browse", "alpha.cpp", "--locals"}, out));
+    EXPECT_NE(out.find("12 of 112 symbols not shown; all of them: lci browse "
+                       "'alpha.cpp' --locals --max 112"),
+              std::string::npos)
+        << out;
+
     // The command it names gives the rest.
     ASSERT_TRUE(run_lci_search(lci_bin, root,
                                {lci_bin.string(), "browse", "alpha.cpp",
