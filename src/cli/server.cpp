@@ -129,6 +129,39 @@ int index_stall_timeout_sec(const Config& cfg) {
                : 30;
 }
 
+// A root in the form two spellings of it share. One that cannot be resolved
+// (no permission, say) is compared as it is written.
+fs::path comparable_root(const std::string& root) {
+    std::error_code ec;
+    auto path = fs::weakly_canonical(root, ec);
+    if (ec) path = fs::path(root).lexically_normal();
+    if (!path.has_filename() && path != path.root_path()) {
+        path = path.parent_path();  // drop a trailing separator
+    }
+    return path;
+}
+
+// False if `served`, the root a server reports in /ping, is another project
+// than `wanted`. The address alone does not say it: the socket name is a 32-bit
+// hash of the root, on Windows one of 1,000 ports, so two roots can share one.
+// Binaries that predate the field report no root and are trusted.
+bool serves_root(const std::string& served, const std::string& wanted) {
+    return served.empty() || comparable_root(served) == comparable_root(wanted);
+}
+
+// The address of the live server that registered itself for `root`, or empty.
+// The server on that address must say so itself: an entry whose server died can
+// name an address that another root's server has taken since.
+std::string registered_address_for_root(const std::string& root) {
+    for (const auto& inst : list_server_instances(instance_registry_dir())) {
+        if (inst.root.empty() || !serves_root(inst.root, root)) continue;
+        std::string ping_err;
+        const auto ping = Client(inst.address).ping(ping_err);
+        if (ping && serves_root(ping->root, root)) return inst.address;
+    }
+    return {};
+}
+
 // A live server can still be building its index: another command started it
 // a moment ago, or `lci server --daemon` did. A caller that needs the index
 // waits for it the way a caller that starts the server does, instead of
@@ -169,42 +202,22 @@ std::unique_ptr<Client> ensure_server_running(const Config& cfg,
         std::string ping_err;
         auto ping = client->ping(ping_err);
 
-        // Wrong-root guard: the socket name is a 31-hash of the project
-        // root (a 1000-slot port window on Windows), so two roots can
-        // collide on one address. A collision used to be silent — every
-        // command searched the OTHER project. /ping now reports the root
-        // the server actually serves; on mismatch, find OUR server through
-        // the instance registry (each server records its real address
-        // there), and fail loudly if it has none. Old binaries omit the
-        // field (empty root) and keep the previous trust-the-address
-        // behaviour.
-        if (ping && !ping->root.empty()) {
-            std::error_code ec_want, ec_got;
-            auto wanted = std::filesystem::weakly_canonical(cfg.project.root,
-                                                            ec_want);
-            auto got =
-                std::filesystem::weakly_canonical(ping->root, ec_got);
-            if (!ec_want && !ec_got && wanted != got) {
-                for (const auto& inst :
-                     list_server_instances(instance_registry_dir())) {
-                    if (inst.root.empty()) continue;
-                    std::error_code ec_inst;
-                    if (std::filesystem::weakly_canonical(inst.root,
-                                                          ec_inst) != wanted)
-                        continue;
-                    auto candidate = std::make_unique<Client>(inst.address);
-                    if (candidate->is_server_running()) {
-                        return await_index(std::move(candidate), cfg, wait,
-                                           error);
-                    }
-                }
-                error = "socket address collision: the server at " +
-                        socket_path + " serves root '" + ping->root +
-                        "', not '" + cfg.project.root +
-                        "', and no registered server for this root is "
-                        "running";
-                return nullptr;
+        // Wrong-root guard: a collision used to be silent, and every command
+        // searched the OTHER project. Find OUR server through the instance
+        // registry (each server records its real address there), and fail
+        // loudly if it has none.
+        if (ping && !serves_root(ping->root, cfg.project.root)) {
+            const std::string own =
+                registered_address_for_root(cfg.project.root);
+            if (!own.empty()) {
+                return await_index(std::make_unique<Client>(own), cfg, wait,
+                                   error);
             }
+            error = "socket address collision: the server at " + socket_path +
+                    " serves root '" + ping->root + "', not '" +
+                    cfg.project.root +
+                    "', and no registered server for this root is running";
+            return nullptr;
         }
 
         if (other_build == OtherBuild::Restart && ping &&
@@ -358,7 +371,11 @@ int run_server(const GlobalFlags& flags, bool daemon, bool foreground) {
                 ping && !ping->root.empty() ? ping->root : cfg.project.root;
             std::cerr << "Error: an index server is already serving "
                       << served << " (socket " << socket_path
-                      << "); use 'lci shutdown' to stop it first\n";
+                      << "); use 'lci shutdown"
+                      << (serves_root(served, cfg.project.root)
+                              ? std::string()
+                              : " -r " + served)
+                      << "' to stop it first\n";
             return 1;
         }
     }
@@ -500,35 +517,25 @@ int run_shutdown(const GlobalFlags& flags, bool force) {
     std::string socket_path = get_socket_path_for_root(cfg.project.root);
     Client client(socket_path);
 
-    if (!client.is_server_running()) {
-        // Path-derivation fallback: a live server for this root can sit on
-        // a different address than the one we derive (root string resolved
-        // differently at its spawn — symlinks, trailing slashes). The
-        // instance registry records the address each server actually bound,
-        // so match by root there before declaring nothing running.
-        std::error_code canon_ec;
-        auto wanted = std::filesystem::weakly_canonical(cfg.project.root,
-                                                        canon_ec);
-        bool found = false;
-        for (const auto& inst :
-             list_server_instances(instance_registry_dir())) {
-            std::error_code ec2;
-            if (inst.root.empty()) continue;
-            if (std::filesystem::weakly_canonical(inst.root, ec2) != wanted)
-                continue;
-            Client candidate(inst.address);
-            if (candidate.is_server_running()) {
-                socket_path = inst.address;
-                client = Client(socket_path);
-                found = true;
-                break;
-            }
-        }
-        if (!found) {
+    std::string ping_err;
+    const auto ping = client.ping(ping_err);
+    if (!ping || !serves_root(ping->root, cfg.project.root)) {
+        // Nothing answers on the address derived from the root, or another
+        // root's server does, which must not be stopped. This root's server
+        // can sit on a different address (root string resolved differently at
+        // its spawn: symlinks, trailing slashes), and the instance registry
+        // records the address each server actually bound.
+        socket_path = registered_address_for_root(cfg.project.root);
+        if (socket_path.empty()) {
             std::cerr << "Error: no server is running for root: "
                       << cfg.project.root << "\n";
+            if (ping) {
+                std::cerr << "The server on this root's address serves "
+                          << ping->root << " and was left running\n";
+            }
             return 1;
         }
+        client = Client(socket_path);
     }
 
     std::printf("Shutting down server for root: %s\n",
