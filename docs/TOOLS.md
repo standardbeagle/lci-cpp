@@ -321,11 +321,16 @@ Symbol outline for a single file, with optional stats.
 | `kind` | string | (empty) | Symbol-kind filter (as `list_symbols`). |
 | `exported` | boolean | (omit) | Export filter. |
 | `sort` | string | `line` | `line`, `name`, `type`, `complexity`, `refs`. |
-| `max` | integer | 100 | Clamped [1, 1000]. |
+| `max` | integer | 100 | Clamped [1, 100000]. |
+| `locals` | boolean | false | Also list variables and parameters inside functions. |
 | `include` | string | `signature,ids` | As `list_symbols`. |
 | `show_stats` | boolean | false | Append file-level stats. |
 
-**Output**: `{file{path,file_id,language}, symbols[], total, stats?}`. `stats`:
+**Output**: `{file{path,file_id,language}, symbols[], total, showing,
+has_more, more_hint?, locals_left_out?, locals_hint?, stats?}`. A cut list says
+so: `total` counts every match, `showing` the listed ones, and `more_hint`
+names the `max` that lists them all. `locals_left_out` counts the matches that
+only `locals=true` lists. `stats`:
 `symbol_count`, `function_count`, `type_count`, `exported_count`,
 `max_complexity`, `avg_complexity` (computed over the whole file, not the
 filtered subset).
@@ -354,9 +359,15 @@ mixed into confirmed callers.
 | `name` | string | — | Required. Exact symbol name. |
 | `max` | integer | 50 | Max caller groups, clamped [1, 1000]. Sets `truncated=true` when the cap is hit. |
 
-**Output**: `{symbol, definitions[], callers[], total_callers,
+**Output**: `{symbol, summary, definitions[], callers[], total_callers,
 total_call_sites, truncated, dynamic_call_sites[]?, dynamic_count?,
-unresolved_call_sites[]?, unresolved_count?}`. `definitions[]`: `name`,
+dynamic_certainty?, unresolved_call_sites[]?, unresolved_count?,
+other_language_call_sites?}`. `summary` is one line that counts every kind of
+site. `total_callers` and `total_call_sites` count confirmed ones only, so 0
+there does not mean unused. `dynamic_certainty` is `probable` when the index
+holds one implementation of the name and `possible` when several share it.
+`other_language_call_sites` counts sites that share only the name with a
+definition in another language; they are not listed. `definitions[]`: `name`,
 `type`, `file_path`, `line`. `callers[]` is grouped by enclosing function
 (file-scope call sites group per file under `caller: "<file scope>"`):
 `caller`, `caller_type` (omitted for file scope), `file_path`, `line`

@@ -422,6 +422,11 @@ void IndexServer::handle_inspect_symbol(const httplib::Request& req,
         include_raw.find("signature") != std::string::npos;
 
     auto& tracker = indexer_->ref_tracker();
+    auto path_of = [&](FileID fid) {
+        return std::string(indexer_->get_file_path(fid));
+    };
+    // Same-named symbols share the counts: one reference scan per name.
+    std::map<std::string, UnattributedCalls, std::less<>> unattributed;
 
     nlohmann::json symbols = nlohmann::json::array();
     for (const auto& sym : matched) {
@@ -459,6 +464,26 @@ void IndexServer::handle_inspect_symbol(const httplib::Request& req,
         }
         if (sym->incoming_ref_count != 0) {
             e["incoming_refs"] = static_cast<int>(sym->incoming_ref_count);
+        }
+        // Calls that no resolved edge carries: without them incoming_refs
+        // reads as "unused" for a method called through an injected field.
+        if (sym->symbol.type == SymbolType::Function ||
+            sym->symbol.type == SymbolType::Method ||
+            sym->symbol.type == SymbolType::Constructor) {
+            auto [it, fresh] = unattributed.try_emplace(sym->symbol.name);
+            if (fresh) {
+                it->second = count_unattributed_calls(
+                    *rt_snap, sym->symbol.name, path_of);
+            }
+            const UnattributedCalls& calls = it->second;
+            if (calls.dynamic > 0) {
+                e["dynamic_callers"] = calls.dynamic;
+                e["dynamic_certainty"] =
+                    calls.probable ? "probable" : "possible";
+            }
+            if (calls.unresolved > 0) {
+                e["unresolved_callers"] = calls.unresolved;
+            }
         }
 
         // Callers/callees

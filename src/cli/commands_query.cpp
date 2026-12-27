@@ -673,8 +673,26 @@ int run_inspect(const GlobalFlags& flags, const std::string& name,
                 }
                 std::printf("\n");
             }
-            std::printf("  Refs: %d incoming, %d outgoing\n",
-                        sym.value("incoming_refs", 0),
+            // A resolved count of 0 is no proof of an unused symbol while
+            // calls of its name stay unattributed: name them beside it.
+            const int dynamic = sym.value("dynamic_callers", 0);
+            const int unresolved = sym.value("unresolved_callers", 0);
+            const int incoming = sym.value("incoming_refs", 0);
+            std::string in = std::to_string(incoming) + " incoming";
+            if (dynamic + unresolved > 0) {
+                in = incoming > 0 ? std::to_string(incoming) +
+                                        " confirmed incoming"
+                                  : std::string("none confirmed incoming");
+                if (dynamic > 0) {
+                    in += " + " + std::to_string(dynamic) + " " +
+                          sym.value("dynamic_certainty", "possible") +
+                          " (receiver type unknown)";
+                }
+                if (unresolved > 0) {
+                    in += " + " + std::to_string(unresolved) + " unresolved";
+                }
+            }
+            std::printf("  Refs: %s, %d outgoing\n", in.c_str(),
                         sym.value("outgoing_refs", 0));
             ++idx;
         }
