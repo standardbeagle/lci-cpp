@@ -11,10 +11,16 @@ include(FetchContent)
 # branch and tag, each with a generated parser of several MB. Those clones took
 # about 9 minutes of a fresh configure; the archives take seconds. The commit
 # pins the content. No URL_HASH: GitHub does not promise an archive's bytes.
+#
+# The commit is part of the folder's name. Checkouts share their dependency folders,
+# and an older one, which clones, fails on an archive's files in the place of its
+# clone: its clone counts as done, and git finds no repository there.
 function(declare_ts_grammar NAME REPO COMMIT)
+    string(SUBSTRING ${COMMIT} 0 12 _short)
     FetchContent_Declare(tree-sitter-${NAME}
         URL ${REPO}/archive/${COMMIT}.tar.gz
         DOWNLOAD_EXTRACT_TIMESTAMP FALSE
+        SOURCE_DIR ${FETCHCONTENT_BASE_DIR}/tree-sitter-${NAME}-${_short}-src
     )
 endfunction()
 
