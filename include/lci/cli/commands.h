@@ -52,6 +52,13 @@ std::vector<std::string> build_server_spawn_argv(const std::string& exe,
                                                  const Config& cfg,
                                                  const GlobalFlags& flags);
 
+/// The running server of `root`, or nullptr; starts none. The address derived
+/// from a root can be held by the server of another root: that one is never
+/// returned, and `neighbour` names the root it serves.
+std::unique_ptr<Client> find_server_for_root(const std::string& root,
+                                             std::string& address,
+                                             std::string& neighbour);
+
 /// What ensure_server_running waits for after it spawns a server.
 enum class ServerWait {
     /// The index is built: callers that query the index directly.
