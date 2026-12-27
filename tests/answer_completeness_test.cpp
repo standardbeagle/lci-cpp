@@ -1,0 +1,336 @@
+// An agent reads lci's answer in place of the file and acts on it. These
+// tests index real source and hold the answers against that source: nothing
+// invented, and whatever is left out is named in the answer.
+
+#include <gtest/gtest.h>
+
+#include <algorithm>
+#include <filesystem>
+#include <fstream>
+#include <memory>
+#include <set>
+#include <string>
+#include <vector>
+
+#include <nlohmann/json.hpp>
+
+#include <lci/config.h>
+#include <lci/core/reference_tracker.h>
+#include <lci/indexing/master_index.h>
+#include <lci/mcp/handlers_explore.h>
+
+#include "unique_temp.h"
+
+namespace lci {
+namespace {
+
+class AnswerCompletenessTest : public ::testing::Test {
+  protected:
+    void SetUp() override {
+        root_ = lci::test::unique_temp_dir("lci_answers_");
+        std::filesystem::create_directories(root_);
+    }
+    void TearDown() override {
+        index_.reset();
+        std::error_code ec;
+        std::filesystem::remove_all(root_, ec);
+    }
+
+    void write(const std::string& path, const std::string& text) {
+        std::filesystem::create_directories((root_ / path).parent_path());
+        std::ofstream(root_ / path, std::ios::binary) << text;
+    }
+
+    void index() {
+        config_.project.root = root_.string();
+        index_ = std::make_unique<MasterIndex>(config_);
+        index_->index_directory(root_.string());
+    }
+
+    nlohmann::json browse(nlohmann::json params) {
+        auto result = mcp::handle_browse_file(params, *index_);
+        EXPECT_FALSE(result.is_error) << result.text;
+        return nlohmann::json::parse(result.text);
+    }
+
+    nlohmann::json callers(const std::string& name) {
+        auto result = mcp::handle_callers({{"name", name}}, *index_);
+        EXPECT_FALSE(result.is_error) << result.text;
+        return nlohmann::json::parse(result.text);
+    }
+
+    static std::set<std::string> names(const nlohmann::json& answer) {
+        std::set<std::string> out;
+        for (const auto& s : answer["symbols"]) out.insert(s["name"]);
+        return out;
+    }
+
+    static std::set<std::string> exported(const nlohmann::json& answer) {
+        std::set<std::string> out;
+        for (const auto& s : answer["symbols"]) {
+            if (s.value("is_exported", false)) out.insert(s["name"]);
+        }
+        return out;
+    }
+
+    /// "file:name" of everything the function `name` is resolved to call.
+    std::set<std::string> callees(const std::string& name) {
+        auto snap = index_->ref_tracker().pin();
+        std::set<std::string> out;
+        for (const auto& sym : snap->find_symbols_by_name(name)) {
+            for (SymbolID id :
+                 index_->ref_tracker().get_callee_symbols(sym->id)) {
+                auto callee = snap->get_enhanced_symbol(id);
+                std::filesystem::path file(
+                    index_->get_file_path(callee->symbol.file_id));
+                out.insert(file.filename().string() + ":" +
+                           callee->symbol.name);
+            }
+        }
+        return out;
+    }
+
+    std::filesystem::path root_;
+    Config config_;
+    std::unique_ptr<MasterIndex> index_;
+};
+
+using Names = std::set<std::string>;
+
+TEST_F(AnswerCompletenessTest, BrowseSaysHowManySymbolsItLeftOut) {
+    std::string src = "package main\n";
+    for (int i = 0; i < 130; ++i) {
+        src += "func F" + std::to_string(i) + "() {}\n";
+    }
+    write("many.go", src);
+    index();
+
+    auto cut = browse({{"file", "many.go"}});
+    EXPECT_EQ(cut["total"], 130);
+    EXPECT_EQ(cut["showing"], 100);
+    EXPECT_EQ(cut["symbols"].size(), 100u);
+    EXPECT_TRUE(cut["has_more"].get<bool>());
+    const std::string hint = cut.value("more_hint", "");
+    EXPECT_NE(hint.find("30 of 130"), std::string::npos) << hint;
+    EXPECT_NE(hint.find("max=130"), std::string::npos) << hint;
+
+    auto whole = browse({{"file", "many.go"}, {"max", 130}});
+    EXPECT_EQ(whole["symbols"].size(), 130u);
+    EXPECT_FALSE(whole["has_more"].get<bool>());
+    EXPECT_FALSE(whole.contains("more_hint"));
+}
+
+TEST_F(AnswerCompletenessTest, BrowseMaxNamedByTheHintIsAccepted) {
+    std::string src = "package main\n";
+    for (int i = 0; i < 1200; ++i) {
+        src += "func F" + std::to_string(i) + "() {}\n";
+    }
+    write("many.go", src);
+    index();
+    EXPECT_EQ(browse({{"file", "many.go"}, {"max", 1200}})["symbols"].size(),
+              1200u);
+}
+
+TEST_F(AnswerCompletenessTest, CSharpVisibilityFollowsTheLanguage) {
+    write("Service.cs", R"(namespace App;
+public class Service
+{
+    private readonly object _gate = new();
+    int _first, _second;
+    protected int Shield;
+    public int Open;
+    public string Name { get; private set; }
+    string Hidden { get; set; }
+    public event Action Changed;
+    event Action Quiet;
+    Service() { }
+    public Service(int size) { }
+    void Helper() { }
+    public void Run() { }
+    class Nested { }
+    public class Shown { }
+}
+class Plain { }
+partial class Split { }
+public record Row(string Id);
+record Local(string Id);
+public interface IThing { void Move(); int Size { get; } }
+)");
+    index();
+    auto answer = browse({{"file", "Service.cs"}, {"max", 1000}});
+    const Names all = names(answer);
+    const Names shown = exported(answer);
+    for (const char* name : {"Service", "Open", "Name", "Changed", "Run",
+                             "Shown", "Row", "IThing", "Move", "Size",
+                             // its other part may say public
+                             "Split"}) {
+        EXPECT_TRUE(shown.count(name)) << name;
+    }
+    for (const char* name :
+         {"_gate", "_first", "_second", "Shield", "Hidden", "Quiet", "Helper",
+          "Nested", "Plain", "Local"}) {
+        EXPECT_TRUE(all.count(name)) << name << " is missing";
+        EXPECT_FALSE(shown.count(name)) << name << " is not exported";
+    }
+}
+
+TEST_F(AnswerCompletenessTest, PrivateFieldsOfOtherLanguagesAreNotExported) {
+    write("a.ts",
+          "export class A {\n  private secret = 1;\n  open = 2;\n}\n");
+    write("B.java",
+          "public class B {\n  private int secret;\n  public int open;\n}\n");
+    index();
+    for (const char* file : {"a.ts", "B.java"}) {
+        const Names shown = exported(browse({{"file", file}}));
+        EXPECT_FALSE(shown.count("secret")) << file;
+        EXPECT_TRUE(shown.count("open")) << file;
+    }
+}
+
+TEST_F(AnswerCompletenessTest, BrowseLeavesLocalsOutAndCountsThem) {
+    write("Layout.cs", R"(public class Layout
+{
+    private int _width;
+    public Layout() { var inCtor = 1; }
+    public int Width { get { var inGetter = 2; return inGetter; } }
+    public void Fit()
+    {
+        var bound = 3;
+        Run(() => { var inLambda = 4; });
+    }
+}
+)");
+    write("layout.ts",
+          "export const LIMIT = 10;\n"
+          "export function fit() {\n  const bound = 3;\n  return bound;\n}\n"
+          "export const wrap = () => {\n  let idx = 1;\n  return idx;\n};\n");
+    write("layout.cpp",
+          "int fit(int width) {\n  int bound = width;\n  return bound;\n}\n");
+    write("layout.go",
+          "package layout\n\nvar Limit = 1\n\nfunc Fit() int {\n"
+          "\tvar bound = 2\n\treturn bound\n}\n");
+    index();
+
+    struct Case {
+        const char* file;
+        Names kept;
+        Names locals;
+    };
+    const std::vector<Case> cases = {
+        {"Layout.cs",
+         {"Layout", "_width", "Width", "Fit"},
+         {"inCtor", "inGetter", "bound", "inLambda"}},
+        {"layout.ts", {"LIMIT", "fit", "wrap"}, {"bound", "idx"}},
+        {"layout.cpp", {"fit"}, {"width", "bound"}},
+        {"layout.go", {"Limit", "Fit"}, {"bound"}},
+    };
+    for (const auto& c : cases) {
+        SCOPED_TRACE(c.file);
+        auto outline = browse({{"file", c.file}});
+        auto full = browse({{"file", c.file}, {"locals", true}});
+        const Names shown = names(outline);
+        const Names all = names(full);
+        for (const auto& n : c.kept) EXPECT_TRUE(shown.count(n)) << n;
+        for (const auto& n : c.locals) {
+            EXPECT_FALSE(shown.count(n)) << n;
+            EXPECT_TRUE(all.count(n)) << n;
+        }
+        EXPECT_EQ(outline["locals_left_out"].get<int>(),
+                  full["total"].get<int>() - outline["total"].get<int>());
+        EXPECT_FALSE(full.contains("locals_left_out"));
+    }
+}
+
+TEST_F(AnswerCompletenessTest, CallTreeStaysInItsLanguage) {
+    write("web/desktop.ts",
+          "export interface Desktop { id: string; }\n"
+          "export class DesktopLayout { id = ''; }\n");
+    write("src/Types.cs",
+          "public record Desktop(string Id);\n");
+    write("src/Secrets.cs",
+          "public class Secrets\n{\n    public int List() { return 0; }\n}\n");
+    write("src/Service.cs", R"(public class Service
+{
+    public void Persist()
+    {
+        var d = new Desktop("a");
+        var l = new DesktopLayout();
+        var all = new List<string>();
+    }
+}
+)");
+    index();
+    // DesktopLayout exists in TypeScript only and List<T> not at all: neither
+    // has a target here, and none is better than a wrong one.
+    EXPECT_EQ(callees("Persist"), Names{"Types.cs:Desktop"});
+}
+
+TEST_F(AnswerCompletenessTest, TypeScriptAndSvelteAreOneFamily) {
+    write("store.ts",
+          "export class Store {\n  load() { return 1; }\n}\n");
+    write("App.svelte",
+          "<script lang=\"ts\">\nimport { Store } from './store';\n"
+          "function start() {\n  const s = new Store();\n  s.load();\n}\n"
+          "</script>\n<p>hi</p>\n");
+    index();
+    EXPECT_TRUE(callees("start").count("store.ts:load"));
+}
+
+constexpr const char* kLayoutService = R"(public class LayoutService
+{
+    public void MoveProcess(int id) { }
+}
+)";
+
+TEST_F(AnswerCompletenessTest, CallersCountsTheOnlyMethodsDynamicCalls) {
+    write("LayoutService.cs", kLayoutService);
+    write("Host.cs", R"(public class Host
+{
+    private readonly LayoutService _layout;
+    public void First() { _layout.MoveProcess(1); }
+    public void Second() { _layout.MoveProcess(2); }
+}
+)");
+    write("other.ts", "export function go(x: any) { x.MoveProcess(3); }\n");
+    index();
+    auto report = callers("MoveProcess");
+    const std::string summary = report["summary"];
+    const int found = report["total_call_sites"].get<int>() +
+                      report.value("dynamic_count", 0);
+    EXPECT_EQ(found, 2) << report.dump(2);
+    EXPECT_EQ(summary.find("0 callers"), std::string::npos) << summary;
+    EXPECT_NE(summary.find("2 probable call sites"), std::string::npos)
+        << summary;
+    EXPECT_EQ(report["dynamic_certainty"], "probable");
+    // The TypeScript call is no candidate, and the answer says it was seen.
+    EXPECT_EQ(report["other_language_call_sites"], 1);
+    EXPECT_NE(summary.find("1 call site of the same name in other languages"),
+              std::string::npos)
+        << summary;
+}
+
+TEST_F(AnswerCompletenessTest, CallersOfASharedNameAreOnlyPossible) {
+    write("LayoutService.cs", kLayoutService);
+    write("Other.cs",
+          "public class Other\n{\n    public void MoveProcess() { }\n}\n");
+    write("Host.cs", R"(public class Host
+{
+    public void First() { Find().MoveProcess(1); }
+}
+)");
+    index();
+    auto report = callers("MoveProcess");
+    EXPECT_EQ(report["dynamic_certainty"], "possible") << report.dump(2);
+    const std::string summary = report["summary"];
+    EXPECT_NE(summary.find("1 possible call site "), std::string::npos)
+        << summary;
+}
+
+TEST_F(AnswerCompletenessTest, CallersWithoutAnySiteStillSaysNone) {
+    write("LayoutService.cs", kLayoutService);
+    index();
+    EXPECT_EQ(callers("MoveProcess")["summary"], "0 callers, 0 call sites");
+}
+
+}  // namespace
+}  // namespace lci
