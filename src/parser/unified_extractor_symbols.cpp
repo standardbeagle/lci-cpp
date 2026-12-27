@@ -249,20 +249,21 @@ bool UnifiedExtractor::is_abstract_method(TSNode node) {
     } else {
         return false;
     }
+    auto is_foreign = [&](TSNode modifier) {
+        const std::string_view text = node_text(modifier);
+        return text == "extern" || text == "native" || text == "external";
+    };
     const uint32_t count = ts_node_named_child_count(node);
     for (uint32_t i = 0; i < count; ++i) {
         TSNode child = ts_node_named_child(node, i);
-        if (get_node_type(child).find("modifier") == std::string_view::npos)
-            continue;
-        const std::string_view text = node_text(child);
-        for (std::string_view word :
-             {"extern", "native", "external"}) {
-            // C# has a node per modifier, Java and Kotlin one for them all.
-            if (text == word || text.starts_with(std::string(word) + " ") ||
-                text.ends_with(" " + std::string(word)) ||
-                text.find(" " + std::string(word) + " ") !=
-                    std::string_view::npos)
-                return false;
+        // C# has a node per modifier, Java and Kotlin one around them all,
+        // annotations included.
+        const std::string_view type = get_node_type(child);
+        if (type != "modifier" && type != "modifiers") continue;
+        if (is_foreign(child)) return false;
+        const uint32_t parts = ts_node_child_count(child);
+        for (uint32_t j = 0; j < parts; ++j) {
+            if (is_foreign(ts_node_child(child, j))) return false;
         }
     }
     return true;
