@@ -856,8 +856,10 @@ int main(int argc, char* argv[]) {
 
     std::string sym_kind = "all";
     sym_cmd->add_option("-k,--kind", sym_kind,
-                        "Symbol kinds: func, type, struct, interface, method, "
-                        "class, enum, variable, constant, all");
+                        "Symbol kinds, comma-separated: func, method, type "
+                        "(every kind of type), class, struct, interface, "
+                        "enum, variable, constant, field, property, "
+                        "constructor, namespace, ... or all");
 
     bool sym_exported = false;
     sym_cmd->add_flag("--exported", sym_exported,

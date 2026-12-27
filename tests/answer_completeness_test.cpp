@@ -17,6 +17,7 @@
 
 #include <lci/config.h>
 #include <lci/core/reference_tracker.h>
+#include <lci/core/symbol_filter.h>
 #include <lci/indexing/master_index.h>
 #include <lci/mcp/handlers_explore.h>
 
@@ -291,6 +292,38 @@ TEST_F(AnswerCompletenessTest, ADestructuringListsEachNameItDeclares) {
         for (const auto& s : answer["symbols"])
             got[s["name"]] = s["line"].get<int>() - offset;
         EXPECT_EQ(got, lines);
+    }
+}
+
+TEST_F(AnswerCompletenessTest, AnUnknownKindIsAnErrorNotEveryKind) {
+    write("a.cs", "public class A\n{\n    public int Size { get; set; }\n}\n");
+    index();
+    for (const char* kind : {"propperty", "func,propperty"}) {
+        SCOPED_TRACE(kind);
+        const std::vector<mcp::ToolResult> results = {
+            mcp::handle_browse_file({{"file", "a.cs"}, {"kind", kind}},
+                                    *index_),
+            mcp::handle_list_symbols({{"kind", kind}}, *index_),
+            mcp::handle_inspect_symbol({{"name", "A"}, {"type", kind}},
+                                       *index_)};
+        for (const auto& r : results) {
+            EXPECT_TRUE(r.is_error) << r.text;
+            EXPECT_NE(r.text.find("propperty"), std::string::npos) << r.text;
+            EXPECT_NE(r.text.find("property"), std::string::npos) << r.text;
+        }
+    }
+    EXPECT_EQ(names(browse({{"file", "a.cs"}, {"kind", "property"}})),
+              Names{"Size"});
+}
+
+TEST_F(AnswerCompletenessTest, EveryKindInAnAnswerCanBeAskedFor) {
+    for (int i = 0; i < kSymbolTypeCount; ++i) {
+        const auto type = static_cast<SymbolType>(i);
+        const std::string name(to_string(type));
+        std::string error;
+        const auto kinds = parse_symbol_kinds(name, error);
+        EXPECT_EQ(error, "") << name;
+        EXPECT_TRUE(!kinds.empty() && kind_matches(type, kinds)) << name;
     }
 }
 

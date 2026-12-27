@@ -12,6 +12,13 @@ namespace lci {
 /// True when `kinds` names the type; an empty list names all.
 bool kind_matches(SymbolType type, const std::vector<SymbolType>& kinds);
 
+/// Reads a comma list of kinds: every name an answer prints, the short forms
+/// func, fn, cls, iface, var and const, and `type` for all kinds of types.
+/// Empty for "" and "all". An unknown word sets `error`, which names it and
+/// lists the known ones: ignoring it would answer with every kind.
+std::vector<SymbolType> parse_symbol_kinds(std::string_view list,
+                                           std::string& error);
+
 /// Which symbols a listing asks for. One predicate for /list-symbols (CLI
 /// `lci symbols`), MCP `list_symbols` and file outlines. matches() runs once
 /// per indexed symbol and does not allocate.

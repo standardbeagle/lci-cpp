@@ -1,6 +1,7 @@
 #include <lci/core/symbol_filter.h>
 
 #include <algorithm>
+#include <iterator>
 #include <tuple>
 
 #include <lci/core/text.h>
@@ -21,6 +22,63 @@ bool equals_ci(std::string_view a, std::string_view b) {
 bool kind_matches(SymbolType type, const std::vector<SymbolType>& kinds) {
     return kinds.empty() ||
            std::find(kinds.begin(), kinds.end(), type) != kinds.end();
+}
+
+std::vector<SymbolType> parse_symbol_kinds(std::string_view list,
+                                           std::string& error) {
+    struct Alias {
+        std::string_view name;
+        SymbolType type;
+    };
+    static constexpr Alias kAliases[] = {
+        {"func", SymbolType::Function},   {"fn", SymbolType::Function},
+        {"cls", SymbolType::Class},       {"iface", SymbolType::Interface},
+        {"var", SymbolType::Variable},    {"const", SymbolType::Constant},
+    };
+    static constexpr SymbolType kTypeKinds[] = {
+        SymbolType::Type,  SymbolType::Struct, SymbolType::Interface,
+        SymbolType::Class, SymbolType::Enum,   SymbolType::Record,
+        SymbolType::Trait};
+
+    std::vector<SymbolType> kinds;
+    bool all = false;
+    auto add = [&](std::string_view word) {
+        if (word == "all") return all = true;
+        if (word == "type") {
+            kinds.insert(kinds.end(), std::begin(kTypeKinds),
+                         std::end(kTypeKinds));
+            return true;
+        }
+        for (const Alias& a : kAliases) {
+            if (word != a.name) continue;
+            kinds.push_back(a.type);
+            return true;
+        }
+        for (int i = 0; i < kSymbolTypeCount; ++i) {
+            const auto type = static_cast<SymbolType>(i);
+            if (word != to_string(type)) continue;
+            kinds.push_back(type);
+            return true;
+        }
+        return false;
+    };
+
+    while (!list.empty()) {
+        const size_t comma = list.find(',');
+        std::string word = text::ascii_lower(list.substr(0, comma));
+        list = comma == std::string_view::npos ? std::string_view{}
+                                               : list.substr(comma + 1);
+        std::erase(word, ' ');
+        if (word.empty() || add(word)) continue;
+        error = "unknown symbol kind '" + word + "'. Known kinds: all";
+        for (int i = 0; i < kSymbolTypeCount; ++i) {
+            error += ", ";
+            error += to_string(static_cast<SymbolType>(i));
+        }
+        return {};
+    }
+    if (all) return {};
+    return kinds;
 }
 
 bool SymbolFilter::matches(const EnhancedSymbol& sym) const {
