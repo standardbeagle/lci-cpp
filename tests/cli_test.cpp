@@ -1604,6 +1604,24 @@ TEST(TreeFormatterText, IncludesHeaderAndRootFunction) {
     EXPECT_NE(out.find("Max depth: 5"), std::string::npos);
 }
 
+TEST(TreeFormatterText, NamesTheCallsThatAreNotShown) {
+    auto tree = make_sample_tree();
+    tree["root"]["unplaced_calls"] = {"fill", "load"};
+    tree["root"]["children"][0]["below_max_depth"] = {"deep"};
+    tree["other_definitions"] = {"src/z.cpp:7"};
+    for (const auto mode : {tf::Mode::Text, tf::Mode::Agent}) {
+        tf::Options opts;
+        opts.mode = mode;
+        const std::string out = tf::format_tree(tree, opts);
+        EXPECT_NE(out.find("not known): fill, load\n"), std::string::npos) << out;
+        EXPECT_NE(out.find("below --max-depth): deep\n"), std::string::npos)
+            << out;
+        EXPECT_NE(out.find("src/z.cpp:7"), std::string::npos) << out;
+    }
+    EXPECT_NE(tf::format_compact(tree).find("3 calls not shown"),
+              std::string::npos);
+}
+
 TEST(TreeFormatterText, RootGlyphIsRightArrow) {
     auto tree = make_sample_tree();
     tf::Options opts;

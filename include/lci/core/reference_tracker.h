@@ -60,6 +60,14 @@ struct FunctionTreeNode {
     SymbolID symbol_id{};
     FileID file_id{};
     int line{};
+
+    // The calls of this function that are not among `children`, by name.
+    /// The target is outside the index, or the receiver's type is not known.
+    std::vector<std::string> unplaced_calls;
+    /// The callee stands elsewhere in this tree (a cycle or a second call).
+    std::vector<std::string> shown_elsewhere;
+    std::vector<std::string> below_max_depth;
+    std::vector<std::string> excluded;
 };
 
 // ---------------------------------------------------------------------------
@@ -517,8 +525,10 @@ class ReferenceTracker {
     /// CouplingAnalyzer's targets_of callback.
     std::vector<SymbolID> get_outgoing_target_symbols(SymbolID symbol_id) const;
     std::vector<SymbolID> get_caller_symbols(SymbolID symbol_id) const;
-    FunctionTreeNode build_function_tree(SymbolID symbol_id,
-                                         int max_depth) const;
+    /// `leave_out` names the symbols to keep out of the tree; may be empty.
+    FunctionTreeNode build_function_tree(
+        SymbolID symbol_id, int max_depth,
+        const std::function<bool(const EnhancedSymbol&)>& leave_out = {}) const;
 
     // -- Statistics -----------------------------------------------------------
 
@@ -610,15 +620,8 @@ class ReferenceTracker {
         /// Count of live references (tombstones excluded).
         size_t live_ref_count() const;
 
-        /// Incoming-reference count EXCLUDING the symbol's own definition-site
-        /// self-reference. Extractors emit a `usage` reference at the
-        /// definition line whose source and target are the symbol itself, so
-        /// raw incoming_ref_count reports 1 for an uncalled method/function in
-        /// languages that emit it (Go methods, Python/JS/TS functions). The
-        /// per-hit `callers` field means real reference traffic, so this is
-        /// the accessor it must read. Recursion (a self-call on a line other
-        /// than the definition) still counts, and the definition self-ref
-        /// stays in the refs total and in incoming_ref_count.
+        /// Incoming references without those that the symbol makes to itself
+        /// on its own definition line. Recursion on another line counts.
         int caller_count(SymbolID symbol_id) const;
 
         /// Number of live Call references named `name` (bare, or a
@@ -828,7 +831,8 @@ class ReferenceTracker {
 
     FunctionTreeNode build_tree_node(
         const Snapshot& s, SymbolID symbol_id, int depth, int max_depth,
-        absl::flat_hash_map<SymbolID, bool>& visited) const;
+        const std::function<bool(const EnhancedSymbol&)>& leave_out,
+        absl::flat_hash_set<SymbolID>& visited) const;
 
     static uint64_t fnv1a_hash_name(std::string_view name);
 };
