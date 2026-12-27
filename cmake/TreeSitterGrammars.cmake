@@ -3,44 +3,61 @@
 
 include(FetchContent)
 
-# Helper: declare a tree-sitter grammar from a GitHub repo.
+# Helper: declare a tree-sitter grammar from a GitHub repo, at a commit.
 # Each grammar repo provides src/parser.c (required) and optionally
 # src/scanner.c or src/scanner.cc.
-function(declare_ts_grammar NAME REPO TAG)
+#
+# The commit's archive, not a clone: GIT_SHALLOW still fetches the tip of every
+# branch and tag, each with a generated parser of several MB. Those clones took
+# about 9 minutes of a fresh configure; the archives take seconds. The commit
+# pins the content. No URL_HASH: GitHub does not promise an archive's bytes.
+function(declare_ts_grammar NAME REPO COMMIT)
     FetchContent_Declare(tree-sitter-${NAME}
-        GIT_REPOSITORY ${REPO}
-        GIT_TAG ${TAG}
-        GIT_SHALLOW TRUE
+        URL ${REPO}/archive/${COMMIT}.tar.gz
+        DOWNLOAD_EXTRACT_TIMESTAMP FALSE
     )
 endfunction()
 
 # Declare all 13 language grammars.
 declare_ts_grammar(go
-    https://github.com/tree-sitter/tree-sitter-go.git v0.23.4)
+    https://github.com/tree-sitter/tree-sitter-go
+    3c3775faa968158a8b4ac190a7fda867fd5fb748) # v0.23.4
 declare_ts_grammar(python
-    https://github.com/tree-sitter/tree-sitter-python.git v0.23.6)
+    https://github.com/tree-sitter/tree-sitter-python
+    bffb65a8cfe4e46290331dfef0dbf0ef3679de11) # v0.23.6
 declare_ts_grammar(javascript
-    https://github.com/tree-sitter/tree-sitter-javascript.git v0.23.1)
+    https://github.com/tree-sitter/tree-sitter-javascript
+    3a837b6f3658ca3618f2022f8707e29739c91364) # v0.23.1
 declare_ts_grammar(typescript
-    https://github.com/tree-sitter/tree-sitter-typescript.git v0.23.2)
+    https://github.com/tree-sitter/tree-sitter-typescript
+    f975a621f4e7f532fe322e13c4f79495e0a7b2e7) # v0.23.2
 declare_ts_grammar(rust
-    https://github.com/tree-sitter/tree-sitter-rust.git v0.23.2)
+    https://github.com/tree-sitter/tree-sitter-rust
+    cad8a206f2e4194676b9699f26f6560d07130d3f) # v0.23.2
 declare_ts_grammar(c
-    https://github.com/tree-sitter/tree-sitter-c.git v0.23.4)
+    https://github.com/tree-sitter/tree-sitter-c
+    3efee11f784605d44623d7dadd6cd12a0f73ea92) # v0.23.4
 declare_ts_grammar(cpp
-    https://github.com/tree-sitter/tree-sitter-cpp.git v0.23.4)
+    https://github.com/tree-sitter/tree-sitter-cpp
+    f41e1a044c8a84ea9fa8577fdd2eab92ec96de02) # v0.23.4
 declare_ts_grammar(java
-    https://github.com/tree-sitter/tree-sitter-java.git v0.23.5)
+    https://github.com/tree-sitter/tree-sitter-java
+    94703d5a6bed02b98e438d7cad1136c01a60ba2c) # v0.23.5
 declare_ts_grammar(c-sharp
-    https://github.com/tree-sitter/tree-sitter-c-sharp.git v0.23.1)
+    https://github.com/tree-sitter/tree-sitter-c-sharp
+    362a8a41b265056592a0c3771664a21d23a71392) # v0.23.1
 declare_ts_grammar(php
-    https://github.com/tree-sitter/tree-sitter-php.git v0.23.11)
+    https://github.com/tree-sitter/tree-sitter-php
+    43aad2b9a98aa8e603ea0cf5bb630728a5591ad8) # v0.23.11
 declare_ts_grammar(kotlin
-    https://github.com/fwcd/tree-sitter-kotlin.git 0.3.8)
+    https://github.com/fwcd/tree-sitter-kotlin
+    e1a2d5ad1f61f5740677183cd4125bb071cd2f30) # 0.3.8
 declare_ts_grammar(zig
-    https://github.com/tree-sitter-grammars/tree-sitter-zig.git v1.1.1)
+    https://github.com/tree-sitter-grammars/tree-sitter-zig
+    3cf13d1b6ccbfb2bd4cf9344af1b515e68b335a0) # v1.1.1
 declare_ts_grammar(ruby
-    https://github.com/tree-sitter/tree-sitter-ruby.git v0.23.1)
+    https://github.com/tree-sitter/tree-sitter-ruby
+    71bd32fb7607035768799732addba884a37a6210) # v0.23.1
 
 # Build helper: populate a grammar and create a static library target.
 # scanner_type: "none", "c", or "cc" for scanner language.
