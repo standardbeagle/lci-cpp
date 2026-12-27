@@ -179,7 +179,8 @@ CI builds and runs the synthetic suite of three commits in the same job:
 the new one, the previous one on main and the last release.
 `scripts/bench_compare.py` runs them in alternating rounds and fails when a
 benchmark takes more than 1.5 times as long as in either of the other two,
-by the median of the rounds. A slowdown beyond that stays red until it is
+by the median of the rounds, and again in a second measurement of the
+benchmarks beyond the limit. A slowdown beyond that stays red until it is
 fixed or released. A benchmark that the last release doesn't have is
 compared with the previous commit only, with a warning, until the next
 release.
@@ -189,8 +190,8 @@ day and are only reported. Its list of names is enforced: a new, renamed or
 deleted benchmark changes that file in the same commit
 (`scripts/bench_gate.py --update` on the benchmark runner).
 
-The gate only judges a quiet machine: when the runner's 1-minute load
-average before the first round exceeds `--max-load` (default 2.0), it prints
+The gate doesn't judge a busy machine: when the runner's 1-minute load
+average before the first round exceeds `--max-load` (default 6.0), it prints
 the numbers, reports SKIPPED with a workflow warning, and exits 0 without
 enforcing anything. A green benchmark job is therefore not evidence of no
 regression unless its log says `bench_compare: OK`.

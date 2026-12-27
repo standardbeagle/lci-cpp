@@ -97,13 +97,13 @@ jobs:
 
       # Bounded quiet-down BEFORE the run: the runner is a shared dev box and
       # benchmarks executed under load fake regressions. Wait up to 10 min for
-      # loadavg < 2, then proceed either way. The gate reads the load before its
-      # first round: above 2 it reports, but fails nothing.
+      # loadavg < 6, then proceed either way. The gate reads the load before its
+      # first round: above 6 (--max-load) it reports, but fails nothing.
       - name: Wait for quiet machine
         run: |
           for i in $(seq 1 20); do
             load=$(cut -d' ' -f1 /proc/loadavg)
-            awk -v l="$load" 'BEGIN{exit !(l < 2.0)}' && { echo "load $load OK"; break; }
+            awk -v l="$load" 'BEGIN{exit !(l < 6.0)}' && { echo "load $load OK"; break; }
             echo "load $load too high, waiting (attempt $i/20)"
             sleep 30
           done
