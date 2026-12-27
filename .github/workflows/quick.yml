@@ -1,0 +1,77 @@
+name: Quick
+
+# What every push to a pull request runs: one build and every CTest test on it. The other compilers and systems, the
+# sanitizers and the models run once, at the merge (merge.yml).
+on:
+  push:
+    # Main's run saves the caches: a pull request reads main's, never another one's.
+    branches: [main]
+    # Texts don't reach a test, but for the tool reference and the fixtures.
+    paths: &code ["**", "!**/*.md", "!docs/**", "!.gitignore", "docs/TOOLS.md", "tests/**/*.md"]
+  pull_request:
+    paths: *code
+
+permissions:
+  contents: read
+
+concurrency:
+  group: quick-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
+jobs:
+  # Debug: the shortest build, and the assertions are on. No symbols, which nobody reads here and the cache would hold.
+  linux:
+    name: build and test
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    env:
+      CC: gcc-13
+      CXX: g++-13
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ninja-build ccache zip unzip curl tar libgoogle-perftools-dev gcc-13 g++-13
+
+      - name: Set up vcpkg
+        uses: lukka/run-vcpkg@v11
+        with:
+          vcpkgGitCommitId: "f3e10653cc27d62a37a3763cd84b38bca07c6075"
+          vcpkgDirectory: ${{ runner.tool_cache }}/lci-cpp/vcpkg
+
+      # run-vcpkg exports a backend that vcpkg has removed (see suite.yml).
+      - name: vcpkg archives path
+        run: |
+          mkdir -p "${{ runner.tool_cache }}/lci-cpp/vcpkg-archives"
+          echo "VCPKG_BINARY_SOURCES=clear;files,${{ runner.tool_cache }}/lci-cpp/vcpkg-archives,readwrite" >> "$GITHUB_ENV"
+
+      - name: Cache vcpkg archives
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.tool_cache }}/lci-cpp/vcpkg-archives
+          key: vcpkg-linux-gcc-13-f3e10653-${{ hashFiles('vcpkg.json') }}
+          restore-keys: vcpkg-linux-gcc-13-f3e10653-
+
+      - name: Set up ccache
+        uses: hendrikmuhs/ccache-action@v1
+        with:
+          key: linux-gcc-13-quick
+          max-size: 500M
+          save: ${{ github.event_name == 'push' }}
+
+      - name: Configure
+        run: |
+          cmake --preset debug -G Ninja \
+            -DCMAKE_CXX_FLAGS_DEBUG= -DCMAKE_C_FLAGS_DEBUG= \
+            -DFETCHCONTENT_BASE_DIR="$PWD/.deps-ninja" \
+            -DCMAKE_C_COMPILER_LAUNCHER=ccache \
+            -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
+            -DCMAKE_TOOLCHAIN_FILE="$VCPKG_ROOT/scripts/buildsystems/vcpkg.cmake"
+
+      - name: Build
+        run: cmake --build build/debug --parallel 4
+
+      - name: Test
+        run: ctest --preset debug --parallel 4

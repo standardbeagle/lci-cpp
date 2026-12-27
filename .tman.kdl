@@ -36,7 +36,7 @@ alias "ctest-only" {
 // The TSan leg CI runs. setarch -R turns off ASLR because the sanitizers abort on this
 // kernel's default mmap entropy, and it wraps the build as well as ctest since
 // gtest_discover_tests runs the instrumented binaries at build time. Instrumented
-// processes take several GB each, so ctest runs two at a time, as in ci.yml.
+// processes take several GB each, so ctest runs two at a time, as in suite.yml.
 // The sanitizer preset has no alias: GCC with UBSan cannot compile the abseil 20240722
 // that FetchContent pins, so only CI's vcpkg abseil builds that leg.
 alias "tsan" {
