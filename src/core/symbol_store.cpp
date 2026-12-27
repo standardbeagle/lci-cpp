@@ -351,7 +351,8 @@ SymbolID SymbolLocationIndex::find_symbol_id_at_position(
     auto it = snap->locations.find(file_id);
     if (it == snap->locations.end()) return 0;
 
-    const auto* match = find_best_match(it->second, line, column);
+    const auto* match =
+        find_best_match(it->second, line, column, /*skip_locals=*/true);
     if (match != nullptr) return match->symbol_id;
     return 0;
 }
@@ -441,7 +442,8 @@ int SymbolLocationIndex::total_symbols() const {
 }
 
 const PositionedSymbol* SymbolLocationIndex::find_best_match(
-    const FileSymbolMap& file_map, int line, int column) const {
+    const FileSymbolMap& file_map, int line, int column,
+    bool skip_locals) const {
 
     const auto& syms = file_map.sorted_symbols;
     if (syms.empty()) return nullptr;
@@ -474,6 +476,7 @@ const PositionedSymbol* SymbolLocationIndex::find_best_match(
             if (line - it->start.line > best_line_span + 1) break;
         }
         if (it->end.line < line) continue;
+        if (skip_locals && it->symbol.is_local) continue;
         if (line == it->start.line && column < it->start.column) continue;
         if (line == it->end.line && column > it->end.column) continue;
 

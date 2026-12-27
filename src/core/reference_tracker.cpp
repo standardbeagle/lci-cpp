@@ -662,21 +662,21 @@ std::vector<EnhancedSymbol> ReferenceTracker::process_file(
             // A function-local variable is never API surface, whatever the
             // language or spelling: compute_is_exported's default branch
             // (C/C++, Java, Kotlin, Rust, C#, PHP, Zig) assumes exported
-            // for everything since it looks only at path + name, so every
-            // local in those languages was mis-marked [exported] (the
-            // extractor never wrote visibility for locals either, so the
-            // visibility check below cannot catch this case).
-            bool is_local_variable =
-                sm.type == SymbolType::Variable && !scope_chain.empty() &&
-                (scope_chain.back().type == ScopeType::Function ||
-                 scope_chain.back().type == ScopeType::Method);
+            // for everything since it looks only at path + name. The
+            // extractor marks locals from the syntax tree; the scope chain
+            // covers symbols that come without the mark.
+            sm.is_local =
+                sm.is_local ||
+                (sm.type == SymbolType::Variable && !scope_chain.empty() &&
+                 (scope_chain.back().type == ScopeType::Function ||
+                  scope_chain.back().type == ScopeType::Method));
 
             // Declared visibility beats the name heuristic: a `private
             // function` is not API whatever its spelling (before the
             // extractor wrote visibility, every PHP/C#/Java private method
             // counted as exported).
             bool is_exported =
-                is_local_variable ||
+                sm.is_local ||
                         sm.visibility == SymbolVisibility::Private ||
                         sm.visibility == SymbolVisibility::Protected ||
                         sm.visibility == SymbolVisibility::Internal
@@ -1330,6 +1330,11 @@ bool symbol_matches_receiver_type(const EnhancedSymbol& sym,
                                   std::string_view recv_type) {
     if (go_signature_receiver(sym.signature) == recv_type) return true;
     for (const auto& sc : sym.scope_chain) {
+        // The chain holds every enclosing scope, the symbol's own included:
+        // a METHOD named List is no evidence that its owner is a type List.
+        if (sc.type == ScopeType::Function || sc.type == ScopeType::Method ||
+            sc.type == ScopeType::Variable || sc.type == ScopeType::Block)
+            continue;
         if (bare_type_name(sc.name) == recv_type) return true;
     }
     return false;
@@ -1504,6 +1509,21 @@ SymbolID ReferenceTracker::resolve_reference_target(
                 fmit->second.language_family == LangFamily::kGo) {
                 go_owner = true;
             }
+            // A type is only a receiver for code of its own language family:
+            // C# `new Desktop(...)` never builds a TypeScript interface of
+            // that name (unknown families stay eligible, as below).
+            LangFamily owner_family = LangFamily::kUnknown;
+            if (auto omit = file_resolution_meta_.find(owner_fid);
+                omit != file_resolution_meta_.end()) {
+                owner_family = omit->second.language_family;
+            }
+            auto other_family = [&](const EnhancedSymbol& sym) {
+                if (owner_family == LangFamily::kUnknown) return false;
+                auto mit = file_resolution_meta_.find(sym.symbol.file_id);
+                return mit != file_resolution_meta_.end() &&
+                       mit->second.language_family != LangFamily::kUnknown &&
+                       mit->second.language_family != owner_family;
+            };
             auto stem_matches = [&](const EnhancedSymbol& sym,
                                     std::string_view rtype) {
                 auto mit = file_resolution_meta_.find(sym.symbol.file_id);
@@ -1533,7 +1553,7 @@ SymbolID ReferenceTracker::resolve_reference_target(
                 auto typed_candidate = [&](SymbolID id,
                                            bool receiver_in_name) -> SymbolID {
                     const auto* sym = s.symbols.get(id);
-                    if (sym == nullptr) return 0;
+                    if (sym == nullptr || other_family(*sym)) return 0;
                     if (!receiver_in_name &&
                         !symbol_matches_receiver_type(*sym, rtype) &&
                         !stem_matches(*sym, rtype))
@@ -1569,7 +1589,7 @@ SymbolID ReferenceTracker::resolve_reference_target(
                 // Expand: outgoing Extends refs of type symbols named rtype.
                 for (SymbolID tid : s.symbols.get_symbols_by_name(rtype)) {
                     const auto* tsym = s.symbols.get(tid);
-                    if (tsym == nullptr ||
+                    if (tsym == nullptr || other_family(*tsym) ||
                         !is_type_like_symbol(tsym->symbol.type))
                         continue;
                     auto oit = s.outgoing_refs.find(tid);
