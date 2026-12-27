@@ -2242,6 +2242,83 @@ TEST(ServerExitTest, ShutdownCommandReturnsWhenTheServerIsGone) {
 }
 #endif
 
+// Two roots can share an address (on Windows it is one of 1,000 ports). Here the
+// server of one root sits on the address of another, which has no server.
+TEST(ServerExitTest, ShutdownCommandLeavesTheServerOfAnotherRoot) {
+    const auto lci_bin = test::lci_binary_path();
+    ASSERT_TRUE(std::filesystem::exists(lci_bin)) << lci_bin;
+    TempDir served;
+    TempDir wanted;
+    served.write_file("a.go", "package main\n");
+    wanted.write_file("b.go", "package main\n");
+    const std::string wanted_root =
+        std::filesystem::canonical(wanted.path()).string();
+    Config config;
+    config.project.root = std::filesystem::canonical(served.path()).string();
+    MasterIndex indexer(config);
+    SearchEngine engine(indexer);
+    IndexServer server(config, indexer, &engine);
+    const std::string address = get_socket_path_for_root(wanted_root);
+    server.set_socket_path(address);
+    ASSERT_TRUE(server.start());
+
+    std::string out;
+    EXPECT_FALSE(subprocess::run_capture(
+        {lci_bin.string(), "shutdown", "-r", wanted_root}, "", out))
+        << out;
+    // An accepted request stops the listener about 100 ms after its answer.
+    std::this_thread::sleep_for(std::chrono::milliseconds(500));
+    EXPECT_TRUE(server.is_running()) << out;
+    EXPECT_TRUE(Client(address).is_server_running()) << out;
+    server.shutdown();
+}
+
+#ifndef _WIN32  // there the pid of the entry would be this test's own
+TEST(ServerExitTest, ShutdownCommandFindsItsServerBehindAnotherRoot) {
+    const auto lci_bin = test::lci_binary_path();
+    ASSERT_TRUE(std::filesystem::exists(lci_bin)) << lci_bin;
+    struct Served {
+        explicit Served(const std::string& address) {
+            tmp.write_file("a.go", "package main\n");
+            config.project.root =
+                std::filesystem::canonical(tmp.path()).string();
+            config.server.max_instances = 0;  // evicts nobody
+            indexer = std::make_unique<MasterIndex>(config);
+            engine = std::make_unique<SearchEngine>(*indexer);
+            server = std::make_unique<IndexServer>(config, *indexer,
+                                                   engine.get());
+            server->set_socket_path(address);
+        }
+        TempDir tmp;
+        Config config;
+        std::unique_ptr<MasterIndex> indexer;
+        std::unique_ptr<SearchEngine> engine;
+        std::unique_ptr<IndexServer> server;
+    };
+    // The wanted server had to bind elsewhere; the registry knows where.
+    Served wanted(test::next_test_server_address());
+    wanted.server->enable_instance_registry(user_runtime_dir());
+    ASSERT_TRUE(wanted.server->start());
+    Served other(get_socket_path_for_root(wanted.config.project.root));
+    ASSERT_TRUE(other.server->start());
+
+    std::thread owner([&] {
+        EXPECT_TRUE(wait_until([&] { return !wanted.server->is_running(); },
+                               std::chrono::milliseconds(20000)));
+        wanted.server->shutdown();
+    });
+    std::string out;
+    EXPECT_TRUE(subprocess::run_capture(
+        {lci_bin.string(), "shutdown", "-r", wanted.config.project.root}, "",
+        out))
+        << out;
+    owner.join();
+    std::this_thread::sleep_for(std::chrono::milliseconds(500));
+    EXPECT_TRUE(other.server->is_running()) << out;
+    other.server->shutdown();
+}
+#endif
+
 TEST(ServerRegistryTest, StartingServerIsNotReportedAndKeepsItsEntry) {
     // A server publishes its entry before its socket accepts. A scan in that
     // window used to delete the entry, hiding the server until it exited.
