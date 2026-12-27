@@ -294,7 +294,10 @@ void SymbolLocationIndex::index_file_symbols(
     file_map.sorted_symbols.reserve(symbols.size());
 
     for (size_t i = 0; i < symbols.size(); ++i) {
-        const auto& sym = symbols[i];
+        // The tracker's copy of a symbol knows more (is_local).
+        const auto& sym = i < enhanced_symbols.size()
+                              ? enhanced_symbols[i].symbol
+                              : symbols[i];
 
         SymbolID symbol_id = 0;
         if (i < enhanced_symbols.size()) {

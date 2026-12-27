@@ -312,8 +312,8 @@ ReferenceTracker::Snapshot::collect_callers(std::string_view name) const {
                 if (tsym != nullptr && tsym->symbol.declaration_only) {
                     // Runtime dispatch through an interface/abstract spec:
                     // never a confirmed static caller (consistent with
-                    // call_resolution_totals).
-                    site.target = 0;
+                    // call_resolution_totals). The site keeps the
+                    // declaration as its target.
                     out.dynamic.push_back(site);
                 } else {
                     out.confirmed.push_back(site);
@@ -1231,6 +1231,7 @@ SymbolID ReferenceTracker::find_symbol_at_location(
     auto file_syms = s.symbols.get_symbols_by_file(file_id);
     for (SymbolID id : file_syms) {
         if (const auto* sym = s.symbols.get(id)) {
+            if (sym->symbol.is_local) continue;
             if (sym->symbol.line <= line && sym->symbol.end_line >= line) {
                 if (sym->symbol.line == line) {
                     if (col >= sym->symbol.column &&

@@ -235,23 +235,27 @@ bool equals_ci(std::string_view s, std::string_view lower) {
 /// incoming_refs is a lower bound whenever same-name call sites stayed
 /// unresolved — say so).
 void append_refs_section(nlohmann::json& j, const EnhancedSymbol& sym,
-                         ReferenceTracker& tracker) {
+                         const ReferenceTracker::Snapshot& snap,
+                         UnattributedCallCounter& unattributed) {
     j["incoming_refs"] = static_cast<int>(sym.incoming_ref_count);
     j["outgoing_refs"] = static_cast<int>(sym.outgoing_ref_count);
     bool callable = sym.symbol.type == SymbolType::Function ||
                     sym.symbol.type == SymbolType::Method ||
                     sym.symbol.type == SymbolType::Constructor;
     if (callable) {
-        auto snap = tracker.pin();
-        auto st = snap->classify_same_name_calls(sym.symbol.name);
+        const auto st = unattributed.count(sym);
+        const int total = st.dynamic + st.unresolved;
         // dynamic_callers: sites that call this NAME through an unknown
         // receiver (interface/virtual/duck) — real callers the static
         // graph cannot attribute. unresolved_callers: bare-name sites
         // whose target is not in the index (external/missing).
-        if (st.dynamic > 0) j["dynamic_callers"] = st.dynamic;
+        if (st.dynamic > 0) {
+            j["dynamic_callers"] = st.dynamic;
+            j["dynamic_certainty"] = st.probable ? "probable" : "possible";
+        }
         if (st.unresolved > 0) j["unresolved_callers"] = st.unresolved;
-        if (st.total() > 0) {
-            j["unresolved_same_name_calls"] = st.total();  // back-compat
+        if (total > 0) {
+            j["unresolved_same_name_calls"] = total;  // back-compat
             j["refs_note"] =
                 "incoming_refs is a lower bound: " +
                 std::to_string(st.dynamic) +
@@ -260,7 +264,7 @@ void append_refs_section(nlohmann::json& j, const EnhancedSymbol& sym,
                 " unresolved same-name call site(s) are not in the "
                 "static graph";
         }
-        int dyn_out = snap->count_dynamic_calls_out(sym.id);
+        int dyn_out = snap.count_dynamic_calls_out(sym.id);
         if (dyn_out > 0) j["dynamic_calls_out"] = dyn_out;
     }
 }
@@ -312,7 +316,9 @@ void attach_source_excerpt(nlohmann::json& j, const EnhancedSymbol& sym,
 nlohmann::json build_explore_symbol(const EnhancedSymbol& sym,
                                     std::string_view file_path,
                                     const std::vector<std::string>& includes,
-                                    ReferenceTracker& tracker) {
+                                    ReferenceTracker& tracker,
+                                    const ReferenceTracker::Snapshot& snap,
+                                    UnattributedCallCounter& unattributed) {
     nlohmann::json j;
     j["name"] = sym.symbol.name;
     j["type"] = std::string(to_string(sym.symbol.type));
@@ -349,7 +355,7 @@ nlohmann::json build_explore_symbol(const EnhancedSymbol& sym,
     }
 
     if (includes_has(includes, "refs")) {
-        append_refs_section(j, sym, tracker);
+        append_refs_section(j, sym, snap, unattributed);
     }
 
     if (includes_has(includes, "callers")) {
@@ -375,7 +381,9 @@ nlohmann::json build_explore_symbol(const EnhancedSymbol& sym,
 nlohmann::json build_inspect_result(const EnhancedSymbol& sym,
                                     const std::string& file_path,
                                     const std::vector<std::string>& includes,
-                                    MasterIndex& indexer) {
+                                    MasterIndex& indexer,
+                                    const ReferenceTracker::Snapshot& snap,
+                                    UnattributedCallCounter& unattributed) {
     auto& tracker = indexer.ref_tracker();
     nlohmann::json j;
     j["name"] = sym.symbol.name;
@@ -448,7 +456,7 @@ nlohmann::json build_inspect_result(const EnhancedSymbol& sym,
     }
 
     if (includes_has(includes, "refs")) {
-        append_refs_section(j, sym, tracker);
+        append_refs_section(j, sym, snap, unattributed);
     }
 
 
@@ -695,9 +703,13 @@ ToolResult handle_list_symbols(const nlohmann::json& params,
     // Build response
     nlohmann::json symbols_json = nlohmann::json::array();
     symbols_json.get_ref<nlohmann::json::array_t&>().reserve(all_symbols.size());
+    UnattributedCallCounter unattributed(*rt_snap, [&indexer](FileID fid) {
+        return std::string(indexer.get_file_path(fid));
+    });
     for (const auto& swf : all_symbols) {
         symbols_json.push_back(
-            build_explore_symbol(*swf.sym, swf.file_path, includes, tracker));
+            build_explore_symbol(*swf.sym, swf.file_path, includes, tracker,
+                                 *rt_snap, unattributed));
     }
 
     nlohmann::json response;
@@ -725,6 +737,9 @@ ToolResult handle_inspect_symbol(const nlohmann::json& params,
 
     auto& tracker = indexer.ref_tracker();
     auto rt_snap = tracker.pin();
+    UnattributedCallCounter unattributed(*rt_snap, [&indexer](FileID fid) {
+        return std::string(indexer.get_file_path(fid));
+    });
     auto includes = parse_inspect_includes(params.value("include", ""));
 
     std::vector<ReferenceTracker::Snapshot::SymbolHandle> matched;
@@ -778,7 +793,8 @@ ToolResult handle_inspect_symbol(const nlohmann::json& params,
         auto fp = indexer.get_file_path(sym->symbol.file_id);
         std::string rel(relative_to_root(fp, indexer.config().project.root));
         symbols_json.push_back(
-            build_inspect_result(*sym, rel, includes, indexer));
+            build_inspect_result(*sym, rel, includes, indexer, *rt_snap,
+                                 unattributed));
     }
 
     nlohmann::json response;
@@ -941,9 +957,13 @@ ToolResult handle_browse_file(const nlohmann::json& params,
     static const std::string kNoPerRowFile;
     nlohmann::json symbols_json = nlohmann::json::array();
     symbols_json.get_ref<nlohmann::json::array_t&>().reserve(filtered.size());
+    UnattributedCallCounter unattributed(*rt_snap, [&indexer](FileID fid) {
+        return std::string(indexer.get_file_path(fid));
+    });
     for (const auto& sym : filtered) {
         symbols_json.push_back(
-            build_explore_symbol(*sym, kNoPerRowFile, includes, tracker));
+            build_explore_symbol(*sym, kNoPerRowFile, includes, tracker,
+                                 *rt_snap, unattributed));
     }
 
     nlohmann::json response;

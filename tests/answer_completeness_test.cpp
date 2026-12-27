@@ -174,6 +174,26 @@ public interface IThing { void Move(); int Size { get; } }
     }
 }
 
+TEST_F(AnswerCompletenessTest, CSharpMembersWithoutModifierArePrivate) {
+    // One file per case: the names of a class and its constructor are equal.
+    write("Ctor.cs", "public class Ctor\n{\n    Ctor() { }\n}\n");
+    write("Part.cs",
+          "public partial class Part\n{\n    partial void OnChanged();\n"
+          "    partial void OnChanged() { }\n}\n");
+    index();
+    int constructors = 0;
+    const auto ctor = browse({{"file", "Ctor.cs"}});
+    for (const auto& s : ctor["symbols"]) {
+        if (s["type"] == "class") continue;
+        ++constructors;
+        EXPECT_FALSE(s.value("is_exported", false)) << s.dump();
+    }
+    EXPECT_EQ(constructors, 1);
+    auto part = browse({{"file", "Part.cs"}});
+    EXPECT_TRUE(names(part).count("OnChanged"));
+    EXPECT_FALSE(exported(part).count("OnChanged"));
+}
+
 TEST_F(AnswerCompletenessTest, PrivateFieldsOfOtherLanguagesAreNotExported) {
     write("a.ts",
           "export class A {\n  private secret = 1;\n  open = 2;\n}\n");
@@ -364,6 +384,74 @@ TEST_F(AnswerCompletenessTest, CallersOfASharedNameAreOnlyPossible) {
     const std::string summary = report["summary"];
     EXPECT_NE(summary.find("1 possible call site "), std::string::npos)
         << summary;
+}
+
+TEST_F(AnswerCompletenessTest, AnInterfaceMethodIsNoSecondImplementation) {
+    write("a.cs", R"(public interface ILayout { void MoveCs(int id); }
+public abstract class Base { public abstract void MoveCs(int id); }
+public class Layout : ILayout { public void MoveCs(int id) => Go(id); }
+public class Host
+{
+    private readonly ILayout _layout;
+    public void First() { _layout.MoveCs(1); }
+}
+)");
+    write("A.java",
+          "interface ILayout { void moveJava(int id); }\n"
+          "class Layout implements ILayout {\n"
+          "  public void moveJava(int id) { }\n}\n"
+          "class Host {\n  void first() { find().moveJava(1); }\n}\n");
+    write("a.php",
+          "<?php\ninterface ILayout { function movePhp($id); }\n"
+          "class Layout implements ILayout {\n"
+          "  public function movePhp($id) { }\n}\n"
+          "class Host {\n  function first() { $this->find()->movePhp(1); }\n"
+          "}\n");
+    write("a.kt",
+          "interface ILayout { fun moveKt(id: Int) }\n"
+          "class Layout : ILayout {\n  override fun moveKt(id: Int) { }\n}\n"
+          "class Host {\n  fun first() { find().moveKt(1) }\n}\n");
+    index();
+    for (const char* name : {"MoveCs", "moveJava", "movePhp", "moveKt"}) {
+        auto report = callers(name);
+        EXPECT_EQ(report["dynamic_certainty"], "probable")
+            << name << "\n" << report.dump(2);
+    }
+}
+
+TEST_F(AnswerCompletenessTest, AConstructorIsCountedWithItsType) {
+    write("Service.cs",
+          "public class Service\n{\n    public Service(int x) { }\n}\n"
+          "public class Host\n{\n"
+          "    public void First() { Find().Service(1); }\n}\n");
+    index();
+    auto report = callers("Service");
+    EXPECT_EQ(report["dynamic_certainty"], "probable") << report.dump(2);
+}
+
+TEST_F(AnswerCompletenessTest, InspectCountsCallsOfItsOwnLanguage) {
+    write("Service.cs",
+          "public class Service\n{\n    public void Save() { }\n}\n");
+    write("Host.cs",
+          "public class Host\n{\n"
+          "    public void First() { Find().Save(); }\n}\n");
+    write("editor.ts", "export function Save() { return 1; }\n");
+    index();
+    auto result = mcp::handle_inspect_symbol({{"name", "Save"}}, *index_);
+    ASSERT_FALSE(result.is_error) << result.text;
+    const auto answer = nlohmann::json::parse(result.text);
+    int seen = 0;
+    for (const auto& s : answer["symbols"]) {
+        ++seen;
+        const std::string file = s.value("file_path", s.value("file", ""));
+        if (file.ends_with(".ts")) {
+            EXPECT_FALSE(s.contains("dynamic_callers")) << s.dump(2);
+        } else {
+            EXPECT_EQ(s.value("dynamic_callers", 0), 1) << s.dump(2);
+            EXPECT_EQ(s.value("dynamic_certainty", ""), "probable");
+        }
+    }
+    EXPECT_EQ(seen, 2) << result.text;
 }
 
 TEST_F(AnswerCompletenessTest, CallersWithoutAnySiteStillSaysNone) {

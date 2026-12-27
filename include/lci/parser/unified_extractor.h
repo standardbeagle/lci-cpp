@@ -196,6 +196,7 @@ class UnifiedExtractor {
     /// tests = private test scaffolding).
     SymbolVisibility effective_visibility(TSNode node);
     SymbolVisibility csharp_default_visibility(TSNode node);
+    bool is_abstract_method(TSNode node);
     /// Rust: item under `mod tests` or carrying #[cfg(test)].
     bool is_rust_test_scaffold(TSNode node);
     /// A function_definition directly in a class body (Python def in a

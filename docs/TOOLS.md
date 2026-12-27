@@ -365,7 +365,8 @@ dynamic_certainty?, unresolved_call_sites[]?, unresolved_count?,
 other_language_call_sites?}`. `summary` is one line that counts every kind of
 site. `total_callers` and `total_call_sites` count confirmed ones only, so 0
 there does not mean unused. `dynamic_certainty` is `probable` when the index
-holds one implementation of the name and `possible` when several share it.
+holds one implementation of the name in the calling language and `possible`
+otherwise; a method that an interface or abstract class only declares is none.
 `other_language_call_sites` counts sites that share only the name with a
 definition in another language; they are not listed. `definitions[]`: `name`,
 `type`, `file_path`, `line`. `callers[]` is grouped by enclosing function

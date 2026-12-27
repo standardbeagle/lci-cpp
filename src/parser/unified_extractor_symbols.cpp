@@ -142,6 +142,7 @@ void UnifiedExtractor::extract_function(TSNode node,
     sym.end_column = static_cast<int>(end.column) + 1;
     sym.parameter_count = count_parameter_names(node);
     sym.visibility = effective_visibility(node);
+    sym.abstract_method = is_abstract_method(node);
     sym.test_scaffold =
         lang_ == LangId::Rust && is_rust_test_scaffold(node);
     symbols_.push_back(std::move(sym));
@@ -192,9 +193,9 @@ SymbolVisibility UnifiedExtractor::effective_visibility(TSNode node) {
 // What C# gives a declaration that names no access modifier: a member of an
 // interface is public, any other member (nested types included) is private,
 // a type outside of a type is internal. Default when the source of this node
-// does not settle it: a `partial` type or member may name its modifier in
-// another part, and an explicit interface implementation is callable through
-// the interface.
+// does not settle it: a `partial` type may name its modifier in another part
+// (a partial member may not), and an explicit interface implementation is
+// callable through the interface.
 SymbolVisibility UnifiedExtractor::csharp_default_visibility(TSNode node) {
     const std::string_view type = get_node_type(node);
     const bool is_type =
@@ -213,7 +214,7 @@ SymbolVisibility UnifiedExtractor::csharp_default_visibility(TSNode node) {
         TSNode child = ts_node_named_child(node, i);
         const std::string_view ct = get_node_type(child);
         if (ct == "explicit_interface_specifier" ||
-            (ct == "modifier" && node_text(child) == "partial")) {
+            (is_type && ct == "modifier" && node_text(child) == "partial")) {
             return SymbolVisibility::Default;
         }
     }
@@ -229,6 +230,42 @@ SymbolVisibility UnifiedExtractor::csharp_default_visibility(TSNode node) {
         }
     }
     return is_type ? SymbolVisibility::Internal : SymbolVisibility::Default;
+}
+
+// No body here because other code in the index has it: an interface or abstract
+// method, the declaring half of a partial one. An extern or native method is
+// not one of them: its declaration is all there is.
+bool UnifiedExtractor::is_abstract_method(TSNode node) {
+    if (lang_ == LangId::Kotlin) {
+        if (get_node_type(node) != "function_declaration" ||
+            !ts_node_is_null(first_named_child_typed(node, "function_body")))
+            return false;
+    } else if (lang_ == LangId::CSharp || lang_ == LangId::Java ||
+               lang_ == LangId::PHP) {
+        if (get_node_type(node) != "method_declaration" ||
+            !ts_node_is_null(ts_node_child_by_field_name(
+                node, "body", static_cast<uint32_t>(std::strlen("body")))))
+            return false;
+    } else {
+        return false;
+    }
+    const uint32_t count = ts_node_named_child_count(node);
+    for (uint32_t i = 0; i < count; ++i) {
+        TSNode child = ts_node_named_child(node, i);
+        if (get_node_type(child).find("modifier") == std::string_view::npos)
+            continue;
+        const std::string_view text = node_text(child);
+        for (std::string_view word :
+             {"extern", "native", "external"}) {
+            // C# has a node per modifier, Java and Kotlin one for them all.
+            if (text == word || text.starts_with(std::string(word) + " ") ||
+                text.ends_with(" " + std::string(word)) ||
+                text.find(" " + std::string(word) + " ") !=
+                    std::string_view::npos)
+                return false;
+        }
+    }
+    return true;
 }
 
 // Declared visibility from modifier children (PHP visibility_modifier, C#/
@@ -305,6 +342,7 @@ void UnifiedExtractor::extract_method(TSNode node,
     sym.end_column = static_cast<int>(end.column) + 1;
     sym.parameter_count = count_parameter_names(node);
     sym.visibility = effective_visibility(node);
+    sym.abstract_method = is_abstract_method(node);
     sym.test_scaffold =
         lang_ == LangId::Rust && is_rust_test_scaffold(node);
     symbols_.push_back(std::move(sym));

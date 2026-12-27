@@ -3,10 +3,13 @@
 #include <functional>
 #include <string>
 #include <string_view>
+#include <utility>
 
+#include <absl/container/flat_hash_map.h>
 #include <nlohmann/json.hpp>
 
 #include <lci/core/reference_tracker.h>
+#include <lci/language_map.h>
 
 namespace lci {
 
@@ -53,10 +56,27 @@ struct UnattributedCalls {
     bool probable{};
 };
 
-/// The counts of build_callers_report for `name`, for reports that show the
-/// number of references to a symbol. One scan of all references per call.
-UnattributedCalls count_unattributed_calls(
-    const ReferenceTracker::Snapshot& snap, std::string_view name,
-    const std::function<std::string(FileID)>& path_of);
+/// The calls that may reach a symbol beside its incoming references: sites of
+/// its name, in its language family, that the graph has no edge to it for.
+/// One scan of all references per name and family; keep one counter for all
+/// rows of an answer. `snap` must outlive it.
+class UnattributedCallCounter {
+  public:
+    UnattributedCallCounter(const ReferenceTracker::Snapshot& snap,
+                            std::function<std::string(FileID)> path_of)
+        : snap_(snap), path_of_(std::move(path_of)) {}
+
+    UnattributedCalls count(const EnhancedSymbol& symbol);
+
+  private:
+    struct ByName {
+        UnattributedCalls calls;
+        // Dynamic sites by the bodiless declaration they resolve to.
+        absl::flat_hash_map<SymbolID, int> to_declaration;
+    };
+    const ReferenceTracker::Snapshot& snap_;
+    std::function<std::string(FileID)> path_of_;
+    absl::flat_hash_map<std::pair<std::string, LangFamily>, ByName> by_name_;
+};
 
 }  // namespace lci

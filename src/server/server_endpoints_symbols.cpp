@@ -7,7 +7,6 @@
 #include <ctime>
 #include <filesystem>
 #include <functional>
-#include <map>
 #include <thread>
 
 #if defined(__GLIBC__)
@@ -425,9 +424,7 @@ void IndexServer::handle_inspect_symbol(const httplib::Request& req,
     auto path_of = [&](FileID fid) {
         return std::string(indexer_->get_file_path(fid));
     };
-    // Same-named symbols share the counts: one reference scan per name.
-    std::map<std::string, UnattributedCalls, std::less<>> unattributed;
-
+    UnattributedCallCounter unattributed(*rt_snap, path_of);
     nlohmann::json symbols = nlohmann::json::array();
     for (const auto& sym : matched) {
         auto fp = indexer_->get_file_path(sym->symbol.file_id);
@@ -470,12 +467,8 @@ void IndexServer::handle_inspect_symbol(const httplib::Request& req,
         if (sym->symbol.type == SymbolType::Function ||
             sym->symbol.type == SymbolType::Method ||
             sym->symbol.type == SymbolType::Constructor) {
-            auto [it, fresh] = unattributed.try_emplace(sym->symbol.name);
-            if (fresh) {
-                it->second = count_unattributed_calls(
-                    *rt_snap, sym->symbol.name, path_of);
-            }
-            const UnattributedCalls& calls = it->second;
+            const UnattributedCalls calls =
+                unattributed.count(*sym);
             if (calls.dynamic > 0) {
                 e["dynamic_callers"] = calls.dynamic;
                 e["dynamic_certainty"] =
