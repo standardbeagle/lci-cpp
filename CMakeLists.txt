@@ -470,9 +470,11 @@ endif()
 # the upstream tag keeps Go-parity and Karpathy-rule hot paths deterministic.
 FetchContent_Declare(tree-sitter
     SYSTEM
-    # v0.24.6, as an archive for the reason in cmake/TreeSitterGrammars.cmake.
+    # v0.24.6, as an archive in a folder named after its commit, for the reasons in
+    # cmake/TreeSitterGrammars.cmake.
     URL https://github.com/tree-sitter/tree-sitter/archive/21a517c423010811147b0b1aa1e7aedc39ce91aa.tar.gz
     DOWNLOAD_EXTRACT_TIMESTAMP FALSE
+    SOURCE_DIR ${FETCHCONTENT_BASE_DIR}/tree-sitter-21a517c42301-src
 )
 FetchContent_GetProperties(tree-sitter)
 if(NOT tree-sitter_POPULATED)
