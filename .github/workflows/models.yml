@@ -1,21 +1,13 @@
 name: Models
 
-# The lifecycle models and the TLA+ of the index (models/README.md). The scenarios that need a built lci run in ci.yml's release leg.
+# The lifecycle models and the TLA+ of the index (models/README.md). The scenarios that need a built lci run in suite.yml's release leg.
 # testwalk and statewalk come from nuget.org, pinned. GitHub-hosted, so it takes no fleet runner.
 on:
-  push:
-    branches: [main]
-    paths-ignore: ["**/*.md", "docs/**", "site/**"]
-  pull_request:
-    paths-ignore: ["**/*.md", "docs/**", "site/**"]
+  workflow_call: # the merge suite (suite.yml)
   workflow_dispatch:
 
 permissions:
   contents: read
-
-concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   models:
