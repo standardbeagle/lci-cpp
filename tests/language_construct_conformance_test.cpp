@@ -994,10 +994,14 @@ public class Tests
     @Override
     public String toString() { return ""; }
     @Test
+    // why
     void runs() { }
+    @Deprecated /* note */
+    void stops() { }
 }
 )"),
-              (Placed{"Plan:class@1", "toString:method@3", "runs:method@5"}));
+              (Placed{"Plan:class@1", "toString:method@3", "runs:method@6",
+                      "stops:method@8"}));
 }
 
 TEST(DeclarationPlace, SignatureLeavesTheAttributesOut) {

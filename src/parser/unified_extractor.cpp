@@ -735,7 +735,7 @@ TSNode UnifiedExtractor::first_declaring_child(TSNode node) {
             after_attribute = true;
             continue;
         }
-        if (after_attribute && type == "comment") continue;
+        if (after_attribute && type.ends_with("comment")) continue;
         if (type == "modifiers") {
             TSNode keyword = first_declaring_child(child);
             if (ts_node_is_null(keyword)) {
@@ -1211,7 +1211,7 @@ void UnifiedExtractor::process_symbol_node(TSNode node,
         TSNode left = ts_node_child_by_field_name(
             node, "left", static_cast<uint32_t>(std::strlen("left")));
         if (!ts_node_is_null(kind) && !ts_node_is_null(left)) {
-            extract_pattern_variables(left, visit_depth_);
+            extract_pattern_variables(left);
         }
 
     } else if (node_type == "assignment") {

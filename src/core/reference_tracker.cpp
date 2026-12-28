@@ -1435,6 +1435,8 @@ SymbolID ReferenceTracker::resolve_reference_target(
     // Type-position refs resolve against a different candidate set, so they
     // must not share cache entries with same-named value/call refs.
     if (ref.type_position) name_hash ^= 0xd6e8feb86659fd93ULL;
+    // Neither do calls: they never resolve to a member of an enum.
+    if (ref.type == ReferenceType::Call) name_hash ^= 0xe7037ed1a0b428dbULL;
     // Arity-preferring resolution: a known call-site argument count changes
     // the answer among same-name overloads, so it gets its own cache slot.
     const uint8_t call_args = ref.stored_arg_count();
@@ -1618,6 +1620,11 @@ SymbolID ReferenceTracker::resolve_reference_target(
         }
     }
 
+    // `Reset()` is the function, not the `Reset` of an enum beside it.
+    const auto is_uncallable = [&ref](SymbolType type) {
+        return ref.type == ReferenceType::Call && type == SymbolType::EnumMember;
+    };
+
     bool exclude_source = false;
     // Check same-file symbols first (fast path). A foreign-receiver call of
     // unknown type takes NO name-only match at all — not the calling symbol
@@ -1637,6 +1644,7 @@ SymbolID ReferenceTracker::resolve_reference_target(
                 if (ref.type_position &&
                     !is_type_like_symbol(sym->symbol.type))
                     continue;
+                if (is_uncallable(sym->symbol.type)) continue;
                 if (first_match == 0) first_match = id;
                 if (id != ref.source_symbol && other_match == 0)
                     other_match = id;
@@ -1716,6 +1724,7 @@ SymbolID ReferenceTracker::resolve_reference_target(
             // use into an ambiguous no-edge.
             if (ref.type_position && !is_type_like_symbol(sym->symbol.type))
                 continue;
+            if (is_uncallable(sym->symbol.type)) continue;
             LangFamily family = LangFamily::kUnknown;
             bool low_quality = false;
             uint64_t dir_hash = 0;

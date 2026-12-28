@@ -1097,7 +1097,7 @@ void UnifiedExtractor::extract_variable(TSNode node) {
     const std::string_view type = get_node_type(name_node);
     if (type == "object_pattern" || type == "array_pattern" ||
         type == "tuple_pattern") {
-        extract_pattern_variables(name_node, visit_depth_);
+        extract_pattern_variables(name_node);
         return;
     }
     add_symbol(node_text(name_node), SymbolType::Variable, node);
@@ -1105,13 +1105,14 @@ void UnifiedExtractor::extract_variable(TSNode node) {
 
 // `{ a, b: c = 1, ...rest }` declares a, c and rest. b is the property that
 // is read, and a default value or a computed key declares nothing.
-void UnifiedExtractor::extract_pattern_variables(TSNode pattern, int depth) {
+void UnifiedExtractor::pattern_names(TSNode pattern, int depth,
+                                     std::vector<TSNode>& names) {
     // visit_node stops at the same depth and says so.
     if (depth >= kMaxVisitDepth) return;
     const std::string_view type = get_node_type(pattern);
     if (type == "identifier" ||
         type == "shorthand_property_identifier_pattern") {
-        add_symbol(node_text(pattern), SymbolType::Variable, pattern);
+        names.push_back(pattern);
         return;
     }
     const char* declaring_field = nullptr;
@@ -1125,18 +1126,26 @@ void UnifiedExtractor::extract_pattern_variables(TSNode pattern, int depth) {
         TSNode child = ts_node_child_by_field_name(
             pattern, declaring_field,
             static_cast<uint32_t>(std::strlen(declaring_field)));
-        if (!ts_node_is_null(child)) extract_pattern_variables(child, depth + 1);
+        if (!ts_node_is_null(child)) pattern_names(child, depth + 1, names);
         return;
     }
     if (type != "object_pattern" && type != "array_pattern" &&
         type != "rest_pattern" && type != "tuple_pattern" &&
         type != "pattern_list" && type != "list_pattern" &&
-        type != "list_splat_pattern") {
+        type != "list_splat_pattern" && type != "expression_list") {
         return;
     }
     const uint32_t count = ts_node_named_child_count(pattern);
     for (uint32_t i = 0; i < count; ++i) {
-        extract_pattern_variables(ts_node_named_child(pattern, i), depth + 1);
+        pattern_names(ts_node_named_child(pattern, i), depth + 1, names);
+    }
+}
+
+void UnifiedExtractor::extract_pattern_variables(TSNode pattern) {
+    std::vector<TSNode> names;
+    pattern_names(pattern, visit_depth_, names);
+    for (TSNode name : names) {
+        add_symbol(node_text(name), SymbolType::Variable, name);
     }
 }
 
@@ -1185,7 +1194,7 @@ void UnifiedExtractor::extract_python_assignment(TSNode node) {
             return;
     }
 
-    extract_pattern_variables(left, visit_depth_);
+    extract_pattern_variables(left);
 }
 
 // Ruby `CONST = value` -> Constant. Constants are the only file/class-level
@@ -1619,7 +1628,7 @@ std::string UnifiedExtractor::extract_doc_comment(TSNode node) {
         TSNode above = ts_node_prev_sibling(first);
         if (ts_node_is_null(above) || get_node_type(above) != prev_type ||
             !node_text(above).starts_with("//") ||
-            ts_node_start_point(above).row + 1 !=
+            ts_node_end_point(above).row + 1 !=
                 ts_node_start_point(first).row) {
             break;
         }

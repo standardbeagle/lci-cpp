@@ -77,6 +77,7 @@ void UnifiedExtractor::process_go_type_relationships(
                                    ? ReferenceType::Extends
                                    : ReferenceType::Extends;
                     ref.strength = RefStrength::Tight;
+                    ref.type_position = true;
                     ref.referenced_name = std::string(node_text(member));
                     references_.push_back(std::move(ref));
                 }
@@ -114,6 +115,7 @@ void UnifiedExtractor::process_go_type_relationships(
                             ref.column = static_cast<int>(sp.column) + 1;
                             ref.type = ReferenceType::Extends;
                             ref.strength = RefStrength::Tight;
+                            ref.type_position = true;
                             ref.referenced_name =
                                 std::string(node_text(embed_type));
                             references_.push_back(std::move(ref));
