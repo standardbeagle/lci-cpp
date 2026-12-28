@@ -614,6 +614,8 @@ void ReferenceTracker::clear() {
     // value across a reindex must resolve it to its own symbol or to
     // nothing -- never to whichever symbol re-drew the number.
     next_ref_id_ = 1;
+    counts_wait_ = false;
+    counts_due_ = false;
     import_resolver_.clear();
     if (staging_) {
         staging_ = std::make_shared<Snapshot>();
