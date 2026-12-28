@@ -195,7 +195,7 @@ void ElementLevels::callee_names(nlohmann::json& out,
 void ElementLevels::type_hierarchy(nlohmann::json& out,
                                    const EnhancedSymbol& sym,
                                    bool empty_lists) const {
-    const auto rels = index_.ref_tracker().get_type_relationships(sym.id);
+    const auto rels = snap_.get_type_relationships(sym.id);
     if (!rels.has_relationships()) return;
     nlohmann::json hierarchy;
     auto add = [&](const char* field, const std::vector<SymbolID>& ids) {
