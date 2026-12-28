@@ -19,6 +19,7 @@
 
 #include <lci/analysis/side_effect_analyzer.h>
 #include <lci/core/context_lookup.h>
+#include <lci/core/element_levels.h>
 #include <lci/core/reference_tracker.h>
 #include <lci/idcodec.h>
 #include <lci/indexing/master_index.h>
@@ -846,16 +847,7 @@ ToolResult handle_search(const nlohmann::json& params,
                 auto callers = rt_snap->caller_count(sym->id);
                 if (callers > 0) h["callers"] = callers;
 
-                if (include_signature && !sym->signature.empty()) {
-                    // Declaration line only (browse_file convention) —
-                    // bodies belong to get_context.
-                    std::string_view sig(sym->signature);
-                    auto nl = sig.find('\n');
-                    h["signature"] =
-                        nl == std::string_view::npos
-                            ? std::string(sig)
-                            : std::string(sig.substr(0, nl)) + " …";
-                }
+                if (include_signature) ElementLevels::declaration_line(h, *sym);
 
                 // Optional include= add-ons, gated like Go on strong
                 // matches: normalizedScore >= 0.5 (scores >1 /100-normalized).

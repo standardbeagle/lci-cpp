@@ -7,6 +7,7 @@ add_library(lci_lib STATIC
     core/trigram.cpp
     core/symbol_store.cpp
     core/callers_report.cpp
+    core/element_levels.cpp
     core/file_outline.cpp
     core/symbol_filter.cpp
     core/symbol_source.cpp

@@ -14,6 +14,7 @@
 #endif
 
 #include <lci/core/callers_report.h>
+#include <lci/core/element_levels.h>
 #include <lci/core/file_outline.h>
 #include <lci/core/symbol_filter.h>
 #include <lci/core/changed_functions.h>
@@ -225,25 +226,7 @@ void IndexServer::handle_list_symbols(const httplib::Request& req,
         // stay identical and signatures only appear where Go
         // surfaces them.
         nlohmann::json e;
-        e["name"] = sym->symbol.name;
-        e["type"] = std::string(to_string(sym->symbol.type));
-        e["file"] = file_path;
-        e["line"] = sym->symbol.line;
-        e["object_id"] = encode_symbol_id(sym->id);
-        e["is_exported"] = sym->is_exported;
-        if (sym->complexity > 0) e["complexity"] = sym->complexity;
-        if (sym->parameter_count > 0) {
-            e["parameter_count"] = static_cast<int>(sym->parameter_count);
-        }
-        if (!sym->receiver_type.empty()) {
-            e["receiver_type"] = sym->receiver_type;
-        }
-        if (sym->incoming_ref_count != 0) {
-            e["incoming_refs"] = static_cast<int>(sym->incoming_ref_count);
-        }
-        if (sym->outgoing_ref_count != 0) {
-            e["outgoing_refs"] = static_cast<int>(sym->outgoing_ref_count);
-        }
+        ElementLevels::row(e, *sym, file_path);
         entries.push_back(e);
     }
 
@@ -345,119 +328,35 @@ void IndexServer::handle_inspect_symbol(const httplib::Request& req,
         include_raw == "all" || include_raw == "signature" ||
         include_raw.find("signature") != std::string::npos;
 
-    auto& tracker = indexer_->ref_tracker();
-    auto path_of = [&](FileID fid) {
-        return std::string(indexer_->get_file_path(fid));
-    };
-    UnattributedCallCounter unattributed(*rt_snap, path_of);
-    NameLineCounter lines_with_name(*indexer_);
+    ElementLevels levels(*indexer_, *rt_snap);
     nlohmann::json symbols = nlohmann::json::array();
     for (const auto& sym : matched) {
         auto fp = indexer_->get_file_path(sym->symbol.file_id);
 
         nlohmann::json e;
-        e["name"] = sym->symbol.name;
-        e["object_id"] = encode_symbol_id(sym->id);
-        e["type"] = std::string(to_string(sym->symbol.type));
-        e["file"] = fp;
-        e["line"] = sym->symbol.line;
-        // Symbol bounds: emit `end_line` (and derived `lines_of_code`) when the
-        // extractor populated it. Consumed by the CLI's `--enhanced` /
-        // `--assembly` modes to render the surrounding block. Omitted with
-        // `>` parity to git-analyze (which uses the same gating).
-        if (sym->symbol.end_line > sym->symbol.line) {
-            e["end_line"] = sym->symbol.end_line;
-            e["lines_of_code"] =
-                sym->symbol.end_line - sym->symbol.line + 1;
-        }
+        ElementLevels::name(e, *sym, fp);
+        ElementLevels::id(e, *sym);
+        // Consumed by the CLI's `--enhanced` / `--assembly` modes to render
+        // the surrounding block.
+        ElementLevels::extent(e, *sym);
         e["is_exported"] = sym->is_exported;
         e["complexity"] = sym->complexity;
         e["outgoing_refs"] = static_cast<int>(sym->outgoing_ref_count);
-        if (include_signature && !sym->signature.empty()) {
-            e["signature"] = sym->signature;
-        }
-        if (!sym->doc_comment.empty()) {
-            e["doc_comment"] = sym->doc_comment;
-        }
-        if (sym->parameter_count > 0) {
-            e["parameter_count"] = static_cast<int>(sym->parameter_count);
-        }
-        if (!sym->receiver_type.empty()) {
-            e["receiver_type"] = sym->receiver_type;
-        }
+        if (include_signature) ElementLevels::signature(e, *sym);
+        ElementLevels::doc(e, *sym);
+        ElementLevels::parameter_count(e, *sym);
+        ElementLevels::receiver(e, *sym);
         if (sym->incoming_ref_count != 0) {
             e["incoming_refs"] = static_cast<int>(sym->incoming_ref_count);
         }
-        const auto& held = lines_with_name.of(sym->symbol.name);
-        e["lines_with_name"] = held.count;
-        if (held.more) e["lines_with_name_more"] = true;
-        // Calls that no resolved edge carries: without them incoming_refs
-        // reads as "unused" for a method called through an injected field.
-        if (sym->symbol.type == SymbolType::Function ||
-            sym->symbol.type == SymbolType::Method ||
-            sym->symbol.type == SymbolType::Constructor) {
-            const UnattributedCalls calls =
-                unattributed.count(*sym);
-            if (calls.dynamic > 0) {
-                e["dynamic_callers"] = calls.dynamic;
-                e["dynamic_certainty"] =
-                    calls.probable ? "probable" : "possible";
-            }
-            if (calls.unresolved > 0) {
-                e["unresolved_callers"] = calls.unresolved;
-            }
-        }
-
-        // Callers/callees
-        auto callers = tracker.get_caller_names(sym->id);
-        if (!callers.empty()) {
-            e["callers"] = callers;
-        }
-        auto callees = tracker.get_callee_names(sym->id);
-        if (!callees.empty()) {
-            e["callees"] = callees;
-        }
-
-        // Type hierarchy
-        auto rels = tracker.get_type_relationships(sym->id);
-        if (rels.has_relationships()) {
-            nlohmann::json th;
-            th["implements"] = nlohmann::json::array();
-            th["implemented_by"] = nlohmann::json::array();
-            th["extends"] = nlohmann::json::array();
-            th["extended_by"] = nlohmann::json::array();
-
-            for (auto id : rels.implements) {
-                if (auto s = rt_snap->get_enhanced_symbol(id)) {
-                    th["implements"].push_back(s->symbol.name);
-                }
-            }
-            for (auto id : rels.implemented_by) {
-                if (auto s = rt_snap->get_enhanced_symbol(id)) {
-                    th["implemented_by"].push_back(s->symbol.name);
-                }
-            }
-            for (auto id : rels.extends) {
-                if (auto s = rt_snap->get_enhanced_symbol(id)) {
-                    th["extends"].push_back(s->symbol.name);
-                }
-            }
-            for (auto id : rels.extended_by) {
-                if (auto s = rt_snap->get_enhanced_symbol(id)) {
-                    th["extended_by"].push_back(s->symbol.name);
-                }
-            }
-            e["type_hierarchy"] = th;
-        }
-
-        // Scope chain
-        if (!sym->scope_chain.empty()) {
-            nlohmann::json chain = nlohmann::json::array();
-            for (const auto& sc : sym->scope_chain) {
-                chain.push_back(sc.name);
-            }
-            e["scope_chain"] = chain;
-        }
+        levels.lines_with_name(e, *sym);
+        levels.unattributed_calls(e, *sym);
+        levels.caller_names(e, *sym);
+        if (e["callers"].empty()) e.erase("callers");
+        levels.callee_names(e, *sym);
+        if (e["callees"].empty()) e.erase("callees");
+        levels.type_hierarchy(e, *sym, /*empty_lists=*/true);
+        ElementLevels::scope_chain(e, *sym);
 
         // Function flags
         if (sym->function_flags != 0) {
@@ -751,34 +650,10 @@ void IndexServer::handle_browse_file(const httplib::Request& req,
         // /browse-file (like /list-symbols) intentionally omits the
         // `signature` field, surfacing it only through /inspect-symbol.
         nlohmann::json e;
-        e["name"] = sym->symbol.name;
-        e["type"] = std::string(to_string(sym->symbol.type));
-        e["file"] = target_path;
-        e["line"] = sym->symbol.line;
-        // Same end_line/lines_of_code emission as /list-symbols so the CLI's
-        // enhanced/assembly output modes can resolve enclosing-block bounds
-        // via either entry point. Gated on `end_line > line` to avoid
-        // poisoning consumers with unset zero-bounds rows.
-        if (sym->symbol.end_line > sym->symbol.line) {
-            e["end_line"] = sym->symbol.end_line;
-            e["lines_of_code"] =
-                sym->symbol.end_line - sym->symbol.line + 1;
-        }
-        e["object_id"] = encode_symbol_id(sym->id);
-        e["is_exported"] = sym->is_exported;
-        if (sym->complexity > 0) e["complexity"] = sym->complexity;
-        if (sym->parameter_count > 0) {
-            e["parameter_count"] = static_cast<int>(sym->parameter_count);
-        }
-        if (!sym->receiver_type.empty()) {
-            e["receiver_type"] = sym->receiver_type;
-        }
-        if (sym->incoming_ref_count != 0) {
-            e["incoming_refs"] = static_cast<int>(sym->incoming_ref_count);
-        }
-        if (sym->outgoing_ref_count != 0) {
-            e["outgoing_refs"] = static_cast<int>(sym->outgoing_ref_count);
-        }
+        ElementLevels::row(e, *sym, target_path);
+        // Lets the CLI's enhanced/assembly output modes find the bounds of the
+        // enclosing block here as well as in /inspect-symbol.
+        ElementLevels::extent(e, *sym);
         entries.push_back(e);
     }
 
