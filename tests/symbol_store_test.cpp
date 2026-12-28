@@ -732,28 +732,35 @@ TEST(SymbolStoreTest, SetUpdateCostPerSymbolIndependentOfNameBucketSize) {
         v.assign(all.begin(), all.end());
         return v;
     };
-    auto best_per_symbol = [&](bool shared_names) {
-        SymbolStore store = build(shared_names);
-        auto snap = take_snapshot(store);
-        (void)reset_pass(store, snap);  // warmup
-        long long best = std::numeric_limits<long long>::max();
-        for (int rep = 0; rep < 5; ++rep) {
-            best = std::min(best, reset_pass(store, snap));
-        }
-        EXPECT_EQ(store.stats().total_symbols, kSymbolCount);
-        EXPECT_EQ(static_cast<int>(store.get_symbols_by_name("render").size()),
-                  shared_names ? kSymbolCount / kSharedNameCount : 0);
-        return best;
-    };
+    SymbolStore unique = build(false);
+    SymbolStore shared = build(true);
+    auto unique_snap = take_snapshot(unique);
+    auto shared_snap = take_snapshot(shared);
+    (void)reset_pass(unique, unique_snap);  // warmup
+    (void)reset_pass(shared, shared_snap);
 
-    long long unique_ns = best_per_symbol(false);
-    long long shared_ns = best_per_symbol(true);
-    // unique_ns is reset_pass's total divided by snapshot.size() -- a
-    // per-symbol AVERAGE. Each store.set() hashes once, so the whole pass is
-    // far above the symbol count and the average cannot round to zero; the
-    // clamp never becomes a fabricated denominator.
-    double ratio = static_cast<double>(shared_ns) /
-                   static_cast<double>(std::max<long long>(unique_ns, 1));
+    // The two sides take turns, and the best turn counts. Load on the machine
+    // would have to hit the shared side alone in every turn to fail a correct
+    // build; a cost that grows with the bucket is there in every turn.
+    double ratio = std::numeric_limits<double>::max();
+    long long unique_ns = 0;
+    long long shared_ns = 0;
+    for (int turn = 0; turn < 7; ++turn) {
+        const long long u = reset_pass(unique, unique_snap);
+        const long long s = reset_pass(shared, shared_snap);
+        const double r =
+            static_cast<double>(s) / static_cast<double>(std::max(u, 1LL));
+        if (r < ratio) {
+            ratio = r;
+            unique_ns = u;
+            shared_ns = s;
+        }
+    }
+    EXPECT_EQ(unique.stats().total_symbols, kSymbolCount);
+    EXPECT_EQ(shared.stats().total_symbols, kSymbolCount);
+    EXPECT_EQ(unique.get_symbols_by_name("render").size(), 0u);
+    EXPECT_EQ(shared.get_symbols_by_name("render").size(),
+              static_cast<size_t>(kSymbolCount / kSharedNameCount));
     std::printf("[ SetUpdateScaling ] unique=%lldns/sym shared=%lldns/sym ratio=%.2f\n",
                 unique_ns, shared_ns, ratio);
     std::fflush(stdout);
