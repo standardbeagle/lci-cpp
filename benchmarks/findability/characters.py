@@ -14,7 +14,7 @@ import re
 import statistics
 import sys
 
-from measure import HERE, fetch, run
+from measure import HERE, fetch, run, with_servers_of_its_own
 
 LEVELS = ["signature", "summary", "tags,name,signature",
           "signature,summary,parent", "related", "meta", "all"]
@@ -40,6 +40,7 @@ def ways(lci, folder, answer):
 
 
 def main():
+    servers = with_servers_of_its_own()  # noqa: F841 - removed at the end
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--lci", required=True)
     parser.add_argument("--work", default="benchmarks/findability/.work")

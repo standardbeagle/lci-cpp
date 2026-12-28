@@ -18,10 +18,12 @@ import argparse
 import collections
 import concurrent.futures
 import json
+import os
 import pathlib
 import re
 import subprocess
 import sys
+import tempfile
 import time
 
 HERE = pathlib.Path(__file__).resolve().parent
@@ -174,7 +176,20 @@ def rates(rows, way):
             "first_10": sum(r is not None and r <= 10 for r in ranks)}
 
 
+def with_servers_of_its_own():
+    """No server of an earlier run answers: the sockets are in a new folder.
+
+    `lci shutdown` comes back while the server is still on its way out, and
+    the next command can then meet the old one.
+    """
+    folder = tempfile.TemporaryDirectory(
+        prefix="lci-", dir="/tmp", ignore_cleanup_errors=True)
+    os.environ["XDG_RUNTIME_DIR"] = folder.name
+    return folder
+
+
 def main():
+    servers = with_servers_of_its_own()  # noqa: F841 - removed at the end
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--lci", required=True)
     parser.add_argument("--work", default="benchmarks/findability/.work")

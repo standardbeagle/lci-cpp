@@ -13,7 +13,7 @@ import json
 import pathlib
 import sys
 
-from measure import HERE, run
+from measure import HERE, run, with_servers_of_its_own
 
 COMMITS = 10
 DEPTH = 200
@@ -35,6 +35,7 @@ def history(work, name, repository):
 
 
 def main():
+    servers = with_servers_of_its_own()  # noqa: F841 - removed at the end
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--lci", required=True)
     parser.add_argument("--work", default="benchmarks/findability/.work")
