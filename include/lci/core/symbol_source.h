@@ -21,9 +21,9 @@ inline constexpr int kShowMaxLines = 200;
 
 struct ShownSource {
     /// The answer as an agent reads it: a header line per piece of code, with
-    /// its file and lines, then the code as it is in the file. A number before
-    /// each line would cost a seventh more. Whatever is left out is
-    /// named in it with the command that shows it.
+    /// its file and lines, then the code as it is in the file, with LF line
+    /// ends. A number before each line would cost a seventh more. Whatever is
+    /// left out is named in it with the command that shows it.
     std::string text;
     /// The targets that named nothing; `text` says why.
     std::vector<std::string> not_found;

@@ -1,5 +1,5 @@
 // `lci show` stands in for reading a file. These tests hold what it prints
-// against the file: whole bodies, true line numbers, and whatever is left out
+// against the file: whole bodies, the true lines in the headers, and whatever is left out
 // named with a command that shows it.
 
 #include <gtest/gtest.h>
