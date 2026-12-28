@@ -812,6 +812,10 @@ class ReferenceTracker {
         const Symbol& symbol, std::span<const ScopeInfo> scopes);
 
 
+    /// Embedding a type in a Go struct declares a field in the same place; the
+    /// struct is what extends the type, not the field.
+    static SymbolID extending_type(const Snapshot& s, SymbolID at_location);
+
     SymbolID find_symbol_at_location(const Snapshot& s, FileID file_id,
                                      int line, int col) const;
     /// Interns a reference name into the snapshot pool (writer-side;
