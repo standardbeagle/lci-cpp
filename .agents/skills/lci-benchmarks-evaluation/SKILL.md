@@ -12,7 +12,7 @@ How lci is measured today, where the numbers live, and the procedure for an hone
 | Surface | Entry point | Notes |
 |---|---|---|
 | ctest entry `lci_benchmarks` | `tests/CMakeLists.txt:341` | google-benchmark binary, label `benchmark`, excluded from the release ctest preset |
-| CI job `benchmarks` | `.github/workflows/ci.yml:346` | main-only, self-hosted runner, waits for loadavg < 2, then `bench_gate.py --threshold 1.5` |
+| CI job `benchmarks` | `.github/workflows/benchmarks.yml` | main-only, self-hosted runner, waits up to 10 min for loadavg < 6, then `bench_compare.py`: this commit against the previous one and the last release, limit 1.5x, a slowdown measured twice; judges nothing above load 6 |
 | `scripts/bench_gate.py` | `scripts/bench_gate.py:203` | default threshold 1.5x; `--update` rewrites the baseline; refuses judgment above `DEFAULT_MAX_LOAD` 2.0 |
 | baseline | `tests/benchmarks/baseline/linux-x64.json` | 14 synthetic BM_ entries, host `beagle-ab`, dated 2026-07-12 |
 | ctest entry `lci_real_project_suite` | `tests/CMakeLists.txt:285` | RUN_SERIAL, 600 s, env `LCI_CPP` + `PARITY_CORPORA` |
@@ -79,7 +79,7 @@ No `.lci.kdl` key or `include/lci/config.h` field governs benchmarking. The knob
 
 ## Invariants and traps
 
-- Perf gate under load fakes regressions (9 false ones up to 2.19x at loadavg 10+); the gate demotes itself above load 2.0 and CI snapshots pre-run load. `scripts/bench_gate.py:31`, `.github/workflows/ci.yml:398`.
+- Perf gate under load fakes regressions (9 false ones up to 2.19x at loadavg 10+); `bench_gate.py`, against stored times, enforces nothing above load 2.0; `bench_compare.py`, against programs run in the same rounds, nothing above 6.0.
 - Gate suites must not hold absolute wall-clock assertions; `FastapiSearchUnder5ms` failed S12's gate twice as the sole failure. Re-run in isolation, then pre/post A/B interleaved, never batched. `.claude/rules/test-iteration-discipline.md` rules 6 and 6a.
 - Goldens are the only oracle since Go parity was removed (30da5b6). A repo-wide output change must grep `tests/integration/goldens/` and re-pin in the same commit; run `lci_integration_suite` (~53 s) before the full gate. `.claude/rules/test-iteration-discipline.md` rules 4-5.
 - Goldens embed absolute repo-root paths (`http_reindex`), so a worktree checkout fails them spuriously. `.claude/rules/worktree-isolation-and-goldens.md` rule 2.
