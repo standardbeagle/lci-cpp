@@ -54,8 +54,12 @@ bool Provider::run_git(const std::vector<std::string>& args,
     // and terminated with `--` at each call site — argv exec stops SHELL
     // injection, not GIT option injection.
     std::vector<std::string> argv;
-    argv.reserve(args.size() + 1);
+    argv.reserve(args.size() + 3);
     argv.emplace_back("git");
+    // In a partial clone git downloads whatever object it is asked for and
+    // lacks, also for a rev-parse. This makes that an error at once.
+    argv.emplace_back("-c");
+    argv.emplace_back("protocol.allow=never");
     argv.insert(argv.end(), args.begin(), args.end());
     return subprocess::run_capture(argv, repo_root_, out, limits);
 }
