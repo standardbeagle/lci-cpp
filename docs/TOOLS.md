@@ -205,7 +205,7 @@ hierarchy and purity. `id` and `name` are mutually exclusive.
 `signature` (if any), `definition`, `context[]`, `callers` (integer
 incoming-reference count excluding the definition's own self-reference,
 omitted at zero; always an integer, never an array), and `purity`
-{`is_pure`, `purity_score`, `confidence`, `local_effects[]`,
+{`is_pure`, `purity_score`, `unknown_calls[]`, `confidence`, `local_effects[]`,
 `transitive_effects[]`, `reasons[]`} for functions/methods. Name+mode path
 adds `caller_names[]`, `callees[]`, `call_tree` (cycle-marked) and
 `lines_with_name` (indexed lines holding the name, also those of a call whose
@@ -512,10 +512,14 @@ I/O, throws), with transitive call-graph analysis.
 | `file_path` | string | (empty) | For `file` mode (or symbol lookup). |
 | `file_id` | integer | (empty) | For `file` mode, instead of `file_path`. |
 | `category` | string | (empty) | For `category` mode. |
-| `include_reasons` | boolean | false | Impurity reason strings. Every impure result carries at least one: callee classification (names the callee + category), throw sites (line), writes, dynamic calls, or unresolved calls that block a pure verdict. |
+| `include_reasons` | boolean | false | Impurity reason strings. Every impure result carries at least one: callee classification (names the callee + category), throw sites (line), writes, or dynamic calls. |
 | `include_transitive` | boolean | false | Transitive effects from callees. |
 | `include_confidence` | boolean | false | Confidence levels. |
 | `max_results` | integer | 100 | Clamped [1, 10000]. |
+
+`is_pure: true` says that no effect was found. `unknown_calls[]` beside it names
+the calls whose effects lci does not know (a library, or a function that has
+unknown calls itself); `purity_score` is then 0.8 instead of 1.0.
 
 - **symbol** → one function's purity record (categories, access patterns,
   violations, error handling).
@@ -526,8 +530,8 @@ I/O, throws), with transitive call-graph analysis.
   `database`/`db`, `network`/`net`, `throw`/`throws`/`panic`, `channel`/`chan`,
   `async`, `external_call`/`external`, `dynamic_call`/`dynamic`,
   `reflection`/`reflect`, `uncertain`/`unknown`.
-- **summary** → `{summary{total_functions, pure_functions, impure_functions,
-  purity_ratio, with_param_writes, with_global_writes, with_io_effects,
+- **summary** → `{summary{total_functions, pure_functions,
+  pure_with_unknown_calls, impure_functions, purity_ratio, with_param_writes, with_global_writes, with_io_effects,
   with_throws, with_external_calls}, total_count}`. Conditional pure-counting
   (won't report all-pure on an unannotated corpus).
 

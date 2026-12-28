@@ -896,6 +896,7 @@ void ExpansionEngine::populate_purity(HydratedRef& hr,
         categories_to_strings(info->transitive_categories);
     hr.purity.purity_score = info->purity_score;
     hr.purity.reasons = info->impurity_reasons;
+    hr.purity.unknown_calls = info->unknown_calls;
 }
 
 void ExpansionEngine::request_side_effects(HydratedRef& hr) {

@@ -81,6 +81,8 @@ struct PurityInfo {
     std::vector<std::string> transitive_categories;
     double purity_score{};
     std::vector<std::string> reasons;
+    /// See SideEffectInfo::unknown_calls.
+    std::vector<std::string> unknown_calls;
     bool available{};
     std::string unavailability_reason;
 };

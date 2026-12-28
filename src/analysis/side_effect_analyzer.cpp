@@ -1,5 +1,6 @@
 #include <lci/analysis/side_effect_analyzer.h>
 
+#include <lci/core/callers_report.h>
 #include <lci/core/reference_tracker.h>
 #include <lci/indexing/master_index.h>
 
@@ -88,6 +89,12 @@ uint32_t classify_callee_category(std::string_view callee);
 // genuinely lack column information (none in the production wiring) still pass
 // 0; error_handling joins through get_result(symbol.column), never a hand-built
 // :0 key, so an indented or same-line function is never silently missed.
+/// purity_score of a function without a found effect that calls something
+/// whose effects are not known.
+constexpr double kUnknownCallsScore = 0.8;
+
+constexpr std::string_view kUnresolvedCalls = "unresolved call(s): ";
+
 std::string make_result_key(std::string_view file, int line, int column) {
     std::string key(file);
     key += ':';
@@ -307,7 +314,7 @@ SideEffectInfo SideEffectAnalyzer::end_function() {
     // with no `reasons`. Name what makes it unprovable.
     if (info.categories == side_effect::kNone &&
         !info.unresolved_calls.empty()) {
-        std::string reason = "unresolved call(s): ";
+        std::string reason(kUnresolvedCalls);
         for (size_t i = 0; i < info.unresolved_calls.size(); ++i) {
             if (i != 0) reason += ",";
             reason += info.unresolved_calls[i].function_name.empty()
@@ -828,6 +835,50 @@ void SideEffectAnalyzer::propagate_transitive(const MasterIndex& indexer) {
             }
             info->purity_score = 0.0;
         }
+        // The parser sees no callee's body; the index knows which it has.
+        std::erase_if(info->impurity_reasons, [](const std::string& reason) {
+            return reason.starts_with(kUnresolvedCalls);
+        });
+    }
+
+    // "No effect found" says less when a callee is not known. Name those
+    // calls, and pass the doubt on to the callers.
+    std::vector<SymbolID> doubted;
+    for (SymbolID sid : sorted_symbols) {
+        SideEffectInfo* info = by_symbol.find(sid)->second;
+        if (!info->is_pure) continue;
+        for (const auto& call :
+             rt_snap->get_symbol_references(sid, "outgoing")) {
+            if (call.type != ReferenceType::Call ||
+                by_symbol.contains(call.target_symbol)) {
+                continue;
+            }
+            info->unknown_calls.emplace_back(last_name(call.referenced_name));
+        }
+        if (!info->unknown_calls.empty()) doubted.push_back(sid);
+    }
+    while (!doubted.empty()) {
+        const SymbolID sid = doubted.back();
+        doubted.pop_back();
+        const std::string& name = by_symbol.find(sid)->second->function_name;
+        for (SymbolID caller_id : ref.get_caller_symbols(sid)) {
+            const auto it = by_symbol.find(caller_id);
+            if (it == by_symbol.end() || caller_id == sid ||
+                !it->second->is_pure) {
+                continue;
+            }
+            if (it->second->unknown_calls.empty()) doubted.push_back(caller_id);
+            it->second->unknown_calls.push_back(name);
+        }
+    }
+    for (SymbolID sid : sorted_symbols) {
+        SideEffectInfo* info = by_symbol.find(sid)->second;
+        auto& unknown = info->unknown_calls;
+        if (unknown.empty()) continue;
+        std::sort(unknown.begin(), unknown.end());
+        unknown.erase(std::unique(unknown.begin(), unknown.end()),
+                      unknown.end());
+        info->purity_score = kUnknownCallsScore;
     }
 }
 
@@ -1266,7 +1317,7 @@ void SideEffectAnalyzer::compute_purity_score(SideEffectInfo& info) const {
             static_cast<double>(PurityConfidence::Proven);
     } else if (info.categories == side_effect::kNone && has_unresolved) {
         info.is_pure = false;
-        info.purity_score = 0.8;
+        info.purity_score = kUnknownCallsScore;
         info.purity_confidence_score = 0.6;
     } else {
         info.is_pure = false;

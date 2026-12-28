@@ -362,6 +362,9 @@ nlohmann::json hydrated_ref_to_json(const HydratedRef& r) {
         if (r.purity.available) {
             pj["is_pure"] = r.purity.is_pure;
             pj["purity_score"] = r.purity.purity_score;
+            if (!r.purity.unknown_calls.empty()) {
+                pj["unknown_calls"] = r.purity.unknown_calls;
+            }
             if (!r.purity.purity_level.empty()) {
                 pj["purity_level"] = r.purity.purity_level;
             }
