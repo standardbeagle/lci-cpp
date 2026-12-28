@@ -694,6 +694,12 @@ int run_inspect(const GlobalFlags& flags, const std::string& name,
             }
             std::printf("  Refs: %s, %d outgoing\n", in.c_str(),
                         sym.value("outgoing_refs", 0));
+            if (sym.contains("lines_with_name")) {
+                std::printf("  Lines with this name: %d%s (lci refs %s)\n",
+                            sym["lines_with_name"].get<int>(),
+                            sym.value("lines_with_name_more", false) ? "+" : "",
+                            sym.value("name", name).c_str());
+            }
             ++idx;
         }
     }

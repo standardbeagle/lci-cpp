@@ -4,6 +4,12 @@
 
 #include <cstring>
 #include <string>
+#include <tuple>
+#include <utility>
+
+#include <absl/hash/hash.h>
+
+#include <lci/core/callers_report.h>
 
 namespace lci::parser {
 
@@ -1660,6 +1666,90 @@ uint8_t UnifiedExtractor::call_argument_count(TSNode call_node) {
     }
     if (total < 0) return 255;
     return static_cast<uint8_t>(total > 254 ? 254 : total);
+}
+
+void UnifiedExtractor::note_declared_name(TSNode node,
+                                          std::string_view node_type) {
+    const auto note = [&](TSNode name) {
+        const TSPoint at = ts_node_start_point(name);
+        declared_names_.emplace(static_cast<int>(at.row) + 1,
+                                static_cast<int>(at.column) + 1);
+    };
+    const auto note_field = [&](std::string_view field) {
+        const TSNode name = ts_node_child_by_field_name(
+            node, field.data(), static_cast<uint32_t>(field.size()));
+        if (!ts_node_is_null(name)) note(name);
+    };
+    // A bare name or a list of them; `a.b = 1` and `a[0] = 1` use `a`.
+    const auto note_targets = [&](std::string_view field) {
+        const TSNode left = ts_node_child_by_field_name(
+            node, field.data(), static_cast<uint32_t>(field.size()));
+        if (ts_node_is_null(left)) return;
+        if (std::string_view(ts_node_type(left)) == "identifier") {
+            note(left);
+            return;
+        }
+        const uint32_t n = ts_node_named_child_count(left);
+        const std::string_view type = ts_node_type(left);
+        if (type != "expression_list" && type != "pattern_list" &&
+            type != "tuple_pattern") {
+            return;
+        }
+        for (uint32_t i = 0; i < n; ++i) {
+            const TSNode child = ts_node_named_child(left, i);
+            if (std::string_view(ts_node_type(child)) == "identifier") {
+                note(child);
+            }
+        }
+    };
+    if (node_type.ends_with("_definition") ||
+        node_type.ends_with("_declaration") || node_type.ends_with("_spec") ||
+        node_type.ends_with("_declarator") || node_type.ends_with("_item") ||
+        node_type.ends_with("_elem") || node_type == "class") {
+        note_field("name");
+    }
+    if (lang_ == LangId::Go &&
+        (node_type == "short_var_declaration" || node_type == "range_clause")) {
+        note_targets("left");
+    } else if (lang_ == LangId::Python) {
+        if (node_type == "assignment") {
+            note_targets("left");
+        } else if (node_type == "keyword_argument") {
+            // `f(size=1)` names a parameter of f, not a symbol `size` here.
+            note_field("name");
+        }
+    }
+}
+
+void UnifiedExtractor::keep_one_reference_per_site() {
+    // One name in the text is one reference. A Usage says the least about it:
+    // it goes where the name declares, and where another reference (a call, a
+    // base class) already stands for the same name in the same place. `new S()`
+    // is two: a use of S and a call of S.constructor.
+    absl::flat_hash_map<std::tuple<int, int, size_t>, size_t> kept;
+    kept.reserve(references_.size());
+    size_t out = 0;
+    for (size_t i = 0; i < references_.size(); ++i) {
+        Reference& ref = references_[i];
+        const std::pair<int, int> site{ref.line, ref.column};
+        const bool usage = ref.type == ReferenceType::Usage;
+        if (usage && declared_names_.contains(site)) continue;
+        const auto [it, first] = kept.try_emplace(
+            {ref.line, ref.column,
+             absl::HashOf(last_name(ref.referenced_name))},
+            out);
+        if (!first) {
+            if (usage) continue;
+            Reference& earlier = references_[it->second];
+            if (earlier.type == ReferenceType::Usage) {
+                earlier = std::move(ref);
+                continue;
+            }
+        }
+        if (out != i) references_[out] = std::move(ref);
+        ++out;
+    }
+    references_.resize(out);
 }
 
 Reference UnifiedExtractor::create_call_reference(TSNode name_node,

@@ -3,3 +3,4 @@ Add (function) ${CORPUS}/a.go:3
   Complexity: 1
   Scope: multi-lang > a.go > Add
   Refs: 0 incoming, 2 outgoing
+  Lines with this name: 1 (lci refs Add)

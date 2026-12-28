@@ -18,6 +18,7 @@
 #include <re2/re2.h>
 
 #include <lci/analysis/side_effect_analyzer.h>
+#include <lci/core/callers_report.h>
 #include <lci/core/context_lookup.h>
 #include <lci/core/graph_propagator.h>
 #include <lci/core/reference_tracker.h>
@@ -488,6 +489,12 @@ ToolResult handle_get_context(const nlohmann::json& params,
                 }
                 ctx["caller_names"] = std::move(caller_names);
                 ctx["callees"] = std::move(callees);
+                // A call whose receiver type is unknown has no caller name
+                // here: the lines that hold the name say how much there is.
+                const auto held = indexer.count_lines_with_name(
+                    std::string(last_name(sym->symbol.name)));
+                ctx["lines_with_name"] = held.count;
+                if (held.more) ctx["lines_with_name_more"] = true;
 
                 // Recursive call tree to `max_depth` levels.
                 // Cycle detection via visited set keyed on SymbolID. We chase

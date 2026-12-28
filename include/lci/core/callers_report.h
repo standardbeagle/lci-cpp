@@ -29,6 +29,7 @@ namespace lci {
 ///     "dynamic_certainty": "probable" | "possible",
 ///     "unresolved_call_sites": [{"caller","file_path","line"}...],
 ///     "other_language_call_sites": N
+///     "lines_with_name": N, "lines_with_name_more": true   (added by callers)
 ///   }
 /// `callers` groups confirmed sites by enclosing symbol, sorted by
 /// (file_path, line) — deterministic across machines. Dynamic/unresolved
@@ -47,6 +48,13 @@ namespace lci {
 nlohmann::json build_callers_report(
     const ReferenceTracker::Snapshot& snap, std::string_view name,
     int max_callers, const std::function<std::string(FileID)>& path_of);
+
+/// `A::run` and `A.run` name `run`.
+std::string_view last_name(std::string_view name);
+
+/// Says in the report how many lines hold the name at all. A use that is no
+/// call (a function given as a value, a call in markup) is among them only.
+void add_lines_with_name(nlohmann::json& report, int count, bool more);
 
 /// Call sites that may call a symbol although no resolved edge says so.
 struct UnattributedCalls {
