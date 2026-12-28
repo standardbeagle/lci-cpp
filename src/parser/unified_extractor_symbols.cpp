@@ -711,15 +711,12 @@ void UnifiedExtractor::extract_c_typedef(TSNode node) {
         // The name of `typedef Edge* const* Edges;` and of
         // `typedef int (*Compare)(Edge*);` is below other declarators.
         TSNode name_node = ts_node_child(node, i);
-        while (true) {
-            TSNode inner = inner_declarator(name_node);
-            if (ts_node_is_null(inner) &&
-                get_node_type(name_node) == "parenthesized_declarator") {
-                inner = ts_node_named_child(name_node, 0);
-            }
-            if (ts_node_is_null(inner)) break;
+        for (TSNode inner = name_node; !ts_node_is_null(inner);
+             inner = inner_declarator(inner)) {
             name_node = inner;
         }
+        const std::string_view type = get_node_type(name_node);
+        if (!type.ends_with("identifier") && type != "primitive_type") continue;
         const std::string_view name = node_text(name_node);
         if (name.empty()) continue;
 
