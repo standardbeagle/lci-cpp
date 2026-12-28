@@ -4,6 +4,8 @@
 #include <string_view>
 #include <vector>
 
+#include <nlohmann/json.hpp>
+
 #include <lci/core/reference_tracker.h>
 
 namespace lci {
@@ -35,19 +37,27 @@ FileOutline build_file_outline(
 
 class MasterIndex;
 
-/// What a file only declares: C and C++ prototypes and classes (`class Edge;`),
-/// and the overload signatures of TypeScript. The index has no symbol for them,
-/// so an outline has to say how many there are. 0 for any other language.
-int count_declarations_without_body(const MasterIndex& index, FileID file_id);
+/// What an outline of the file cannot list, so that it can say so.
+struct FileGaps {
+    /// Why the index cannot say which symbols the file has: `oversize`,
+    /// `minified_bundle` or `unsupported_grammar`. Empty when it can.
+    std::string_view symbols_unknown;
+    /// C and C++ prototypes and classes (`class Edge;`) and the overload
+    /// signatures of TypeScript. The index has no symbol for them.
+    int declarations_without_body{};
+    /// Parts the grammar could not read, such as a signature cut in two by
+    /// `#if`. The symbols in and around them can be missing.
+    int unread_parts{};
+    int first_unread_line{};
+};
 
-/// Why the index cannot say which symbols a file has: `oversize`,
-/// `minified_bundle` or `unsupported_grammar`. Empty when it can.
-std::string_view symbols_unknown_because(const MasterIndex& index,
-                                         FileID file_id);
+FileGaps find_file_gaps(const MasterIndex& index, FileID file_id);
 
-/// The same count for a text; `extension` is that of its file, with the dot.
-int count_declarations_without_body(std::string_view content,
-                                    std::string_view extension);
+/// The same for a text; `extension` is that of its file, with the dot.
+FileGaps find_text_gaps(std::string_view content, std::string_view extension);
+
+/// The gaps there are, as fields of an answer.
+void add_file_gaps(nlohmann::json& answer, const FileGaps& gaps);
 
 /// Counts over every symbol of a file, whatever the outline leaves out.
 struct FileOutlineStats {

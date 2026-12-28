@@ -17,6 +17,7 @@
 #include <lci/indexing/master_index.h>
 #include <lci/indexing/pipeline_types.h>
 #include <lci/parser/parser_pool.h>
+#include <lci/parser/svelte_script.h>
 
 namespace lci {
 
@@ -247,36 +248,22 @@ std::string_view refused_by_parser(const MasterIndex& index,
     return {};
 }
 
-bool declares_without_body(std::string_view extension,
-                           parser::Language& language) {
-    return parser::language_from_extension(extension, language) &&
-           (language == parser::Language::Cpp ||
-            language == parser::Language::C ||
-            language == parser::Language::TypeScript ||
-            language == parser::Language::Tsx);
+bool declares_without_body(parser::Language language) {
+    return language == parser::Language::Cpp ||
+           language == parser::Language::C ||
+           language == parser::Language::TypeScript ||
+           language == parser::Language::Tsx;
 }
 
-}  // namespace
-
-int count_declarations_without_body(std::string_view content,
-                                    std::string_view extension) {
-    parser::Language language{};
-    if (!declares_without_body(extension, language)) return 0;
-    parser::PooledParser ts_parser(language);
-    if (!ts_parser) return 0;
-    parser::UniqueTree tree(
-        ts_parser_parse_string(ts_parser.get(), nullptr, content.data(),
-                               static_cast<uint32_t>(content.size())));
-    if (!tree) return 0;
-
+int count_declarations_without_body(TSNode root, std::string_view content) {
     int found = 0;
-    std::vector<TSNode> open = {ts_tree_root_node(tree.get())};
+    std::vector<TSNode> open = {root};
     while (!open.empty()) {
         const TSNode node = open.back();
         open.pop_back();
-        const std::string_view type = ts_node_type(node);
         // `Foo bar(x);` in a body is a variable more often than a prototype.
-        if (type == "compound_statement") continue;
+        if (std::string_view(ts_node_type(node)) == "compound_statement")
+            continue;
         found += declarations_without_body_at(node, content);
         const uint32_t count = ts_node_named_child_count(node);
         for (uint32_t i = 0; i < count; ++i) {
@@ -286,28 +273,76 @@ int count_declarations_without_body(std::string_view content,
     return found;
 }
 
-int count_declarations_without_body(const MasterIndex& index, FileID file_id) {
-    const std::string extension = extension_of(index, file_id);
-    parser::Language language{};
-    if (!declares_without_body(extension, language)) return 0;
-    const FileText text(index, file_id);
-    if (!refused_by_parser(index, text.view()).empty()) return 0;
-    return count_declarations_without_body(text.view(), extension);
+void find_unread_parts(TSNode root, FileGaps& gaps) {
+    std::vector<TSNode> open = {root};
+    while (!open.empty()) {
+        const TSNode node = open.back();
+        open.pop_back();
+        if (!ts_node_has_error(node)) continue;
+        if (ts_node_is_error(node) || ts_node_is_missing(node)) {
+            const int line = static_cast<int>(ts_node_start_point(node).row) + 1;
+            if (gaps.unread_parts++ == 0 || line < gaps.first_unread_line)
+                gaps.first_unread_line = line;
+            continue;
+        }
+        const uint32_t count = ts_node_child_count(node);
+        for (uint32_t i = 0; i < count; ++i) {
+            open.push_back(ts_node_child(node, i));
+        }
+    }
 }
 
-std::string_view symbols_unknown_because(const MasterIndex& index,
-                                         FileID file_id) {
-    if (!index.ref_tracker().pin()->get_file_enhanced_symbols(file_id).empty()) {
-        return {};
+}  // namespace
+
+FileGaps find_text_gaps(std::string_view content, std::string_view extension) {
+    FileGaps gaps;
+    std::string script;
+    if (extension == ".svelte") {
+        extension =
+            parser::mask_svelte_script(content, script).typescript ? ".ts"
+                                                                   : ".js";
+        content = script;
     }
-    const std::string extension = extension_of(index, file_id);
     parser::Language language{};
-    // A Svelte file is read by the grammar of its script.
-    if (extension != ".svelte" &&
-        !parser::language_from_extension(extension, language)) {
-        return to_string(ParseSkipReason::UnsupportedGrammar);
+    if (!parser::language_from_extension(extension, language)) {
+        gaps.symbols_unknown = to_string(ParseSkipReason::UnsupportedGrammar);
+        return gaps;
     }
-    return refused_by_parser(index, FileText(index, file_id).view());
+    parser::PooledParser ts_parser(language);
+    if (!ts_parser) return gaps;
+    parser::UniqueTree tree(
+        ts_parser_parse_string(ts_parser.get(), nullptr, content.data(),
+                               static_cast<uint32_t>(content.size())));
+    if (!tree) return gaps;
+    const TSNode root = ts_tree_root_node(tree.get());
+    if (declares_without_body(language)) {
+        gaps.declarations_without_body =
+            count_declarations_without_body(root, content);
+    }
+    find_unread_parts(root, gaps);
+    return gaps;
+}
+
+FileGaps find_file_gaps(const MasterIndex& index, FileID file_id) {
+    const FileText text(index, file_id);
+    FileGaps gaps;
+    gaps.symbols_unknown = refused_by_parser(index, text.view());
+    if (gaps.symbols_unknown.empty())
+        gaps = find_text_gaps(text.view(), extension_of(index, file_id));
+    if (!index.ref_tracker().pin()->get_file_enhanced_symbols(file_id).empty())
+        gaps.symbols_unknown = {};
+    return gaps;
+}
+
+void add_file_gaps(nlohmann::json& answer, const FileGaps& gaps) {
+    if (!gaps.symbols_unknown.empty())
+        answer["symbols_unknown"] = gaps.symbols_unknown;
+    if (gaps.declarations_without_body > 0)
+        answer["declarations_without_body"] = gaps.declarations_without_body;
+    if (gaps.unread_parts > 0) {
+        answer["unread_parts"] = gaps.unread_parts;
+        answer["first_unread_line"] = gaps.first_unread_line;
+    }
 }
 
 }  // namespace lci

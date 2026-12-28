@@ -280,7 +280,8 @@ Enumerate + filter symbols across the index. The "ls" for code.
 | `include` | string | `signature,ids` | `signature`, `doc`, `refs`, `callers`, `callees`, `scope`, `ids`, `all`. |
 
 **Output**: `{symbols[], total, showing, has_more,
-declarations_without_body?, symbols_unknown?}` (the last two, as in `browse_file`, when `file`
+declarations_without_body?, symbols_unknown?, unread_parts?,
+first_unread_line?}` (the last four, as in `browse_file`, when `file`
 names one file). Each symbol always has
 `name`, `type`, `file`, `line`, `is_exported`; conditionally `object_id`,
 `signature`, `doc_comment`, `complexity`, `parameter_count`, `receiver_type`,
@@ -335,6 +336,7 @@ Symbol outline for a single file, with optional stats.
 **Output**: `{file{path,file_id,language}, symbols[], total, showing,
 has_more, more_hint?, declarations_without_body?, declarations_hint?,
 symbols_unknown?, symbols_unknown_hint?,
+unread_parts?, first_unread_line?, unread_parts_hint?,
 locals_left_out?, locals_hint?, stats?}`. A cut list says
 so: `total` counts every match, `showing` the listed ones, and `more_hint`
 names the `max` that lists them all. `locals_left_out` counts the matches that
@@ -342,12 +344,15 @@ only `locals=true` lists. `symbols_unknown` (`oversize`, `minified_bundle` or
 `unsupported_grammar`) says that the file was indexed as text only: an empty
 list is then no proof of a file without symbols. `declarations_without_body` counts the C and C++
 prototypes and forward declarations (`class Edge;`) and the TypeScript overload
-signatures of the file, which have no symbol. `stats`:
+signatures of the file, which have no symbol. `unread_parts` counts the parts
+that the parser could not read, often a declaration cut in two by `#if`: symbols
+in or around them can be missing. `stats`:
 `symbol_count`, `function_count`, `type_count`, `exported_count`,
 `max_complexity`, `avg_complexity` (computed over the whole file, not the
 filtered subset).
 
-When `file` matches more than one indexed file, the lexicographically
+A `file` that is the whole path from the root means that file. When it only
+matches the end of more than one indexed path, the lexicographically
 smallest root-relative path is browsed and the response adds `ambiguous`
 (the first 20 matching paths, sorted), `ambiguous_total` (the full count)
 and `ambiguous_hint`.

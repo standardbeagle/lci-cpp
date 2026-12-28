@@ -1,10 +1,13 @@
 #include <lci/core/symbol_filter.h>
 
 #include <algorithm>
+#include <filesystem>
 #include <iterator>
+#include <system_error>
 #include <tuple>
 
 #include <lci/core/text.h>
+#include <lci/search/search_engine.h>
 
 namespace lci {
 
@@ -95,6 +98,25 @@ bool SymbolFilter::matches(const EnhancedSymbol& sym) const {
     if (min_params && params < *min_params) return false;
     if (max_params && params > *max_params) return false;
     return true;
+}
+
+bool is_the_path(std::string_view path, std::string_view root,
+                 std::string_view asked) {
+    if (path == asked) return true;
+    if (asked.starts_with("./")) asked.remove_prefix(2);
+    return relative_to_root(path, root) == asked;
+}
+
+std::string why_not_indexed(const std::string& root, const std::string& asked) {
+    std::error_code ec;
+    if (!asked.empty() &&
+        std::filesystem::is_regular_file(std::filesystem::path(root) / asked,
+                                         ec)) {
+        return "file not in the index: " + asked +
+               " exists, but the index leaves it out (`lci list --left-out` "
+               "says why); read the file itself";
+    }
+    return "file not found: " + asked;
 }
 
 std::optional<FileChoice> choose_file(std::vector<FileCandidate> candidates) {

@@ -718,6 +718,58 @@ TEST_F(AnswerCompletenessTest, BrowseParsesNoFileTheIndexerRefused) {
     EXPECT_FALSE(browse({{"file", "small.h"}}).contains("symbols_unknown"));
 }
 
+TEST_F(AnswerCompletenessTest, BrowseTakesTheWholePathAtItsWord) {
+    write("examples/tests/conftest.py", "def example():\n    pass\n");
+    write("tests/conftest.py", "def app():\n    pass\n");
+    write("obj/left_out.py", "def gone():\n    pass\n");
+    config_.exclude.push_back("**/obj/**");
+    index();
+    const auto own = browse({{"file", "tests/conftest.py"}});
+    EXPECT_EQ(names(own), std::set<std::string>{"app"});
+    EXPECT_FALSE(own.contains("ambiguous"));
+    EXPECT_EQ(browse({{"file", "conftest.py"}}).value("ambiguous_total", 0), 2);
+
+    const std::string left_out =
+        browse({{"file", "obj/left_out.py"}}).value("reason", "");
+    EXPECT_NE(left_out.find("leaves it out"), std::string::npos) << left_out;
+    const std::string missing =
+        browse({{"file", "obj/none.py"}}).value("reason", "");
+    EXPECT_NE(missing.find("file not found"), std::string::npos) << missing;
+}
+
+TEST_F(AnswerCompletenessTest, BrowseSaysWhatTheParserCouldNotRead) {
+    write("a.cs",
+          "class Map\n{\n    public void Find(\n#if SPAN\n"
+          "        ReadOnlySpan<char> name,\n#else\n        string name,\n"
+          "#endif\n        int level)\n    {\n    }\n}\n");
+    write("b.cs", "class Map\n{\n    public void Find(int level) { }\n}\n");
+    write("c.svelte", "<script>\nfunction run( {\n</script>\n<p>a < b</p>\n");
+    write("d.svelte", "<script>\nfunction run() {}\n</script>\n<p>a < b</p>\n");
+    index();
+    const auto cut = browse({{"file", "a.cs"}});
+    EXPECT_GT(cut.value("unread_parts", 0), 0);
+    EXPECT_GE(cut.value("first_unread_line", 0), 1);
+    EXPECT_TRUE(browse({{"file", "c.svelte"}}).contains("unread_parts"));
+    EXPECT_FALSE(browse({{"file", "b.cs"}}).contains("unread_parts"));
+    EXPECT_FALSE(browse({{"file", "d.svelte"}}).contains("unread_parts"));
+}
+
+TEST_F(AnswerCompletenessTest, ATypeOfAnotherHasItsOwnName) {
+    write("a.go", "package a\n\ntype Key string\n\ntype Keys []Key\n");
+    write("a.h",
+          "struct Edge { int id; };\ntypedef Edge* EdgePtr;\n"
+          "typedef const char* const_iterator;\n"
+          "typedef int (*Compare)(Edge* a, Edge* b);\n"
+          "typedef struct { int x; } Point, *PointPtr;\n"
+          "typedef unsigned long long uint64_t;\n");
+    index();
+    EXPECT_EQ(names(browse({{"file", "a.go"}})),
+              (std::set<std::string>{"Key", "Keys"}));
+    EXPECT_EQ(names(browse({{"file", "a.h"}, {"kind", "type"}})),
+              (std::set<std::string>{"Edge", "EdgePtr", "const_iterator", "Compare",
+                                     "Point", "PointPtr", "uint64_t"}));
+}
+
 TEST_F(AnswerCompletenessTest, AMemberDoesNotStandBeforeTheNameItself) {
     write("a.cc", "void Store::Open() {}\nvoid Log::Open() {}\n");
     write("z.cc", "void Open() {}\nvoid File::Open() {}\n");
