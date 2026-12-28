@@ -33,6 +33,7 @@ void PostingsIndex::write_snapshot(Fn&& fn) {
     auto next = std::make_shared<Snapshot>(
         *snapshot_.load(std::memory_order_acquire));
     fn(*next);
+    fold_into_base(*next);
     snapshot_.store(std::move(next), std::memory_order_release);
 }
 
@@ -47,6 +48,11 @@ void PostingsIndex::set_bulk_indexing(bool enabled) {
         snapshot_.store(std::move(staging_), std::memory_order_release);
         staging_ = nullptr;
     }
+}
+
+void PostingsIndex::fold_staged() {
+    std::lock_guard<std::mutex> lk(write_mu_);
+    if (staging_) fold_into_base(*staging_);
 }
 
 bool PostingsIndex::is_token_char(uint8_t b) {
@@ -174,17 +180,75 @@ std::vector<PostingsToken> PostingsIndex::tokenize_content(
 
 void PostingsIndex::erase_posting_at(Snapshot& snap, uint32_t token_id,
                                      uint32_t pos) {
-    auto& vec = snap.postings[token_id];
+    auto& vec = snap.recent.postings[token_id];
     const uint32_t last = static_cast<uint32_t>(vec.size()) - 1;
     if (pos != last) {
         vec[pos] = vec[last];
         const FileID moved_file = vec[pos].first;
         // Invariant: a file has an entry in postings[t] iff t is in its
-        // reverse map. at() throws on violation -- fail fast, never
+        // positions. at() throws on violation -- fail fast, never
         // silently insert a phantom position.
-        snap.reverse_keys.at(moved_file).at(token_id) = pos;
+        snap.recent_positions.at(moved_file).at(token_id) = pos;
     }
     vec.pop_back();
+}
+
+void PostingsIndex::drop_file(Snapshot& snap, FileID file_id) {
+    snap.partial_files.erase(file_id);
+    if (snap.base->files.contains(file_id)) {
+        snap.gone_from_base.insert(file_id);
+    }
+    const auto positions = snap.recent_positions.find(file_id);
+    if (positions == snap.recent_positions.end()) return;
+    for (const auto& [token_id, pos] : positions->second) {
+        erase_posting_at(snap, token_id, pos);
+        // The id + interned string stay even when postings empty --
+        // see the Snapshot comment.
+    }
+    snap.recent_positions.erase(positions);
+}
+
+void PostingsIndex::fold_into_base(Snapshot& snap) {
+    const size_t in_base = snap.base->files.size();
+    if (snap.recent_positions.size() * 4 <= in_base &&
+        snap.gone_from_base.size() * 4 <= in_base) {
+        return;
+    }
+    auto next = std::make_shared<Snapshot::Base>();
+    if (snap.gone_from_base.size() == in_base) {
+        next->lists = std::move(snap.recent);
+    } else {
+        const auto take = [&next](const Snapshot::Lists& lists,
+                                  const auto& counts) {
+            for (const auto& [token, id] : lists.token_to_id) {
+                std::vector<std::pair<FileID, int>>* into = nullptr;
+                for (const auto& posting : lists.postings[id]) {
+                    if (!counts(posting.first)) continue;
+                    if (into == nullptr) {
+                        const auto [at, inserted] =
+                            next->lists.token_to_id.try_emplace(
+                                token, static_cast<uint32_t>(
+                                           next->lists.postings.size()));
+                        if (inserted) next->lists.postings.emplace_back();
+                        into = &next->lists.postings[at->second];
+                    }
+                    into->push_back(posting);
+                }
+            }
+        };
+        snap.for_each_lists(take);
+        for (const FileID file : snap.base->files) {
+            if (!snap.gone_from_base.contains(file)) next->files.insert(file);
+        }
+    }
+    for (const auto& [file, positions] : snap.recent_positions) {
+        next->files.insert(file);
+    }
+    snap.base = std::move(next);
+    snap.gone_from_base.clear();
+    snap.recent = {};
+    // Not clear(), which would keep the table's memory.
+    snap.recent_positions = {};
 }
 
 void PostingsIndex::index_file_pretokenized(FileID file_id,
@@ -193,35 +257,26 @@ void PostingsIndex::index_file_pretokenized(FileID file_id,
     if (tokens.empty() && !truncated) return;
 
     write_snapshot([&](Snapshot& snap) {
-        if (truncated) snap.partial_files.insert(file_id);
-
         // Double-index guard, per FILE not per entry: a re-index without
         // a prior remove would append duplicate postings, so clear the
         // file's old entries first. The normal pipeline removes stale
-        // data before re-integrating, making this a no-op there. Each
-        // removal is a swap-pop at the recorded position -- O(tokens),
-        // independent of how many files share each token.
-        if (auto rk = snap.reverse_keys.find(file_id);
-            rk != snap.reverse_keys.end()) {
-            for (const auto& [token_id, pos] : rk->second) {
-                erase_posting_at(snap, token_id, pos);
-            }
-            snap.reverse_keys.erase(rk);
-        }
+        // data before re-integrating, making this a no-op there.
+        drop_file(snap, file_id);
+        if (truncated) snap.partial_files.insert(file_id);
 
-        auto& refs = snap.reverse_keys[file_id];
+        auto& refs = snap.recent_positions[file_id];
         refs.reserve(tokens.size());
         for (auto& pt : tokens) {
             // Intern: move the string in only on first sight; every later
             // appearance of this token, in any file, costs 4 bytes.
-            auto [it, inserted] = snap.token_to_id.try_emplace(
+            auto [it, inserted] = snap.recent.token_to_id.try_emplace(
                 std::move(pt.token),
-                static_cast<uint32_t>(snap.postings.size()));
-            if (inserted) snap.postings.emplace_back();
+                static_cast<uint32_t>(snap.recent.postings.size()));
+            if (inserted) snap.recent.postings.emplace_back();
             const uint32_t id = it->second;
             // tokenize dedups per file and the guard above cleared any
             // prior entries, so a plain append cannot duplicate.
-            auto& vec = snap.postings[id];
+            auto& vec = snap.recent.postings[id];
             refs.emplace(id, static_cast<uint32_t>(vec.size()));
             vec.emplace_back(file_id, pt.offset);
         }
@@ -237,18 +292,7 @@ void PostingsIndex::index_file(FileID file_id, std::string_view content,
 }
 
 void PostingsIndex::remove_file(FileID file_id) {
-    write_snapshot([&](Snapshot& snap) {
-        snap.partial_files.erase(file_id);
-        auto rk_it = snap.reverse_keys.find(file_id);
-        if (rk_it == snap.reverse_keys.end()) return;
-
-        for (const auto& [token_id, pos] : rk_it->second) {
-            erase_posting_at(snap, token_id, pos);
-            // The id + interned string stay even when postings empty --
-            // see the Snapshot comment.
-        }
-        snap.reverse_keys.erase(rk_it);
-    });
+    write_snapshot([&](Snapshot& snap) { drop_file(snap, file_id); });
 }
 
 void PostingsIndex::find(std::string_view token, bool case_insensitive,
@@ -273,15 +317,18 @@ void PostingsIndex::find(std::string_view token, bool case_insensitive,
 
     // Lock-free read over the immutable snapshot.
     auto snap = load_snapshot();
-    auto it = snap->token_to_id.find(tok);
-    if (it != snap->token_to_id.end()) {
-        const auto& vec = snap->postings[it->second];
-        files_out.reserve(vec.size() + snap->partial_files.size());
+    snap->for_each_lists([&](const Snapshot::Lists& lists, const auto& counts) {
+        const auto it = lists.token_to_id.find(tok);
+        if (it == lists.token_to_id.end()) return;
+        const auto& vec = lists.postings[it->second];
+        files_out.reserve(files_out.size() + vec.size() +
+                          snap->partial_files.size());
         for (const auto& [fid, off] : vec) {
+            if (!counts(fid)) continue;
             files_out.push_back(fid);
             offsets_out[fid] = off;
         }
-    }
+    });
 
     // PARTIAL files self-nominate (offset -1 = "unknown, scan me"): their
     // token set was capped at index time, so their absence from the token
@@ -333,13 +380,6 @@ PostingsIndex::Narrowing PostingsIndex::narrow(std::string_view pattern) const {
 
     auto snap = load_snapshot();
 
-    auto add_postings = [&](uint32_t id, absl::flat_hash_set<FileID>& dst) {
-        for (const auto& [fid, off] : snap->postings[id]) {
-            (void)off;
-            dst.insert(fid);
-        }
-    };
-
     bool first_constraint = true;
     for (const auto& run : runs) {
         // Un-indexed run lengths contribute no constraint; dropping a
@@ -349,33 +389,38 @@ PostingsIndex::Narrowing PostingsIndex::narrow(std::string_view pattern) const {
         }
 
         absl::flat_hash_set<FileID> current;
-        if (!run.left_open && !run.right_open) {
-            // Interior run: content must hold it as an exact token.
-            auto it = snap->token_to_id.find(run.text);
-            if (it != snap->token_to_id.end()) {
-                add_postings(it->second, current);
+        snap->for_each_lists([&](const Snapshot::Lists& lists,
+                                 const auto& counts) {
+            auto add_postings = [&](uint32_t id) {
+                for (const auto& [fid, off] : lists.postings[id]) {
+                    if (counts(fid)) current.insert(fid);
+                }
+            };
+            if (!run.left_open && !run.right_open) {
+                // Interior run: content must hold it as an exact token.
+                const auto it = lists.token_to_id.find(run.text);
+                if (it != lists.token_to_id.end()) add_postings(it->second);
+                return;
             }
-        } else {
             // Edge run: the matching content token may extend past the
             // open side(s). One linear pass over the interned vocabulary
             // — bounded by the token census (~50k on the self repo), and
             // only paid for patterns whose first/last char is a token
             // char.
             const std::string& t = run.text;
-            for (const auto& [token, id] : snap->token_to_id) {
+            for (const auto& [token, id] : lists.token_to_id) {
                 if (token.size() < t.size()) continue;
                 bool match;
                 if (run.left_open && run.right_open) {
                     match = token.find(t) != std::string::npos;
                 } else if (run.left_open) {
-                    match = token.compare(token.size() - t.size(),
-                                          t.size(), t) == 0;
+                    match = token.ends_with(t);
                 } else {
-                    match = token.compare(0, t.size(), t) == 0;
+                    match = token.starts_with(t);
                 }
-                if (match) add_postings(id, current);
+                if (match) add_postings(id);
             }
-        }
+        });
 
         n.informative = true;
         if (first_constraint) {
@@ -405,14 +450,16 @@ PostingsIndex::Narrowing PostingsIndex::narrow(std::string_view pattern) const {
 PostingsIndex::MemoryStats PostingsIndex::memory_stats() const {
     auto snap = load_snapshot();
     MemoryStats st;
-    for (const auto& [tok, id] : snap->token_to_id) {
-        st.token_string_bytes += tok.size();
-    }
-    for (const auto& vec : snap->postings) {
-        st.posting_entries += vec.size();
-    }
-    for (const auto& [fid, ids] : snap->reverse_keys) {
-        st.reverse_key_entries += ids.size();
+    snap->for_each_lists([&st](const Snapshot::Lists& lists, const auto&) {
+        for (const auto& [tok, id] : lists.token_to_id) {
+            st.token_string_bytes += tok.size();
+        }
+        for (const auto& vec : lists.postings) {
+            st.posting_entries += vec.size();
+        }
+    });
+    for (const auto& [fid, positions] : snap->recent_positions) {
+        st.reverse_key_entries += positions.size();
     }
     return st;
 }
@@ -425,24 +472,35 @@ int PostingsIndex::token_count() const {
     // Counts tokens with at least one live posting: interned ids whose
     // file sets have emptied are storage residue, not indexed tokens.
     auto snap = load_snapshot();
+    const auto in_base = [&snap](const auto& posting) {
+        return !snap->gone_from_base.contains(posting.first);
+    };
+    const auto& base = snap->base->lists;
     int live = 0;
-    for (const auto& vec : snap->postings) {
-        if (!vec.empty()) ++live;
+    for (const auto& vec : base.postings) {
+        if (std::any_of(vec.begin(), vec.end(), in_base)) ++live;
+    }
+    for (const auto& [token, id] : snap->recent.token_to_id) {
+        if (snap->recent.postings[id].empty()) continue;
+        const auto it = base.token_to_id.find(token);
+        const bool counted =
+            it != base.token_to_id.end() &&
+            std::any_of(base.postings[it->second].begin(),
+                        base.postings[it->second].end(), in_base);
+        if (!counted) ++live;
     }
     return live;
 }
 
 int PostingsIndex::file_count() const {
-    return static_cast<int>(load_snapshot()->reverse_keys.size());
+    const auto snap = load_snapshot();
+    return static_cast<int>(snap->base->files.size() -
+                            snap->gone_from_base.size() +
+                            snap->recent_positions.size());
 }
 
 void PostingsIndex::clear() {
-    write_snapshot([](Snapshot& snap) {
-        snap.token_to_id.clear();
-        snap.postings.clear();
-        snap.reverse_keys.clear();
-        snap.partial_files.clear();
-    });
+    write_snapshot([](Snapshot& snap) { snap = Snapshot{}; });
 }
 
 }  // namespace lci

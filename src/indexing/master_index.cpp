@@ -215,6 +215,8 @@ class MasterIndex::StagedWrite {
         }
     }
     void commit(std::shared_ptr<FileSnapshot> work) {
+        // Searches wait while a commit is open, and it must not throw.
+        index_->postings_index_.fold_staged();
         MasterIndex* index = index_;
         index_ = nullptr;
         index->commit_staged_write(std::move(work));
@@ -460,6 +462,8 @@ bool MasterIndex::index_directory(const std::string& root) {
             new_snapshot->file_attrs[fid] = attr;
         }
     }
+
+    postings_index_.fold_staged();
 
     auto progress = pipeline.get_progress();
     // INVARIANT (enforced): a bulk reindex never runs concurrently with the

@@ -38,7 +38,7 @@ const EnhancedSymbol* SymbolStore::get(SymbolID id) const {
 EnhancedSymbol* SymbolStore::get_mutable(SymbolID id) {
     auto it = index_.find(id);
     if (it == index_.end()) return nullptr;
-    return &data_[static_cast<size_t>(it->second)];
+    return &data_.mutable_at(static_cast<size_t>(it->second));
 }
 
 void SymbolStore::set(SymbolID id, EnhancedSymbol symbol) {
@@ -62,12 +62,12 @@ void SymbolStore::set(SymbolID id, EnhancedSymbol symbol) {
                 update_stats_remove(data_[idx]);
                 update_stats_add(symbol);
             }
-            data_[idx] = std::move(symbol);
+            data_.mutable_at(idx) = std::move(symbol);
             return;
         }
         update_stats_remove(data_[idx]);
         remove_from_secondary_indices(id, data_[idx]);
-        data_[idx] = std::move(symbol);
+        data_.mutable_at(idx) = std::move(symbol);
         update_stats_add(data_[idx]);
         add_to_secondary_indices(id, data_[idx]);
         return;
@@ -92,14 +92,17 @@ bool SymbolStore::remove(SymbolID id) {
     remove_from_secondary_indices(id, data_[idx]);
 
     if (idx != last_idx) {
-        data_[idx] = std::move(data_[last_idx]);
-        reverse_index_[idx] = last_id;
+        // A copy first: making the slot writable can free the chunk that both
+        // of them are in.
+        EnhancedSymbol last = data_[last_idx];
+        data_.mutable_at(idx) = std::move(last);
+        reverse_index_.mutable_at(idx) = last_id;
         index_[last_id] = static_cast<int>(idx);
     }
 
     data_.pop_back();
     reverse_index_.pop_back();
-    index_.erase(it);
+    index_.erase(id);
 
     return true;
 }
@@ -108,7 +111,7 @@ int SymbolStore::size() const {
     return static_cast<int>(data_.size());
 }
 
-std::span<const EnhancedSymbol> SymbolStore::get_all() const {
+const CowVector<EnhancedSymbol>& SymbolStore::get_all() const {
     return data_;
 }
 
@@ -246,33 +249,19 @@ void SymbolStore::add_to_secondary_indices(SymbolID id,
 
 void SymbolStore::remove_from_secondary_indices(SymbolID id,
                                                 const EnhancedSymbol& sym) {
-    auto erase_id = [id](std::vector<SymbolID>& vec) {
-        vec.erase(std::remove(vec.begin(), vec.end(), id), vec.end());
+    // Whether `id` was the last one under `key`.
+    auto erase_id = [id](auto& index, const auto& key) {
+        std::vector<SymbolID>* ids = index.find_mutable(key);
+        if (ids == nullptr) return false;
+        std::erase(*ids, id);
+        return ids->empty() && index.erase(key) != 0;
     };
 
-    auto file_it = symbols_by_file_.find(sym.symbol.file_id);
-    if (file_it != symbols_by_file_.end()) {
-        erase_id(file_it->second);
-        if (file_it->second.empty()) {
-            symbols_by_file_.erase(file_it);
-            --stats_.files_indexed;
-        }
+    if (erase_id(symbols_by_file_, sym.symbol.file_id)) {
+        --stats_.files_indexed;
     }
-
-    auto name_it = symbols_by_name_.find(sym.symbol.name);
-    if (name_it != symbols_by_name_.end()) {
-        erase_id(name_it->second);
-        if (name_it->second.empty()) {
-            symbols_by_name_.erase(name_it);
-        }
-    }
-
-    auto member_it =
-        members_by_last_name_.find(member_last_name(sym.symbol.name));
-    if (member_it != members_by_last_name_.end()) {
-        erase_id(member_it->second);
-        if (member_it->second.empty()) members_by_last_name_.erase(member_it);
-    }
+    erase_id(symbols_by_name_, sym.symbol.name);
+    erase_id(members_by_last_name_, member_last_name(sym.symbol.name));
 }
 
 // ---------------------------------------------------------------------------

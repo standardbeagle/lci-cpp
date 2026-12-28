@@ -2,7 +2,6 @@
 
 #include <atomic>
 #include <cstdint>
-#include <deque>
 #include <functional>
 #include <memory>
 #include <mutex>
@@ -22,6 +21,7 @@
 #include <lci/symbol.h>
 #include <lci/types.h>
 #include <lci/core/atomic_shared_ptr.h>
+#include <lci/core/cow_containers.h>
 #include <lci/core/symbol_store.h>
 
 namespace lci {
@@ -299,6 +299,10 @@ class PostingsIndex {
     /// the window writes are clone-mutate-publish (RCU) per call.
     void set_bulk_indexing(bool enabled);
 
+    /// Does the costly part of closing the window ahead of it, so that the
+    /// close itself only swaps a pointer while readers wait.
+    void fold_staged();
+
   private:
     /// Immutable read-side state, swapped atomically (RCU). Readers load
     /// the shared_ptr once and operate on the frozen snapshot with zero
@@ -310,34 +314,48 @@ class PostingsIndex {
     /// containing file in reverse_keys — "function" in 3000 files was
     /// 3001 string copies; reverse_keys was most of the index's bytes.
     /// Now the string lives once in token_to_id and every other
-    /// appearance is 4 bytes. Ids are values, so RCU snapshot cloning
-    /// stays a plain copy (a pointer/string_view scheme would dangle
-    /// across clones). remove_file erases a token's file entries but
+    /// appearance is 4 bytes. remove_file erases a token's file entries but
     /// keeps the id + string even when its postings empty: vocabulary is
     /// bounded and churn-stable, and reclaiming ids would need an
     /// id->string back-reference that reintroduces the second copy.
     struct Snapshot {
-        absl::flat_hash_map<std::string, uint32_t> token_to_id;
-        /// Indexed by token id; slot i belongs to the token whose
-        /// token_to_id value is i. Never shrinks (see above). Each
-        /// posting list is a plain (file, first-offset) vector -- 8 bytes
-        /// per entry exactly. The previous per-token flat_hash_map cost
-        /// ~200 B of fixed overhead per token plus ~2x slot slack (53k
-        /// maps for 818k entries on the self-census); no read needs
-        /// keyed lookup (find() copies the whole list out), and the
-        /// double-index guard is per-file via reverse_keys, so the hash
-        /// bought nothing.
-        std::vector<std::vector<std::pair<FileID, int>>> postings;
-        /// Per-file token bookkeeping: token_id -> the index of this
-        /// file's entry within postings[token_id]. Storing the position
-        /// makes remove_file and the reindex guard O(tokens-per-file):
-        /// they swap-pop the exact slot instead of scanning the posting
-        /// vector (a hot token in 5000 files was a 5000-step linear
-        /// erase per removal). The moved entry's owning file updates its
-        /// own position in one hash op, so postings stay position-accurate
-        /// across removals.
+        /// Tokens and their posting lists, indexed by token id: slot i
+        /// belongs to the token whose token_to_id value is i. Never shrinks
+        /// (see above). A posting list is a plain (file, first-offset)
+        /// vector, 8 bytes per entry; no read needs keyed lookup.
+        struct Lists {
+            absl::flat_hash_map<std::string, uint32_t> token_to_id;
+            std::vector<std::vector<std::pair<FileID, int>>> postings;
+        };
+        /// The bulk of the index, which generations share. A file that has
+        /// left it since stands in gone_from_base, and its postings there no
+        /// longer count.
+        struct Base {
+            Lists lists;
+            absl::flat_hash_set<FileID> files;
+        };
+        std::shared_ptr<const Base> base{std::make_shared<const Base>()};
+        absl::flat_hash_set<FileID> gone_from_base;
+
+        /// The files written since. Moved into the base when a write leaves
+        /// too much beside it (see fold_into_base).
+        Lists recent;
+        /// Per file of `recent`: token id -> the index of its entry within
+        /// postings[token id]. With the position a removal swap-pops the
+        /// exact slot, so its cost is the file's token count, not the length
+        /// of the lists; the moved entry's file updates its own position.
         absl::flat_hash_map<FileID, absl::flat_hash_map<uint32_t, uint32_t>>
-            reverse_keys;
+            recent_positions;
+
+        /// Runs `fn(lists, counts)` for the base and for what came since;
+        /// counts(file) is false for a posting that no longer counts.
+        template <class Fn>
+        void for_each_lists(Fn&& fn) const {
+            fn(base->lists,
+               [this](FileID file) { return !gone_from_base.contains(file); });
+            fn(recent, [](FileID) { return true; });
+        }
+
         /// Files indexed with a capped token set. Unioned into every
         /// find() result — see find() for why the superset is mandatory.
         absl::flat_hash_set<FileID> partial_files;
@@ -356,12 +374,17 @@ class PostingsIndex {
     template <class Fn>
     void write_snapshot(Fn&& fn);
 
-    /// Removes postings[token_id][pos] by swap-pop: the vector's last entry
-    /// moves into the hole and its owner's recorded position is repaired in
-    /// one hash lookup, so a removal costs O(1) regardless of how many
-    /// files share the token. Caller must be inside write_snapshot.
+    /// Takes a file's postings out of the snapshot being written.
+    static void drop_file(Snapshot& snap, FileID file_id);
+
+    /// Removes recent.postings[token_id][pos] by swap-pop.
     static void erase_posting_at(Snapshot& snap, uint32_t token_id,
                                  uint32_t pos);
+
+    /// Moves the recent files into a new base, when they or the gone ones are
+    /// more than a quarter of it. So a generation is copied cheaply, and the
+    /// work of making a base is spread over the writes that asked for it.
+    static void fold_into_base(Snapshot& snap);
 
     static bool is_token_char(uint8_t b);
     static bool is_all_ascii(std::string_view s);
@@ -596,15 +619,14 @@ class ReferenceTracker {
         /// tombstones only live between a symbol removal and its file's
         /// next reindex. Use find_ref()/for_each_live_ref(), which skip
         /// tombstones and bounds-check.
-        absl::flat_hash_map<FileID, std::vector<StoredRef>> refs_by_file;
-        /// Append-only interned name pool for StoredRef::name_id. deque:
-        /// element addresses stable under append, copied whole on RCU
-        /// clone (the single writer keeps the tracker-side intern table
-        /// consistent with it). Never shrinks; vocabulary is bounded.
-        std::deque<std::string> ref_names;
-        absl::flat_hash_map<SymbolID, std::vector<uint64_t>> incoming_refs;
-        absl::flat_hash_map<SymbolID, std::vector<uint64_t>> outgoing_refs;
-        absl::flat_hash_map<FileID, std::vector<ScopeInfo>> scopes_by_file;
+        CowMap<FileID, std::vector<StoredRef>, 1> refs_by_file;
+        /// Append-only interned name pool for StoredRef::name_id (the single
+        /// writer keeps the tracker-side intern table consistent with it).
+        /// Never shrinks; vocabulary is bounded.
+        CowVector<std::string> ref_names;
+        CowMap<SymbolID, std::vector<uint64_t>> incoming_refs;
+        CowMap<SymbolID, std::vector<uint64_t>> outgoing_refs;
+        CowMap<FileID, std::vector<ScopeInfo>, 1> scopes_by_file;
         ReferenceStats stats{};
 
         /// Resolves a global ref id to its stored slot; nullptr when the
@@ -833,9 +855,15 @@ class ReferenceTracker {
     /// by the single-writer discipline of write_snapshot).
     uint32_t intern_ref_name(Snapshot& s, std::string_view name);
 
+    /// What each type extends, by the name's id, as far as the references are
+    /// bound.
+    using ExtendsByType = absl::flat_hash_map<SymbolID, std::vector<uint32_t>>;
+
     SymbolID resolve_reference_target(
         const Snapshot& s, const StoredRef& ref, FileID owner_fid,
-        std::string_view name, std::span<const SymbolID> file_symbol_ids);
+        std::string_view name,
+        std::span<const EnhancedSymbol* const> file_symbols,
+        const ExtendsByType& extends);
 
     void update_reference_stats(Snapshot& s);
     void update_reference_stats_for_symbol(Snapshot& s, SymbolID symbol_id);
