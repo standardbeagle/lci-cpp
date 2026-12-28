@@ -1458,7 +1458,9 @@ TEST_F(ContextResolutionFixture, LoadMarksTheCodeThatChangedSinceTheSave) {
     EXPECT_FALSE(manifest["r"][3].contains("h")) << "a whole file";
     EXPECT_FALSE(manifest["r"][4].contains("h")) << "a name without code";
 
-    for (const auto& ref : load(manifest)["refs"]) {
+    const auto unchanged = load(manifest);
+    EXPECT_EQ(unchanged["refs"].size(), 4u) << unchanged;
+    for (const auto& ref : unchanged["refs"]) {
         EXPECT_FALSE(ref.contains("changed")) << ref;
     }
 
