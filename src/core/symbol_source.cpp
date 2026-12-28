@@ -422,12 +422,14 @@ void SourceAnswer::add_range(std::string_view asked_file, LineSpan asked,
 /// True for the names of `sym` that `name` can stand for: its own, and that
 /// behind the type or module it is in (`Type.Name`, `Type::Name`).
 bool goes_by(const EnhancedSymbol& sym, std::string_view name) {
+    if (name.empty()) return false;  // As closures are called in the index.
     if (sym.symbol.name == name) return true;
     const std::string_view own = last_name(name);
     if (last_name(sym.symbol.name) != own) return false;
     if (own.size() == name.size()) return true;
     std::string_view owner = name.substr(0, name.size() - own.size());
     owner.remove_suffix(owner.ends_with("::") ? 2 : 1);
+    if (owner.empty()) return false;
     owner = last_name(owner);
     if (sym.receiver_type == owner) return true;
     std::string_view of_name = sym.symbol.name;
