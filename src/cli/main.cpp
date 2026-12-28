@@ -467,8 +467,14 @@ int main(int argc, char* argv[]) {
                          "Force foreground operation (overrides --daemon; "
                          "for debugging)");
 
+    bool server_json = false;
+    server_cmd->add_flag("-j,--json", server_json,
+                         "With --daemon: wait until the server listens and "
+                         "print its endpoint as JSON");
+
     server_cmd->callback([&]() {
-        std::exit(run_server(gflags, server_daemon, server_foreground));
+        std::exit(run_server(gflags, server_daemon, server_foreground,
+                             server_json));
     });
 
     // -- Servers subcommand ---------------------------------------------------

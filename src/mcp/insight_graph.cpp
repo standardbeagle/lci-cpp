@@ -7,6 +7,7 @@
 #include <cctype>
 #include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include <lci/analysis/coupling_analyzer.h>
@@ -415,10 +416,11 @@ void emit_clusters(std::ostringstream& out, const GraphSignals& sig) {
 // has no equivalent section). `outliers` are important symbols whose names use
 // unknown/obscure vocabulary an agent won't search for; `aliases_in_use` tells
 // which member term each standard concept uses in this codebase.
-ImportDeps compute_import_dependencies(
+std::vector<PackageImportEdge> compute_import_edges(
     MasterIndex& indexer, const std::vector<FileSymbolData>& files,
     std::string_view project_root) {
-    ImportDeps deps;
+    // (from, to) -> import bindings; flattened and sorted before return.
+    absl::flat_hash_map<std::pair<std::string, std::string>, int> weights;
     // Known package dirs (normalized to '/'-separated, as emitted).
     absl::flat_hash_set<std::string> pkgs;
     absl::flat_hash_map<std::string, std::string> file_pkg;  // path -> pkg
@@ -596,9 +598,30 @@ ImportDeps compute_import_dependencies(
                 }();
             auto target = resolve_with_root(b.source_file, seg_fallback);
             if (target.empty() || target == it->second) continue;
-            deps.in[target].insert(it->second);
-            deps.out[it->second].insert(target);
+            ++weights[{it->second, std::move(target)}];
         }
+    }
+    std::vector<PackageImportEdge> edges;
+    edges.reserve(weights.size());
+    for (auto& [key, w] : weights) {
+        edges.push_back(PackageImportEdge{key.first, key.second, w});
+    }
+    // Hash-map order is per-process (abseil salt): sort before anyone sees it.
+    std::sort(edges.begin(), edges.end(),
+              [](const PackageImportEdge& a, const PackageImportEdge& b) {
+                  if (a.from != b.from) return a.from < b.from;
+                  return a.to < b.to;
+              });
+    return edges;
+}
+
+ImportDeps compute_import_dependencies(
+    MasterIndex& indexer, const std::vector<FileSymbolData>& files,
+    std::string_view project_root) {
+    ImportDeps deps;
+    for (const auto& e : compute_import_edges(indexer, files, project_root)) {
+        deps.in[e.to].insert(e.from);
+        deps.out[e.from].insert(e.to);
     }
     // Circular package dependencies: Tarjan over the package import graph.
     {

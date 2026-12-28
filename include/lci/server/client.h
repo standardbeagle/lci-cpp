@@ -25,6 +25,10 @@ class Client {
     /// Creates a client with a specific socket path.
     explicit Client(const std::string& socket_path);
 
+    /// The address this client talks to: an AF_UNIX socket path, or
+    /// "127.0.0.1:<port>" on Windows.
+    const std::string& address() const { return socket_path_; }
+
     /// Returns true if the server responds to a ping.
     bool is_server_running();
 

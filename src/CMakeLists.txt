@@ -86,6 +86,8 @@ add_library(lci_lib STATIC
     server/commit_indexes.cpp
     server/server_endpoints_symbols.cpp
     server/handlers_search.cpp
+    server/insight_api.cpp
+    server/server_endpoints_insight.cpp
     server/client.cpp
     mcp/server.cpp
     mcp/runtime.cpp
@@ -100,6 +102,7 @@ add_library(lci_lib STATIC
     mcp/handlers_find_files.cpp
     mcp/insight_graph.cpp
     mcp/insight_sections.cpp
+    mcp/insight_model.cpp
     mcp/handlers_explore.cpp
     mcp/handlers_index.cpp
     mcp/handlers_context.cpp

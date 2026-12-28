@@ -55,6 +55,7 @@ std::optional<PingResponse> Client::ping(std::string& error) {
     resp.version = j->value("version", "");
     resp.build_id_value = j->value("build_id", "");
     resp.root = j->value("root", "");
+    resp.api_version = j->value("api_version", 0);
     return resp;
 }
 
