@@ -1378,11 +1378,13 @@ bool symbol_matches_receiver_type(const EnhancedSymbol& sym,
 }
 
 // Whether only a receiver leads to `sym`. A Python method has the type
-// Function; the scope around it tells it from a function.
-bool is_member(const EnhancedSymbol& sym) {
+// Function; the scope around it tells it from a function. In JavaScript that
+// scope tells nothing: a function in the arrow function of a class field has
+// it too.
+bool is_member(const EnhancedSymbol& sym, bool python) {
     const SymbolType type = sym.symbol.type;
     if (type == SymbolType::Method || type == SymbolType::Field) return true;
-    if (type != SymbolType::Function) return false;
+    if (!python || type != SymbolType::Function) return false;
     const auto& chain = sym.scope_chain;
     size_t i = chain.size();
     // The chain can end with the scope of the symbol itself.
@@ -1664,10 +1666,13 @@ SymbolID ReferenceTracker::resolve_reference_target(
     }
 
     // `Reset()` is the function, not the `Reset` of an enum beside it.
-    const auto is_uncallable = [&ref](const EnhancedSymbol& sym) {
+    const auto owner_meta = file_resolution_meta_.find(owner_fid);
+    const bool python = owner_meta != file_resolution_meta_.end() &&
+                        owner_meta->second.language_family == LangFamily::kPython;
+    const auto is_uncallable = [&ref, python](const EnhancedSymbol& sym) {
         return (ref.type == ReferenceType::Call &&
                 sym.symbol.type == SymbolType::EnumMember) ||
-               (ref.never_member && is_member(sym));
+               (ref.never_member && is_member(sym, python));
     };
 
     bool exclude_source = false;

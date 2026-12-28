@@ -381,6 +381,9 @@ TEST_F(AnswerCompletenessTest, ACallWithoutReceiverReachesNoMember) {
     write("timer.ts",
           "export class Timer {\n  clearTimeout() { return 1; }\n"
           "  restart() { this.clearTimeout(); clearTimeout(3); }\n}\n");
+    write("pin.ts",
+          "export class Pin {\n  onpaste = () => {\n"
+          "    const newValue = () => 1;\n    newValue();\n  };\n}\n");
     write("agent.ts",
           "export function stopAgent() { clearTimeout(1); }\n");
     write("delay.ts", "export function delay(ms: number) { return ms; }\n");
@@ -399,6 +402,7 @@ TEST_F(AnswerCompletenessTest, ACallWithoutReceiverReachesNoMember) {
     write("a/use.go", "package a\n\nfunc Empty() { Drain() }\n");
     index();
     EXPECT_EQ(callees("stopAgent"), Names{});
+    EXPECT_EQ(callers("newValue")["total_call_sites"], 1);
     EXPECT_EQ(callees("restart"), Names{"timer.ts:clearTimeout"});
     // The function `delay` of the project is not the one of the runtime.
     EXPECT_EQ(callees("withinTwoSeconds"), Names{});
