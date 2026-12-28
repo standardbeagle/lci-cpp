@@ -280,6 +280,8 @@ void IndexServer::handle_references(const httplib::Request& req,
     SearchOptions opts;
     opts.max_results = request->max_results;
     opts.max_context_lines = 5;
+    // `NewList` inside `TestNewList` is another name, not a reference.
+    opts.word_boundary = true;
 
     // RCU read: no shared_lock on mu_ (see /callers).
     std::vector<SearchResult> results =
@@ -348,8 +350,12 @@ void IndexServer::handle_callers(const httplib::Request& req,
         return std::string(
             relative_to_root(indexer_->get_file_path(fid), root));
     };
-    json_response(res, build_callers_report(*rt_snap, request->pattern,
-                                            max_callers, path_of));
+    auto report =
+        build_callers_report(*rt_snap, request->pattern, max_callers, path_of);
+    const auto held =
+        indexer_->count_lines_with_name(std::string(last_name(request->pattern)));
+    add_lines_with_name(report, held.count, held.more);
+    json_response(res, report);
 }
 
 }  // namespace lci

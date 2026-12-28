@@ -4,6 +4,12 @@
 
 #include <cstring>
 #include <string>
+#include <tuple>
+#include <utility>
+
+#include <absl/hash/hash.h>
+
+#include <lci/core/callers_report.h>
 
 namespace lci::parser {
 
@@ -1660,6 +1666,136 @@ uint8_t UnifiedExtractor::call_argument_count(TSNode call_node) {
     }
     if (total < 0) return 255;
     return static_cast<uint8_t>(total > 254 ? 254 : total);
+}
+
+bool UnifiedExtractor::named_outer_in_function(TSNode name) const {
+    TSNode at = ts_node_parent(name);
+    while (!ts_node_is_null(at) &&
+           std::string_view(ts_node_type(at)) != "function_definition") {
+        at = ts_node_parent(at);
+    }
+    if (ts_node_is_null(at)) return false;
+    const TSNode body = ts_node_child_by_field_name(at, "body", 4);
+    if (ts_node_is_null(body)) return false;
+    const uint32_t n = ts_node_named_child_count(body);
+    for (uint32_t i = 0; i < n; ++i) {
+        const TSNode statement = ts_node_named_child(body, i);
+        const std::string_view type = ts_node_type(statement);
+        if (type != "global_statement" && type != "nonlocal_statement") continue;
+        const uint32_t names = ts_node_named_child_count(statement);
+        for (uint32_t k = 0; k < names; ++k) {
+            if (node_text(ts_node_named_child(statement, k)) ==
+                node_text(name)) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+void UnifiedExtractor::note_declared_name(TSNode node,
+                                          std::string_view node_type) {
+    const auto note = [&](TSNode name) {
+        // Python: an assignment to a `global` name uses the outer variable.
+        if (outer_names_.contains(node_text(name)) &&
+            named_outer_in_function(name)) {
+            return;
+        }
+        const TSPoint at = ts_node_start_point(name);
+        declared_names_.emplace(static_cast<int>(at.row) + 1,
+                                static_cast<int>(at.column) + 1);
+    };
+    const auto note_field = [&](std::string_view field) {
+        const TSNode name = ts_node_child_by_field_name(
+            node, field.data(), static_cast<uint32_t>(field.size()));
+        if (!ts_node_is_null(name)) note(name);
+    };
+    // A bare name or a list of them; `a.b = 1` and `a[0] = 1` use `a`.
+    const auto note_targets = [&](std::string_view field) {
+        const TSNode left = ts_node_child_by_field_name(
+            node, field.data(), static_cast<uint32_t>(field.size()));
+        if (ts_node_is_null(left)) return;
+        if (std::string_view(ts_node_type(left)) == "identifier") {
+            note(left);
+            return;
+        }
+        const uint32_t n = ts_node_named_child_count(left);
+        const std::string_view type = ts_node_type(left);
+        if (type != "expression_list" && type != "pattern_list" &&
+            type != "tuple_pattern") {
+            return;
+        }
+        for (uint32_t i = 0; i < n; ++i) {
+            const TSNode child = ts_node_named_child(left, i);
+            if (std::string_view(ts_node_type(child)) == "identifier") {
+                note(child);
+            }
+        }
+    };
+    if (node_type.ends_with("_definition") ||
+        node_type.ends_with("_declaration") || node_type.ends_with("_spec") ||
+        node_type.ends_with("_declarator") || node_type.ends_with("_item") ||
+        node_type.ends_with("_elem") || node_type == "class") {
+        note_field("name");
+    }
+    // `for _, x = range xs` assigns to an x that is declared elsewhere.
+    const auto declares = [&] {
+        const uint32_t n = ts_node_child_count(node);
+        for (uint32_t i = 0; i < n; ++i) {
+            const TSNode child = ts_node_child(node, i);
+            if (std::string_view(ts_node_type(child)) == ":=") return true;
+        }
+        return false;
+    };
+    if (lang_ == LangId::Go &&
+        (node_type == "short_var_declaration" ||
+         (node_type == "range_clause" && declares()))) {
+        note_targets("left");
+    } else if (lang_ == LangId::Python) {
+        if (node_type == "global_statement" ||
+            node_type == "nonlocal_statement") {
+            const uint32_t n = ts_node_named_child_count(node);
+            for (uint32_t i = 0; i < n; ++i) {
+                outer_names_.emplace(node_text(ts_node_named_child(node, i)));
+            }
+        } else if (node_type == "assignment") {
+            note_targets("left");
+        } else if (node_type == "keyword_argument") {
+            // `f(size=1)` names a parameter of f, not a symbol `size` here.
+            note_field("name");
+        }
+    }
+}
+
+void UnifiedExtractor::keep_one_reference_per_site() {
+    // One name in the text is one reference. A Usage says the least about it:
+    // it goes where the name declares, and where another reference (a call, a
+    // base class) already stands for the same name in the same place. `new S()`
+    // is two: a use of the type S and a call of its constructor.
+    enum : uint8_t { kUsage = 1, kTypeUsage = 2, kCall = 4, kOther = 8 };
+    const auto kind_of = [](const Reference& ref) -> uint8_t {
+        if (ref.type == ReferenceType::Call) return kCall;
+        if (ref.type != ReferenceType::Usage) return kOther;
+        return ref.type_position ? kTypeUsage : kUsage;
+    };
+    const auto site_of = [](const Reference& ref) {
+        return std::tuple<int, int, size_t>{
+            ref.line, ref.column, absl::HashOf(last_name(ref.referenced_name))};
+    };
+    absl::flat_hash_map<std::tuple<int, int, size_t>, uint8_t> at_site;
+    at_site.reserve(references_.size());
+    for (const Reference& ref : references_) at_site[site_of(ref)] |= kind_of(ref);
+
+    absl::flat_hash_set<std::tuple<int, int, size_t>> used;
+    std::erase_if(references_, [&](const Reference& ref) {
+        const uint8_t kind = kind_of(ref);
+        if (kind == kCall || kind == kOther) return false;
+        if (declared_names_.contains({ref.line, ref.column})) return true;
+        const auto site = site_of(ref);
+        const int more_telling =
+            kind == kTypeUsage ? kOther : (kOther | kCall | kTypeUsage);
+        return (at_site[site] & more_telling) != 0 || !used.insert(site).second;
+    });
 }
 
 Reference UnifiedExtractor::create_call_reference(TSNode name_node,

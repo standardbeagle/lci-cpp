@@ -297,7 +297,7 @@ int run_tree(const GlobalFlags& flags, const std::string& function_name,
              bool agent_mode, bool metrics, const std::string& exclude_pattern);
 
 /// list subcommand: list indexed files. Returns 0 on success, non-zero on error.
-int run_list(const GlobalFlags& flags, bool verbose);
+int run_list(const GlobalFlags& flags, bool verbose, bool left_out);
 
 /// config init subcommand. Returns 0 on success, non-zero on error.
 int run_config_init(const GlobalFlags& flags, const std::string& format,

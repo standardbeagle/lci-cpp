@@ -15,10 +15,12 @@
 
 namespace lci {
 
-/// Traverses directories to discover source files for indexing.
-///
-/// Respects .gitignore patterns, detects binary files, handles symlink
-/// cycles, and supports glob-based inclusion/exclusion filters.
+/// A file or folder that a rule keeps out of the index.
+struct LeftOutPath {
+    std::string path;  // relative to the root; a folder ends in '/'
+    std::string_view reason;
+};
+
 /// Outcome of a scan, including how the corpus budget was applied.
 struct ScanResult {
     std::vector<FileTask> tasks;
@@ -30,6 +32,8 @@ struct ScanResult {
     /// Files and directories that could not be read (forward-slash paths):
     /// their absence from `tasks` does not mean that they are gone.
     std::vector<std::string> unreadable;
+    /// What a rule kept out, sorted by path. A folder stands for all in it.
+    std::vector<LeftOutPath> left_out;
 };
 
 /// True when `path` may enter the index: it exists, it resolves to a location
@@ -43,6 +47,10 @@ bool path_admissible_for_index(const std::filesystem::path& path,
                                const std::filesystem::path& root,
                                bool follow_symlinks);
 
+/// Traverses directories to discover source files for indexing.
+///
+/// Respects .gitignore patterns, detects binary files, handles symlink
+/// cycles, and supports glob-based inclusion/exclusion filters.
 class FileScanner {
   public:
     explicit FileScanner(const Config& config);
@@ -57,6 +65,10 @@ class FileScanner {
     /// stream from disk per file (grep full-scan) where a partial file list
     /// would silently hide matches and memory is not at stake.
     ScanResult scan(bool apply_budget = true) const;
+
+    /// Moves the files with binary content from the tasks to left_out. The
+    /// index drops them when it loads them; a scan alone reads no content.
+    void leave_out_binary_content(ScanResult& result) const;
 
     /// Simple glob match supporting `*`, `**`, and `?` patterns.
     ///
@@ -134,9 +146,11 @@ class FileScanner {
                         absl::flat_hash_set<uint64_t>& visited_inodes,
                         ScanResult& out) const;
 
-    /// The per-file rules of file_admitted, without the ancestor walk.
-    bool file_rules_pass(const std::filesystem::path& path,
-                         std::string_view rel_path) const;
+    /// The rule that keeps a folder or file out; empty when none does. The
+    /// file form does not look at the folders above it.
+    std::string_view directory_left_out_by(std::string_view rel_dir) const;
+    std::string_view file_left_out_by(const std::filesystem::path& path,
+                                      std::string_view rel_path) const;
 
     /// Returns true if the path matches any exclusion pattern.
     bool should_exclude(std::string_view rel_path) const;
@@ -153,11 +167,6 @@ class FileScanner {
     /// or every hidden directory would reappear with no config at all.
     bool hidden_path_explicitly_included(std::string_view rel_path,
                                          std::string_view dirname) const;
-
-    /// Returns true if a regular file should be processed.
-    bool should_process_file(const std::filesystem::path& path,
-                             std::string_view rel_path,
-                             int64_t file_size) const;
 
     /// Assigns a processing priority based on file extension.
     static int get_file_priority(std::string_view path);

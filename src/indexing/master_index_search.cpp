@@ -5,6 +5,8 @@
 #include <string_view>
 #include <vector>
 
+#include <lci/core/callers_report.h>
+
 namespace lci {
 
 namespace {
@@ -129,6 +131,46 @@ std::vector<SearchResult> MasterIndex::search_definitions(
     options.declaration_only = true;
     options.max_context_lines = 5;
     return search_with_options(pattern, options);
+}
+
+MasterIndex::NameLines MasterIndex::count_lines_with_name(
+    const std::string& name) const {
+    constexpr int kMostLines = 2000;
+    NameLines out;
+    if (name.empty()) return out;
+    SearchOptions options;
+    options.word_boundary = true;
+    out.count = read_one_generation([&] {
+        const auto file_snap = load_snapshot();
+        const auto trigrams = trigram_index_.narrow(name, false);
+        const auto postings = postings_index_.narrow(name);
+        int count = 0;
+        for (FileID fid : file_snap->searchable_ids) {
+            if (count > kMostLines) break;
+            if (trigrams.certifies_absent(fid)) continue;
+            if (postings.informative && !postings.possible.contains(fid)) {
+                continue;
+            }
+            const auto held = file_content_store_->get_file(fid);
+            const std::string reloaded =
+                held ? std::string() : reload_evicted_content(*file_snap, fid);
+            options.max_count_per_file = kMostLines + 1 - count;
+            count += static_cast<int>(
+                find_content_matches(held ? held->view() : reloaded, name,
+                                     options, MatchScope::FirstPerLine)
+                    .size());
+        }
+        return count;
+    });
+    out.more = out.count > kMostLines;
+    out.count = std::min(out.count, kMostLines);
+    return out;
+}
+
+const MasterIndex::NameLines& NameLineCounter::of(std::string_view symbol_name) {
+    const auto [it, first] = counted_.try_emplace(std::string(last_name(symbol_name)));
+    if (first) it->second = index_.count_lines_with_name(it->first);
+    return it->second;
 }
 
 std::vector<SearchResult> MasterIndex::search_references(

@@ -1326,6 +1326,14 @@ TEST_F(ServerTest, ListSymbolsEndpoint) {
     }
 }
 
+TEST_F(ServerTest, AReferenceIsTheWholeNameNotAPartOfAnother) {
+    const auto whole = post("/references", {{"pattern", "Add"}});
+    ASSERT_FALSE(whole["references"].empty());
+    // `Ad` is a part of `Add` and names nothing here.
+    const auto part = post("/references", {{"pattern", "Ad"}});
+    EXPECT_TRUE(part["references"].empty()) << part.dump();
+}
+
 TEST_F(ServerTest, AnUnknownKindIsAnErrorNotEveryKind) {
     const std::vector<std::pair<std::string, nlohmann::json>> requests = {
         {"/list-symbols", {{"kind", "propperty"}}},
@@ -1664,6 +1672,57 @@ TEST_F(ServerTest, TreeOptionsBlockShape) {
     EXPECT_EQ(opts["exclude_pattern"].get<std::string>(), "");
 
     EXPECT_GE(tree["total_nodes"].get<int>(), 0);
+}
+
+TEST_F(ServerTest, TreeNamesTheCallsItDoesNotShow) {
+    TempDir tmp;
+    tmp.write_file("a.go",
+                   "package a\n\nfunc Top(x Unknown) {\n\tLeft()\n\tRight()\n"
+                   "\tx.Hidden()\n}\n\nfunc Left() { Shared() }\n\n"
+                   "func Right() { Shared() }\n\nfunc Shared() { Deep() }\n\n"
+                   "func Deep() {}\n");
+    tmp.write_file("b/b.go", "package b\n\nfunc Top() {}\n");
+    Config config;
+    config.project.root = tmp.path().string();
+    MasterIndex indexer(config);
+    indexer.index_directory(config.project.root);
+    SearchEngine engine(indexer);
+    IndexServer server(config, indexer, &engine);
+    server.set_socket_path(test::next_test_server_address());
+    ASSERT_TRUE(server.start());
+    Client client(server.socket_path());
+    const auto tree = [&](int depth, const std::string& exclude) {
+        TreeRequest req;
+        req.function_name = "Top";
+        req.max_depth = depth;
+        req.exclude = exclude;
+        std::string err;
+        auto got = client.get_tree(req, err);
+        EXPECT_TRUE(got.has_value()) << err;
+        return got ? (*got)["tree"] : nlohmann::json();
+    };
+
+    const auto full = tree(5, "");
+    EXPECT_EQ(full["root"]["unplaced_calls"], nlohmann::json({"Unknown.Hidden"}))
+        << full.dump(2);
+    ASSERT_EQ(full["root"]["children"].size(), 2u);
+    EXPECT_EQ(full["root"]["children"][1]["shown_elsewhere"],
+              nlohmann::json({"Shared"}));
+    EXPECT_EQ(full["other_definitions"], nlohmann::json({"b/b.go:3"}));
+
+    EXPECT_EQ(tree(1, "")["root"]["children"][0]["below_max_depth"],
+              nlohmann::json({"Shared"}));
+    const auto cut = tree(5, "^a\\.go$");
+    EXPECT_TRUE(cut["root"]["children"].empty());
+    EXPECT_EQ(cut["root"]["excluded"], nlohmann::json({"Left", "Right"}));
+
+    TreeRequest bad;
+    bad.function_name = "Top";
+    bad.exclude = "(";
+    std::string err;
+    EXPECT_FALSE(client.get_tree(bad, err).has_value());
+    EXPECT_NE(err.find("exclude"), std::string::npos) << err;
+    server.shutdown();
 }
 
 TEST_F(ServerTest, TreeFunctionNotFoundReturnsError) {

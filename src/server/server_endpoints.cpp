@@ -13,6 +13,8 @@
 #include <malloc.h>
 #endif
 
+#include <re2/re2.h>
+
 #include <lci/core/reference_tracker.h>
 #include <lci/core/text.h>
 #include <lci/pagination.h>
@@ -537,11 +539,14 @@ void IndexServer::handle_tree(const httplib::Request& req,
     }
 
     std::string function_name;
+    std::string exclude;
     int max_depth = 0;
     std::string decode_error;
     if (!server_request::require_object(body, decode_error) ||
         !server_request::optional_string(body, "function_name",
                                          function_name, decode_error) ||
+        !server_request::optional_string(body, "exclude", exclude,
+                                         decode_error) ||
         !server_request::optional_field(body, "max_depth", max_depth,
                                         decode_error)) {
         error_response(res, 400, decode_error);
@@ -555,6 +560,14 @@ void IndexServer::handle_tree(const httplib::Request& req,
     // Find the symbol by name
     auto rt_snap = indexer_->ref_tracker().pin();
     auto symbols = rt_snap->find_symbols_by_name(function_name);
+    // `run` finds the C++ definition stored as `Server::run` too.
+    if (function_name.find(':') == std::string::npos) {
+        for (auto& found : rt_snap->find_callables_by_last_name(function_name)) {
+            if (found->symbol.name != function_name) {
+                symbols.push_back(std::move(found));
+            }
+        }
+    }
     if (symbols.empty()) {
         nlohmann::json j;
         j["error"] = "function not found: " + function_name;
@@ -562,9 +575,38 @@ void IndexServer::handle_tree(const httplib::Request& req,
         return;
     }
 
+    // A function with a body, then one without, then a type or variable.
+    const auto rank = [](const EnhancedSymbol& s) {
+        const SymbolType type = s.symbol.type;
+        const bool callable = type == SymbolType::Function ||
+                              type == SymbolType::Method ||
+                              type == SymbolType::Constructor;
+        return !callable ? 2 : s.symbol.declaration_only ? 1 : 0;
+    };
+    std::stable_sort(symbols.begin(), symbols.end(),
+                     [&](const auto& a, const auto& b) {
+                         return rank(*a) < rank(*b);
+                     });
     const auto& sym = symbols[0];
+    std::function<bool(const EnhancedSymbol&)> leave_out;
+    RE2::Options quiet;
+    quiet.set_log_errors(false);
+    const RE2 excluded_files(exclude, quiet);
+    if (!excluded_files.ok()) {
+        error_response(res, 400, "invalid exclude regex: " + excluded_files.error());
+        return;
+    }
+    if (!exclude.empty()) {
+        leave_out = [&](const EnhancedSymbol& s) {
+            return RE2::PartialMatch(
+                std::string(relative_to_root(
+                    indexer_->get_file_path(s.symbol.file_id),
+                    config_.project.root)),
+                excluded_files);
+        };
+    }
     auto tree = indexer_->ref_tracker().build_function_tree(
-        sym->id, max_depth > 0 ? max_depth : 10);
+        sym->id, max_depth > 0 ? max_depth : 10, leave_out);
 
     // Serialize tree recursively. Go's tree node shape also carried
     // node_type/dependent_count/edit_risk_score/impact_radius/annotations/
@@ -615,6 +657,15 @@ void IndexServer::handle_tree(const httplib::Request& req,
             children.push_back(serialize_node(child, depth + 1));
         }
         nj["children"] = children;
+        // What this function calls and `children` does not show.
+        const auto name = [&](const char* key,
+                              const std::vector<std::string>& calls) {
+            if (!calls.empty()) nj[key] = calls;
+        };
+        name("unplaced_calls", node.unplaced_calls);
+        name("shown_elsewhere", node.shown_elsewhere);
+        name("below_max_depth", node.below_max_depth);
+        name("excluded", node.excluded);
         return nj;
     };
 
@@ -623,7 +674,7 @@ void IndexServer::handle_tree(const httplib::Request& req,
     nlohmann::json options;
     options["agent_mode"] = false;
     options["compact"] = false;
-    options["exclude_pattern"] = "";
+    options["exclude_pattern"] = exclude;
     options["max_depth"] = max_depth;
     options["show_lines"] = false;
 
@@ -633,6 +684,15 @@ void IndexServer::handle_tree(const httplib::Request& req,
     tree_j["max_depth"] = max_depth;
     tree_j["options"] = options;
     tree_j["total_nodes"] = total_nodes;
+    // The other functions of that name, each with a tree of its own.
+    nlohmann::json others = nlohmann::json::array();
+    for (size_t i = 1; i < symbols.size(); ++i) {
+        if (rank(*symbols[i]) == 2) break;
+        others.push_back(
+            rel_tree_path(indexer_->get_file_path(symbols[i]->symbol.file_id)) +
+            ":" + std::to_string(symbols[i]->symbol.line));
+    }
+    if (!others.empty()) tree_j["other_definitions"] = std::move(others);
 
     nlohmann::json j;
     j["tree"] = tree_j;

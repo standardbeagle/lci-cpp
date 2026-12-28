@@ -311,6 +311,15 @@ bool is_word_boundary(std::string_view content, int pos) {
     return prev_is_word != curr_is_word;
 }
 
+bool is_whole_word(std::string_view content, int start, int end) {
+    const auto word_at = [&](int pos) {
+        return pos >= 0 && pos < static_cast<int>(content.size()) &&
+               is_word_character(content[static_cast<size_t>(pos)]);
+    };
+    return !(word_at(start - 1) && word_at(start)) &&
+           !(word_at(end - 1) && word_at(end));
+}
+
 
 
 int calculate_pattern_complexity(std::string_view pattern) {

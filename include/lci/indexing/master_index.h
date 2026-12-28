@@ -347,6 +347,16 @@ class MasterIndex {
     std::vector<SearchResult> search_definitions(
         const std::string& pattern) const;
 
+    /// The lines that hold `name` as a whole word, in code, comments and
+    /// strings. The references of a symbol are among them, so this is what a
+    /// count of resolved references is held against.
+    struct NameLines {
+        int count{};
+        /// There are more than `count`; counting stopped.
+        bool more{};
+    };
+    NameLines count_lines_with_name(const std::string& name) const;
+
     /// Searches for symbol references (usages only).
     std::vector<SearchResult> search_references(
         const std::string& symbol) const;
@@ -523,6 +533,19 @@ class MasterIndex {
         const SearchOptions& options) const;
     SearchContext extract_context(FileID file_id, int match_line,
                                   int max_context_lines) const;
+};
+
+/// count_lines_with_name for the symbols of one answer: those of one last name
+/// share one scan of the index.
+class NameLineCounter {
+  public:
+    explicit NameLineCounter(const MasterIndex& index) : index_(index) {}
+
+    const MasterIndex::NameLines& of(std::string_view symbol_name);
+
+  private:
+    const MasterIndex& index_;
+    absl::flat_hash_map<std::string, MasterIndex::NameLines> counted_;
 };
 
 }  // namespace lci

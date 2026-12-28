@@ -303,7 +303,8 @@ nlohmann::json build_inspect_result(const EnhancedSymbol& sym,
                                     const std::vector<std::string>& includes,
                                     MasterIndex& indexer,
                                     const ReferenceTracker::Snapshot& snap,
-                                    UnattributedCallCounter& unattributed) {
+                                    UnattributedCallCounter& unattributed,
+                                    NameLineCounter& lines_with_name) {
     auto& tracker = indexer.ref_tracker();
     nlohmann::json j;
     j["name"] = sym.symbol.name;
@@ -377,6 +378,9 @@ nlohmann::json build_inspect_result(const EnhancedSymbol& sym,
 
     if (includes_has(includes, "refs")) {
         append_refs_section(j, sym, snap, unattributed);
+        const auto& held = lines_with_name.of(sym.symbol.name);
+        j["lines_with_name"] = held.count;
+        if (held.more) j["lines_with_name_more"] = true;
     }
 
 
@@ -664,12 +668,13 @@ ToolResult handle_inspect_symbol(const nlohmann::json& params,
     // Build results (root-relative paths, matching search output)
     nlohmann::json symbols_json = nlohmann::json::array();
     symbols_json.get_ref<nlohmann::json::array_t&>().reserve(matched.size());
+    NameLineCounter lines_with_name(indexer);
     for (const auto& sym : matched) {
         auto fp = indexer.get_file_path(sym->symbol.file_id);
         std::string rel(relative_to_root(fp, indexer.config().project.root));
         symbols_json.push_back(
             build_inspect_result(*sym, rel, includes, indexer, *rt_snap,
-                                 unattributed));
+                                 unattributed, lines_with_name));
     }
 
     nlohmann::json response;
@@ -709,6 +714,9 @@ ToolResult handle_callers(const nlohmann::json& params, MasterIndex& indexer) {
             relative_to_root(indexer.get_file_path(fid), root));
     };
     auto report = build_callers_report(*rt_snap, name, max_callers, path_of);
+    const auto held =
+        indexer.count_lines_with_name(std::string(last_name(name)));
+    add_lines_with_name(report, held.count, held.more);
 
     // Empty lookup fails loud: hint + fuzzy near-miss suggestions.
     if (report["definitions"].empty() && !report.contains("dynamic_count") &&
