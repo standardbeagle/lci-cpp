@@ -13,6 +13,11 @@
 #include <malloc.h>
 #endif
 
+#include <lci/core/callers_report.h>
+#include <lci/core/file_outline.h>
+#include <lci/core/symbol_filter.h>
+#include <lci/core/changed_functions.h>
+#include <lci/core/symbol_source.h>
 #include <lci/core/reference_tracker.h>
 #include <lci/core/text.h>
 #include <lci/pagination.h>
@@ -44,78 +49,12 @@
 
 #include <fstream>
 
+#include "commit_indexes.h"
+
 namespace lci {
 
 
 namespace {
-// /browse-file lists at most this many candidates for an ambiguous path,
-// with ambiguous_total carrying the full count. Same cap as MCP browse_file.
-constexpr size_t kMaxAmbiguousPaths = 20;
-
-
-using KindSet = std::vector<SymbolType>;
-
-KindSet parse_symbol_kinds(const std::string& kind_str) {
-    if (kind_str.empty() || kind_str == "all") {
-        return {};
-    }
-    KindSet result;
-    std::string token;
-    auto flush = [&] {
-        if (token.empty()) return;
-        // Normalize to lowercase
-        std::string low;
-        low.reserve(token.size());
-        for (char c : token) {
-            low.push_back(static_cast<char>(
-                std::tolower(static_cast<unsigned char>(c))));
-        }
-        if (low == "func" || low == "fn" || low == "function") {
-            result.push_back(SymbolType::Function);
-        } else if (low == "type") {
-            result.push_back(SymbolType::Type);
-            result.push_back(SymbolType::Struct);
-            result.push_back(SymbolType::Interface);
-            result.push_back(SymbolType::Class);
-            result.push_back(SymbolType::Enum);
-            result.push_back(SymbolType::Record);
-            result.push_back(SymbolType::Trait);
-        } else if (low == "struct") {
-            result.push_back(SymbolType::Struct);
-        } else if (low == "interface" || low == "iface") {
-            result.push_back(SymbolType::Interface);
-        } else if (low == "method") {
-            result.push_back(SymbolType::Method);
-        } else if (low == "class" || low == "cls") {
-            result.push_back(SymbolType::Class);
-        } else if (low == "enum") {
-            result.push_back(SymbolType::Enum);
-        } else if (low == "variable" || low == "var") {
-            result.push_back(SymbolType::Variable);
-        } else if (low == "constant" || low == "const") {
-            result.push_back(SymbolType::Constant);
-        } else if (low == "field") {
-            result.push_back(SymbolType::Field);
-        }
-        token.clear();
-    };
-
-    for (char c : kind_str) {
-        if (c == ',') {
-            flush();
-        } else if (c != ' ') {
-            token.push_back(c);
-        }
-    }
-    flush();
-    return result;
-}
-
-bool kind_matches(SymbolType st, const KindSet& kinds) {
-    if (kinds.empty()) return true;
-    return std::find(kinds.begin(), kinds.end(), st) != kinds.end();
-}
-
 // Classifies programming language from file extension via the central
 // ext->language table (lci::language_map). Unknown/extensionless paths report
 // "" (empty), matching Go's httpLanguageFromPath default and the field-omission
@@ -137,11 +76,9 @@ void IndexServer::handle_list_symbols(const httplib::Request& req,
         return;
     }
 
-    std::string kind_str, file_filter, name_filter, receiver_filter;
+    std::string kind_str, file_filter;
     std::string sort_key;
-    std::optional<bool> exported_filter;
-    std::optional<int> min_complexity, max_complexity;
-    std::optional<int> min_params, max_params;
+    SymbolFilter filter;
     int page_max = 0, page_offset = 0;
     std::string decode_error;
     if (!server_request::require_object(body, decode_error) ||
@@ -149,25 +86,27 @@ void IndexServer::handle_list_symbols(const httplib::Request& req,
                                          decode_error) ||
         !server_request::optional_string(body, "file", file_filter,
                                          decode_error) ||
-        !server_request::optional_string(body, "name", name_filter,
+        !server_request::optional_string(body, "name", filter.name,
                                          decode_error) ||
-        !server_request::optional_string(body, "receiver", receiver_filter,
+        !server_request::optional_string(body, "receiver", filter.receiver,
                                          decode_error) ||
         !server_request::optional_string(body, "sort", sort_key,
                                          decode_error) ||
         !server_request::optional_nullable_field(body, "exported",
-                                                 exported_filter,
+                                                 filter.exported,
                                                  decode_error) ||
         !server_request::optional_nullable_field(body, "min_complexity",
-                                                 min_complexity,
+                                                 filter.min_complexity,
                                                  decode_error) ||
         !server_request::optional_nullable_field(body, "max_complexity",
-                                                 max_complexity,
+                                                 filter.max_complexity,
                                                  decode_error) ||
         !server_request::optional_nullable_field(body, "min_params",
-                                                 min_params, decode_error) ||
+                                                 filter.min_params,
+                                                 decode_error) ||
         !server_request::optional_nullable_field(body, "max_params",
-                                                 max_params, decode_error) ||
+                                                 filter.max_params,
+                                                 decode_error) ||
         // Validated as integers here so normalize_page's value() reads
         // below can never throw a type_error into httplib.
         !server_request::optional_field(body, "max", page_max,
@@ -178,7 +117,11 @@ void IndexServer::handle_list_symbols(const httplib::Request& req,
         return;
     }
 
-    auto kinds = parse_symbol_kinds(kind_str);
+    filter.kinds = parse_symbol_kinds(kind_str, decode_error);
+    if (!decode_error.empty()) {
+        error_response(res, 400, decode_error);
+        return;
+    }
     const auto page = normalize_page(body);
     const int max_results = page.max;
     const int offset = page.offset;
@@ -201,6 +144,8 @@ void IndexServer::handle_list_symbols(const httplib::Request& req,
     };
     std::vector<Row> rows;
     std::vector<std::string> row_paths;  // One entry per contributing file.
+    int matched_files = 0;
+    FileID only_file{0};  // The file asked for, when the filter names one.
 
     auto rt_snap = indexer_->ref_tracker().pin();
     for (auto fid : all_file_ids) {
@@ -212,38 +157,12 @@ void IndexServer::handle_list_symbols(const httplib::Request& req,
             bool matched = (file_path.find(file_filter) != std::string::npos) ||
                            (base.find(file_filter) != std::string::npos);
             if (!matched) continue;
+            only_file = matched_files++ == 0 ? fid : FileID{0};
         }
 
         auto symbols = rt_snap->get_file_enhanced_symbols(fid);
         for (const auto& sym : symbols) {
-            if (!kind_matches(sym->symbol.type, kinds)) continue;
-            if (exported_filter.has_value()) {
-                if (*exported_filter != sym->is_exported) continue;
-            }
-            if (!name_filter.empty() &&
-                !text::ascii_contains_ci(sym->symbol.name, name_filter)) {
-                continue;
-            }
-            if (!receiver_filter.empty() &&
-                text::ascii_lower(sym->receiver_type) != text::ascii_lower(receiver_filter)) {
-                continue;
-            }
-            if (min_complexity.has_value() &&
-                sym->complexity < *min_complexity) {
-                continue;
-            }
-            if (max_complexity.has_value() &&
-                sym->complexity > *max_complexity) {
-                continue;
-            }
-            if (min_params.has_value() &&
-                static_cast<int>(sym->parameter_count) < *min_params) {
-                continue;
-            }
-            if (max_params.has_value() &&
-                static_cast<int>(sym->parameter_count) > *max_params) {
-                continue;
-            }
+            if (!filter.matches(*sym)) continue;
 
             if (rows.empty() || row_paths.back() != file_path) {
                 row_paths.push_back(file_path);
@@ -334,6 +253,9 @@ void IndexServer::handle_list_symbols(const httplib::Request& req,
     j["showing"] = static_cast<int>(entries.size());
     j["has_more"] =
         page_has_more(total, offset, static_cast<int>(entries.size()));
+    if (only_file != FileID{0}) {
+        add_file_gaps(j, find_file_gaps(*indexer_, only_file));
+    }
     json_response(res, j);
 }
 
@@ -367,6 +289,12 @@ void IndexServer::handle_inspect_symbol(const httplib::Request& req,
         return;
     }
 
+    const auto type_kinds = parse_symbol_kinds(type_filter, decode_error);
+    if (!decode_error.empty()) {
+        error_response(res, 400, decode_error);
+        return;
+    }
+
     std::vector<ReferenceTracker::Snapshot::SymbolHandle> matched;
 
     // Pin the RCU snapshot for the lifetime of every pointer pulled from the
@@ -393,7 +321,6 @@ void IndexServer::handle_inspect_symbol(const httplib::Request& req,
 
     // Apply disambiguators (file, type)
     if (!file_filter.empty() || !type_filter.empty()) {
-        auto type_kinds = parse_symbol_kinds(type_filter);
 
         std::vector<ReferenceTracker::Snapshot::SymbolHandle> filtered;
         for (const auto& sym : matched) {
@@ -419,7 +346,11 @@ void IndexServer::handle_inspect_symbol(const httplib::Request& req,
         include_raw.find("signature") != std::string::npos;
 
     auto& tracker = indexer_->ref_tracker();
-
+    auto path_of = [&](FileID fid) {
+        return std::string(indexer_->get_file_path(fid));
+    };
+    UnattributedCallCounter unattributed(*rt_snap, path_of);
+    NameLineCounter lines_with_name(*indexer_);
     nlohmann::json symbols = nlohmann::json::array();
     for (const auto& sym : matched) {
         auto fp = indexer_->get_file_path(sym->symbol.file_id);
@@ -456,6 +387,25 @@ void IndexServer::handle_inspect_symbol(const httplib::Request& req,
         }
         if (sym->incoming_ref_count != 0) {
             e["incoming_refs"] = static_cast<int>(sym->incoming_ref_count);
+        }
+        const auto& held = lines_with_name.of(sym->symbol.name);
+        e["lines_with_name"] = held.count;
+        if (held.more) e["lines_with_name_more"] = true;
+        // Calls that no resolved edge carries: without them incoming_refs
+        // reads as "unused" for a method called through an injected field.
+        if (sym->symbol.type == SymbolType::Function ||
+            sym->symbol.type == SymbolType::Method ||
+            sym->symbol.type == SymbolType::Constructor) {
+            const UnattributedCalls calls =
+                unattributed.count(*sym);
+            if (calls.dynamic > 0) {
+                e["dynamic_callers"] = calls.dynamic;
+                e["dynamic_certainty"] =
+                    calls.probable ? "probable" : "possible";
+            }
+            if (calls.unresolved > 0) {
+                e["unresolved_callers"] = calls.unresolved;
+            }
         }
 
         // Callers/callees
@@ -537,6 +487,140 @@ void IndexServer::handle_inspect_symbol(const httplib::Request& req,
     json_response(res, j);
 }
 
+// -- Endpoint: /show ----------------------------------------------------------
+
+void IndexServer::handle_show(const httplib::Request& req,
+                              httplib::Response& res) {
+    if (!require_ready(res)) return;
+
+    nlohmann::json body;
+    try {
+        body = nlohmann::json::parse(req.body);
+    } catch (const nlohmann::json::exception&) {
+        error_response(res, 400, "invalid JSON body");
+        return;
+    }
+
+    std::vector<std::string> targets;
+    int max_lines = kShowMaxLines;
+    std::string decode_error;
+    if (!server_request::require_object(body, decode_error) ||
+        !server_request::optional_string_array(body, "targets", targets,
+                                               decode_error) ||
+        !server_request::optional_field(body, "max_lines", max_lines,
+                                        decode_error)) {
+        error_response(res, 400, decode_error);
+        return;
+    }
+    if (max_lines < 1) {
+        error_response(res, 400, "max_lines must be 1 or more");
+        return;
+    }
+
+    std::string at;
+    std::shared_ptr<CommitIndex> commit;
+    if (!commit_asked_for(body, at, commit, res)) return;
+    ShownSource shown = show_source(commit ? commit->index : *indexer_, targets,
+                                    max_lines, at);
+    if (shown.asked == 0) {
+        error_response(res, 400, "targets is required");
+        return;
+    }
+    nlohmann::json j{{"text", std::move(shown.text)},
+                     {"not_found", std::move(shown.not_found)}};
+    if (commit) j["commit"] = commit->commit;
+    json_response(res, j);
+}
+
+// -- Endpoint: /changed -------------------------------------------------------
+
+bool IndexServer::commit_asked_for(const nlohmann::json& body, std::string& at,
+                                   std::shared_ptr<CommitIndex>& commit,
+                                   httplib::Response& res) {
+    std::string error;
+    if (!server_request::optional_string(body, "at", at, error)) {
+        error_response(res, 400, error);
+        return false;
+    }
+    if (const auto it = body.find("at"); it == body.end() || it->is_null()) {
+        return true;
+    }
+    if (at.empty()) {
+        error_response(res, 400, "at names no commit, branch or tag");
+        return false;
+    }
+    commit = commits_->at(at, error);
+    if (commit == nullptr) error_response(res, 400, error);
+    return commit != nullptr;
+}
+
+void IndexServer::handle_changed(const httplib::Request& req,
+                                 httplib::Response& res) {
+    if (!require_ready(res)) return;
+
+    std::string range;
+    std::string error;
+    const auto body = nlohmann::json::parse(req.body, nullptr, false);
+    if (body.is_discarded()) {
+        error_response(res, 400, "invalid JSON body");
+        return;
+    }
+    if (!server_request::require_object(body, error) ||
+        !server_request::optional_string(body, "range", range, error)) {
+        error_response(res, 400, error);
+        return;
+    }
+    const size_t dots = range.find("..");
+    const std::string base = range.substr(0, dots);
+    std::string head;
+    bool since_fork = false;
+    if (dots != std::string::npos) {
+        since_fork = range.compare(dots, 3, "...") == 0;
+        head = range.substr(dots + (since_fork ? 3 : 2));
+        if (head.empty()) head = "HEAD";  // as git reads it
+    }
+    if (base.empty()) {
+        error_response(res, 400,
+                       "range is required: base..head, base...head, or base "
+                       "alone for what changed since then");
+        return;
+    }
+
+    const auto before = since_fork ? commits_->at_fork(base, head, error)
+                                   : commits_->at(base, error);
+    const auto after = before == nullptr || head.empty()
+                           ? nullptr
+                           : commits_->at(head, error);
+    if (before == nullptr || (after == nullptr && !head.empty())) {
+        error_response(res, 400, error);
+        return;
+    }
+
+    const MasterIndex& now = after ? after->index : *indexer_;
+    const ChangedFunctions found = now.read_one_generation(
+        [&] { return changed_functions(before->index, now); });
+    auto functions = nlohmann::json::array();
+    for (const ChangedFunction& f : found.functions) {
+        const bool added = f.kind == ChangedFunction::Kind::Added;
+        const bool removed = f.kind == ChangedFunction::Kind::Removed;
+        nlohmann::json row{
+            {"change", added ? "added" : removed ? "removed" : "changed"},
+            {"file", f.file},
+            {"name", f.name},
+            {"line", f.line}};
+        if (!added) row["lines_before"] = f.lines_before;
+        if (!removed) row["lines_after"] = f.lines_after;
+        functions.push_back(std::move(row));
+    }
+    auto not_compared = nlohmann::json::array();
+    for (const auto& [file, reason] : found.not_compared) {
+        not_compared.push_back({{"file", file}, {"reason", reason}});
+    }
+    json_response(res, {{"functions", std::move(functions)},
+                        {"other_files", found.other_files},
+                        {"not_compared", std::move(not_compared)}});
+}
+
 // -- Endpoint: /browse-file ---------------------------------------------------
 
 void IndexServer::handle_browse_file(const httplib::Request& req,
@@ -552,7 +636,8 @@ void IndexServer::handle_browse_file(const httplib::Request& req,
     }
 
     std::optional<int> file_id_raw;
-    std::string file_str, kind_str;
+    std::string file_str, kind_str, sort_key, if_content_hash;
+    bool include_locals = false;
     std::optional<bool> exported_filter;
     int max_results = 100;
     bool show_imports = false, show_stats = false;
@@ -569,6 +654,12 @@ void IndexServer::handle_browse_file(const httplib::Request& req,
                                                  decode_error) ||
         !server_request::optional_field(body, "max", max_results,
                                         decode_error) ||
+        !server_request::optional_string(body, "sort", sort_key,
+                                         decode_error) ||
+        !server_request::optional_string(body, "if_content_hash",
+                                         if_content_hash, decode_error) ||
+        !server_request::optional_field(body, "locals", include_locals,
+                                        decode_error) ||
         !server_request::optional_field(body, "show_imports", show_imports,
                                         decode_error) ||
         !server_request::optional_field(body, "show_stats", show_stats,
@@ -577,6 +668,18 @@ void IndexServer::handle_browse_file(const httplib::Request& req,
         return;
     }
 
+    FileOutlineQuery query;
+    query.kinds = parse_symbol_kinds(kind_str, decode_error);
+    if (!decode_error.empty()) {
+        error_response(res, 400, decode_error);
+        return;
+    }
+
+    std::string at;
+    std::shared_ptr<CommitIndex> commit;
+    if (!commit_asked_for(body, at, commit, res)) return;
+    const MasterIndex& index = commit ? commit->index : *indexer_;
+
     FileID target_fid = 0;
     std::string target_path;
     bool found = false;
@@ -584,72 +687,64 @@ void IndexServer::handle_browse_file(const httplib::Request& req,
     // Try by file_id first
     if (file_id_raw.has_value()) {
         target_fid = static_cast<FileID>(*file_id_raw);
-        target_path = indexer_->get_file_path(target_fid);
+        target_path = index.get_file_path(target_fid);
         if (!target_path.empty()) found = true;
     }
 
-    // Try by file path. An exact path wins; otherwise every path-component
-    // suffix match is collected and the smallest path is picked, so the
-    // answer cannot depend on get_all_file_ids() hash order, and the other
-    // candidates are reported (capped) instead of silently dropped.
+    // Try by file path. An exact path wins; otherwise every path that ends in
+    // it is a candidate.
     std::vector<std::string> ambiguous_paths;
     size_t ambiguous_total = 0;
     if (!found && !file_str.empty()) {
-        std::vector<std::pair<std::string, FileID>> candidates;
-        for (auto fid : indexer_->get_all_file_ids()) {
-            auto fp = indexer_->get_file_path(fid);
-            if (fp.empty()) continue;
-            if (fp == file_str) {
-                candidates.assign(1, {std::string(fp), fid});
-                break;
-            }
-            if (fp.size() > file_str.size()) {
-                auto sep = fp[fp.size() - file_str.size() - 1];
-                if ((sep == '/' || sep == '\\') &&
-                    fp.substr(fp.size() - file_str.size()) == file_str) {
-                    candidates.emplace_back(std::string(fp), fid);
-                }
-            }
-        }
-        if (!candidates.empty()) {
-            std::sort(candidates.begin(), candidates.end());
-            target_fid = candidates.front().second;
-            target_path = candidates.front().first;
+        // The index holds every path with '/', on Windows too.
+        std::replace(file_str.begin(), file_str.end(), '\\', '/');
+        if (auto choice = find_indexed_file(index, file_str,
+                                            /*wildcards=*/false)) {
+            target_fid = choice->id;
+            target_path = std::move(choice->path);
             found = true;
-            if (candidates.size() > 1) {
-                ambiguous_total = candidates.size();
-                const size_t shown =
-                    std::min(candidates.size(), kMaxAmbiguousPaths);
-                for (size_t i = 0; i < shown; ++i) {
-                    ambiguous_paths.push_back(candidates[i].first);
-                }
-            }
+            ambiguous_paths = std::move(choice->ambiguous);
+            ambiguous_total = choice->ambiguous_total;
         }
     }
 
     if (!found) {
         nlohmann::json j;
-        j["error"] = "file not found: " + file_str;
+        j["error"] =
+            commit ? not_in_commit(file_str, at)
+                   : why_not_indexed(index.config().project.root, file_str);
         json_response(res, j);
         return;
     }
 
-    auto kinds = parse_symbol_kinds(kind_str);
+    if (!if_content_hash.empty()) {
+        char held[17];
+        std::snprintf(held, sizeof(held), "%016llx",
+                      static_cast<unsigned long long>(
+                          index.file_content_store().get_fast_hash(
+                              target_fid)));
+        if (if_content_hash != held) {
+            json_response(res,
+                          {{"error", "the index holds other content of " +
+                                         target_path}});
+            return;
+        }
+    }
+
     if (max_results <= 0) max_results = 100;
 
-    auto rt_snap = indexer_->ref_tracker().pin();
+    auto rt_snap = index.ref_tracker().pin();
     auto symbols = rt_snap->get_file_enhanced_symbols(target_fid);
 
+    query.exported = exported_filter;
+    query.include_locals = include_locals;
+    query.sort = sort_key;
+    const FileOutline outline = build_file_outline(symbols, query);
+    const int total = static_cast<int>(outline.symbols.size());
+
     nlohmann::json entries = nlohmann::json::array();
-    int total = 0;
-    for (const auto& sym : symbols) {
-        if (!kind_matches(sym->symbol.type, kinds)) continue;
-        if (exported_filter.has_value() &&
-            *exported_filter != sym->is_exported) {
-            continue;
-        }
-        ++total;
-        if (static_cast<int>(entries.size()) >= max_results) continue;
+    for (const EnhancedSymbol* sym : outline.symbols) {
+        if (static_cast<int>(entries.size()) >= max_results) break;
 
         // Same omitempty treatment as /list-symbols so HTTP browse-file
         // shape matches Go's reference encoder field-for-field. Go's
@@ -693,6 +788,15 @@ void IndexServer::handle_browse_file(const httplib::Request& req,
     j["file"]["language"] = language_from_path(target_path);
     j["symbols"] = entries;
     j["total"] = total;
+    j["showing"] = static_cast<int>(entries.size());
+    j["has_more"] = static_cast<int>(entries.size()) < total;
+    if (commit) j["commit"] = commit->commit;
+    // Says that the condition was checked: older servers do not know it.
+    if (!if_content_hash.empty()) j["content_hash"] = if_content_hash;
+    add_file_gaps(j, find_file_gaps(index, target_fid));
+    if (outline.locals_left_out > 0) {
+        j["locals_left_out"] = outline.locals_left_out;
+    }
     if (!ambiguous_paths.empty()) {
         j["ambiguous"] = std::move(ambiguous_paths);
         j["ambiguous_total"] = ambiguous_total;
@@ -700,7 +804,7 @@ void IndexServer::handle_browse_file(const httplib::Request& req,
 
     // Optional imports
     if (show_imports) {
-        auto fc = indexer_->file_content_store().get_file(target_fid);
+        auto fc = index.file_content_store().get_file(target_fid);
         // Imports are stored on FileInfo which isn't directly accessible
         // from the current C++ API. Return empty for now.
         j["imports"] = nlohmann::json::array();
@@ -708,40 +812,14 @@ void IndexServer::handle_browse_file(const httplib::Request& req,
 
     // Optional stats
     if (show_stats) {
-        int func_count = 0;
-        int type_count = 0;
-        int exported_count = 0;
-        int max_cx = 0;
-        int total_cx = 0;
-        int cx_count = 0;
-
-        for (const auto& sym : symbols) {
-            if (sym->is_exported) ++exported_count;
-            if (sym->symbol.type == SymbolType::Function ||
-                sym->symbol.type == SymbolType::Method) {
-                ++func_count;
-                if (sym->complexity > 0) {
-                    total_cx += sym->complexity;
-                    ++cx_count;
-                    if (sym->complexity > max_cx) max_cx = sym->complexity;
-                }
-            } else if (sym->symbol.type == SymbolType::Type ||
-                       sym->symbol.type == SymbolType::Struct ||
-                       sym->symbol.type == SymbolType::Interface ||
-                       sym->symbol.type == SymbolType::Class ||
-                       sym->symbol.type == SymbolType::Enum) {
-                ++type_count;
-            }
-        }
-
+        const FileOutlineStats counts = file_outline_stats(symbols);
         nlohmann::json stats;
-        stats["symbol_count"] = static_cast<int>(symbols.size());
-        stats["function_count"] = func_count;
-        stats["type_count"] = type_count;
-        stats["avg_complexity"] =
-            cx_count > 0 ? static_cast<double>(total_cx) / cx_count : 0.0;
-        stats["max_complexity"] = max_cx;
-        stats["exported_count"] = exported_count;
+        stats["symbol_count"] = counts.symbols;
+        stats["function_count"] = counts.functions;
+        stats["type_count"] = counts.types;
+        stats["exported_count"] = counts.exported;
+        stats["max_complexity"] = counts.max_complexity;
+        stats["avg_complexity"] = counts.avg_complexity.value_or(0.0);
         j["stats"] = stats;
     }
 

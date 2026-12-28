@@ -72,6 +72,7 @@ struct ServerInstance {
     std::string entry_path;  // registry file backing this entry
     std::filesystem::file_time_type last_activity{};
     bool root_exists{};      // false once the indexed root is deleted
+    bool shares_process{};   // its process serves other worktrees too
 };
 
 /// Enumerates this user's live servers registered under `dir`, ordered
@@ -93,6 +94,10 @@ inline constexpr std::chrono::milliseconds kServerExitLimit{10000};
 /// own entry: no server is asked. Only the address is set if there is no entry.
 ServerInstance registered_instance(const std::string& dir,
                                    const std::string& address);
+
+/// The memory this process holds, in MB, after giving freed memory back to
+/// the system if it is more than `cap_mb`. -1 when the platform does not say.
+long own_memory_mb(int cap_mb);
 
 /// Waits until the server behind `inst` is gone: it no longer answers and has
 /// given its address back. A server stops answering first and tears down
@@ -177,6 +182,12 @@ struct DefinitionLocation {
     int column{};
     std::string signature;
     std::string doc_comment;
+};
+
+struct DefinitionList {
+    std::vector<DefinitionLocation> definitions;
+    /// All there are in the index; more than are listed when a limit cut them.
+    int total{};
 };
 
 struct ReferencesRequest {
@@ -290,14 +301,19 @@ struct InspectSymbolEntry {
 
 struct BrowseFileRequest {
     std::string file;
+    std::string at;  // a commit; empty for the files as they are
     std::optional<int> file_id;
     std::string kind;
     std::optional<bool> exported;
     std::string sort;
     int max{};
     std::string include;
+    bool locals{};
     bool show_imports{};
     bool show_stats{};
+    /// XXH64 of the content the caller holds, as 16 hex digits. An index that
+    /// holds other content answers with an error.
+    std::string if_content_hash;
 };
 
 struct BrowseFileInfoEntry {
@@ -361,6 +377,9 @@ inline constexpr size_t kMinServerWorkerThreads = 2 * kMaxQueuedRequests;
 /// snapshots (karpathy-principles rule 3). Mutexes remain on the write
 /// side only (engine handoff, indexing-thread swap, lifecycle). The server
 /// itself is thread-safe via cpp-httplib's internal thread pool.
+struct CommitIndex;
+class CommitIndexes;
+
 class IndexServer {
   public:
     /// Creates a server that owns its own index (starts indexing on Start).
@@ -407,6 +426,44 @@ class IndexServer {
     /// its own readiness blocking and serialization (McpServer::
     /// dispatch_wire provides both).
     void set_mcp_dispatcher(std::function<std::string(const std::string&)> d);
+
+    /// This server is one of several in its process: whoever holds them keeps
+    /// the process within its memory, a forced /shutdown ends the process only
+    /// if this server's own teardown hangs while `running`, how many of them
+    /// are not being stopped, is zero, and for eviction the servers of a
+    /// process count as one. Set before start().
+    void share_process(std::shared_ptr<const std::atomic<int>> running) {
+        others_running_ = std::move(running);
+    }
+
+    /// Starts with few worker threads and adds one, up to the usual number,
+    /// when a request finds none free; they stay. Set before start().
+    void idle_with_few_workers() { few_idle_workers_ = true; }
+
+    /// Installs the handler of POST /worktree: it gets the request body, has
+    /// this process serve another worktree, and returns why not, or nothing.
+    /// Unset => 501.
+    void set_worktree_adder(std::function<std::string(const std::string&)> a) {
+        worktree_adder_ = std::move(a);
+    }
+
+    /// Asked on the build thread before the first build for the index of
+    /// another worktree to start from (MasterIndex::index_directory). It may
+    /// wait for one. Set before start().
+    void set_sibling_index(std::function<std::shared_ptr<MasterIndex>()> s) {
+        sibling_index_ = std::move(s);
+    }
+
+    /// Gives up the memory of the commits that were asked for.
+    void forget_commits();
+    CommitIndexes& commits() { return *commits_; }
+
+    /// When a request other than /ping last came in.
+    std::chrono::steady_clock::time_point last_activity() const {
+        return std::chrono::steady_clock::time_point(
+            std::chrono::nanoseconds(
+                last_activity_ns_.load(std::memory_order_acquire)));
+    }
 
     /// Installs a callback invoked when the server decides to stop itself
     /// (idle timeout, project root deleted, RSS self-cap). Runs on the
@@ -485,18 +542,26 @@ class IndexServer {
                                httplib::Response& res);
     void handle_browse_file(const httplib::Request& req,
                             httplib::Response& res);
+    void handle_show(const httplib::Request& req, httplib::Response& res);
+    void handle_changed(const httplib::Request& req, httplib::Response& res);
 
     // -- Helpers --------------------------------------------------------------
     void json_response(httplib::Response& res, const nlohmann::json& body);
     void error_response(httplib::Response& res, int status,
                         const std::string& message);
     bool require_ready(httplib::Response& res);
+    /// The commit that the request's `at` names, or null for the files as they
+    /// are. False when it is wrong; the response then says so.
+    bool commit_asked_for(const nlohmann::json& body, std::string& at,
+                          std::shared_ptr<CommitIndex>& commit,
+                          httplib::Response& res);
 
     std::string language_from_path(const std::string& path) const;
 
     Config config_;
     std::unique_ptr<MasterIndex> owned_indexer_;
     MasterIndex* indexer_{};
+    std::unique_ptr<CommitIndexes> commits_;
     // The published search engine, and the readiness flag. It is an RCU
     // slot: a handler that uses the engine loads a shared_ptr and holds it
     // for the whole call, so a reindex that publishes a new engine frees the
@@ -594,9 +659,23 @@ class IndexServer {
     std::atomic<int64_t> last_registry_touch_ns_{0};
     std::string registry_dir_;   // empty = registry/eviction disabled
     std::string registry_path_;  // this server's registry file, once published
+    // Tells the servers of one process apart in the registry.
+    const uint64_t serial_ = [] {
+        static std::atomic<uint64_t> last{0};
+        return ++last;
+    }();
 
     // POST /mcp dispatcher (see set_mcp_dispatcher). Set before start().
     std::function<std::string(const std::string&)> mcp_dispatcher_;
+
+    std::shared_ptr<const std::atomic<int>> others_running_;  // see share_process
+    bool few_idle_workers_{false};
+    std::function<std::string(const std::string&)> worktree_adder_;
+    std::function<std::shared_ptr<MasterIndex>()> sibling_index_;
+    // Set once teardown has finished; the watchdog of a forced /shutdown can
+    // outlive this server.
+    std::shared_ptr<std::atomic<bool>> torn_down_ =
+        std::make_shared<std::atomic<bool>>(false);
 
     // Self-stop notification (see set_self_stop_callback). Set before
     // start(); invoked from request_self_stop with the stop reason.

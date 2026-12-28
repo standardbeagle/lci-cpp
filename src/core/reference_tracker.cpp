@@ -7,7 +7,10 @@
 #include <cctype>
 #include <cstddef>
 #include <filesystem>
+#include <numeric>
+#include <span>
 #include <string>
+#include <utility>
 
 namespace lci {
 
@@ -55,11 +58,9 @@ StoredRef* find_mutable_ref(ReferenceTracker::Snapshot& s, uint64_t ref_id) {
     const auto file_id = static_cast<FileID>(ref_id >> 32);
     const auto local = static_cast<uint32_t>(ref_id & 0xFFFFFFFFu);
     if (local == 0) return nullptr;
-    auto it = s.refs_by_file.find(file_id);
-    if (it == s.refs_by_file.end()) return nullptr;
-    auto& vec = it->second;
-    if (local > vec.size()) return nullptr;
-    StoredRef& r = vec[local - 1];
+    std::vector<StoredRef>* refs = s.refs_by_file.find_mutable(file_id);
+    if (refs == nullptr || local > refs->size()) return nullptr;
+    StoredRef& r = (*refs)[local - 1];
     return r.dead ? nullptr : &r;
 }
 }  // namespace
@@ -90,6 +91,7 @@ Reference ReferenceTracker::Snapshot::materialize_ref(
     out.strength = r.strength;
     out.ambiguous = r.ambiguous;
     out.foreign_receiver = r.foreign_receiver;
+    out.never_member = r.never_member;
     out.type_position = r.type_position;
     out.call_arg_count = r.stored_arg_count();
     if (r.name_id < ref_names.size()) {
@@ -104,7 +106,7 @@ namespace {
 /// typed-receiver qualification). Shared by every same-name call query;
 /// linear over the bounded name pool, query paths only.
 absl::flat_hash_set<uint32_t> matching_ref_name_ids(
-    const std::deque<std::string>& ref_names, std::string_view name,
+    const CowVector<std::string>& ref_names, std::string_view name,
     std::string_view required_receiver = {}) {
     absl::flat_hash_set<uint32_t> ids;
     if (name.empty()) return ids;
@@ -239,6 +241,16 @@ bool call_site_less(const ReferenceTracker::Snapshot::CallSite& a,
 
 }  // namespace
 
+std::vector<ReferenceTracker::Snapshot::SymbolHandle>
+ReferenceTracker::Snapshot::find_callables_by_name(
+    std::string_view name) const {
+    auto out = find_symbols_by_name(name);
+    std::erase_if(out, [](const SymbolHandle& h) {
+        return !is_callable_definition(h->symbol.type);
+    });
+    return out;
+}
+
 ReferenceTracker::Snapshot::CallersResult
 ReferenceTracker::Snapshot::collect_callers(std::string_view name) const {
     CallersResult out;
@@ -247,31 +259,8 @@ ReferenceTracker::Snapshot::collect_callers(std::string_view name) const {
     // Definition candidates: exact name matches that are callable. Resolution
     // already decided targets, so confirmed matching is by target ID.
     absl::flat_hash_set<SymbolID> def_ids;
-    for (auto& h : find_symbols_by_name(name)) {
-        if (!is_callable_definition(h->symbol.type)) continue;
-        def_ids.insert(h->id);
-        out.definitions.push_back(std::move(h));
-    }
-    // C++ out-of-line member definitions are stored QUALIFIED
-    // (MasterIndex::update_file), so a bare-name lookup finds nothing.
-    // Fall back to a "::name" suffix scan over the store — callers/inspect
-    // query paths only, never /search.
-    if (out.definitions.empty() && name.find(':') == std::string_view::npos) {
-        const std::string suffix = "::" + std::string(name);
-        symbols.range([&](SymbolID id, const EnhancedSymbol& s) {
-            if (is_callable_definition(s.symbol.type) &&
-                s.symbol.name.size() > suffix.size() &&
-                std::string_view(s.symbol.name)
-                        .substr(s.symbol.name.size() - suffix.size()) ==
-                    suffix) {
-                if (auto h = get_enhanced_symbol(id)) {
-                    def_ids.insert(id);
-                    out.definitions.push_back(std::move(h));
-                }
-            }
-            return true;
-        });
-    }
+    out.definitions = find_callables_by_name(name);
+    for (const auto& h : out.definitions) def_ids.insert(h->id);
     std::sort(out.definitions.begin(), out.definitions.end(),
               [](const SymbolHandle& a, const SymbolHandle& b) {
                   if (a->symbol.file_id != b->symbol.file_id)
@@ -312,8 +301,8 @@ ReferenceTracker::Snapshot::collect_callers(std::string_view name) const {
                 if (tsym != nullptr && tsym->symbol.declaration_only) {
                     // Runtime dispatch through an interface/abstract spec:
                     // never a confirmed static caller (consistent with
-                    // call_resolution_totals).
-                    site.target = 0;
+                    // call_resolution_totals). The site keeps the
+                    // declaration as its target.
                     out.dynamic.push_back(site);
                 } else {
                     out.confirmed.push_back(site);
@@ -363,9 +352,8 @@ int ReferenceTracker::Snapshot::caller_count(SymbolID symbol_id) const {
     for (uint64_t rid : it->second) {
         const StoredRef* r = find_ref(rid);
         if (r == nullptr) continue;
-        // The extractor emits a self-reference at the definition line (the
-        // def name resolving to itself). It is not call traffic; everything
-        // else — including a recursive call on another line — counts.
+        // A symbol that names itself on its definition line has no caller
+        // there; a recursive call on another line counts.
         if (r->source_symbol == symbol_id && r->line == def_line) continue;
         ++n;
     }
@@ -388,12 +376,15 @@ std::vector<Reference> ReferenceTracker::Snapshot::get_references_by_id(
 
 std::vector<ReferenceTracker::Snapshot::SymbolHandle>
 ReferenceTracker::Snapshot::find_symbols_by_name(std::string_view name) const {
-    auto ids = symbols.get_symbols_by_name(name);
+    const auto exact = symbols.get_symbols_by_name(name);
+    const auto members = symbols.get_members_by_last_name(name);
     std::vector<SymbolHandle> result;
-    result.reserve(ids.size());
-    for (SymbolID id : ids) {
-        if (const auto* s = symbols.get(id)) {
-            result.emplace_back(shared_from_this(), s);
+    result.reserve(exact.size() + members.size());
+    for (const auto ids : {exact, members}) {
+        for (SymbolID id : ids) {
+            if (const auto* s = symbols.get(id)) {
+                result.emplace_back(shared_from_this(), s);
+            }
         }
     }
     return result;
@@ -595,6 +586,14 @@ void ReferenceTracker::set_staged_writes(bool enabled) {
     }
 }
 
+void ReferenceTracker::set_counts_wait(bool on) {
+    write_snapshot([&](Snapshot& s) {
+        if (!on && counts_due_) update_reference_stats(s);
+        counts_due_ = false;
+        counts_wait_ = on;
+    });
+}
+
 void ReferenceTracker::clear() {
     std::lock_guard<std::mutex> lk(write_mu_);
     import_data_.clear();
@@ -607,12 +606,16 @@ void ReferenceTracker::clear() {
     ref_name_ids_.clear();
     scope_chain_cache_.clear();
     file_resolution_meta_.clear();
+    field_types_by_file_.clear();
+    field_types_ = nullptr;
     // next_symbol_id_ is deliberately NOT reset: symbol ids must be
     // monotonic across generations for the same reason FileIDs are
     // (file_content_store.cpp). A client holding an encode_symbol_id
     // value across a reindex must resolve it to its own symbol or to
     // nothing -- never to whichever symbol re-drew the number.
     next_ref_id_ = 1;
+    counts_wait_ = false;
+    counts_due_ = false;
     import_resolver_.clear();
     if (staging_) {
         staging_ = std::make_shared<Snapshot>();
@@ -634,17 +637,14 @@ std::vector<EnhancedSymbol> ReferenceTracker::process_file(
     std::vector<EnhancedSymbol> enhanced;
     enhanced.reserve(symbols.size());
 
-    // Cross-file struct/class field-type table for field-access receiver
-    // resolution (e.App.Method(): App is a field of e's type).
-    for (const auto& ft : field_types) {
-        if (!ft.owner.empty() && !ft.field.empty() && !ft.type.empty())
-            field_types_[ft.owner][ft.field] = ft.type;
+    if (!field_types.empty()) {
+        field_types_by_file_[file_id].assign(field_types.begin(),
+                                             field_types.end());
+        field_types_ = nullptr;
+    } else if (field_types_by_file_.erase(file_id) != 0) {
+        field_types_ = nullptr;
     }
-
-    file_resolution_meta_[file_id] = FileResolutionMeta{
-        language_family_for_path(path), is_low_quality_path(attr_registry(), path),
-        dir_hash_of_path(path), dir_base_of_path(path),
-        file_stem_of_path(path)};
+    file_resolution_meta_[file_id] = resolution_meta(path);
 
     write_snapshot([&](Snapshot& s) {
         s.scopes_by_file[file_id].assign(scopes.begin(), scopes.end());
@@ -662,21 +662,21 @@ std::vector<EnhancedSymbol> ReferenceTracker::process_file(
             // A function-local variable is never API surface, whatever the
             // language or spelling: compute_is_exported's default branch
             // (C/C++, Java, Kotlin, Rust, C#, PHP, Zig) assumes exported
-            // for everything since it looks only at path + name, so every
-            // local in those languages was mis-marked [exported] (the
-            // extractor never wrote visibility for locals either, so the
-            // visibility check below cannot catch this case).
-            bool is_local_variable =
-                sm.type == SymbolType::Variable && !scope_chain.empty() &&
-                (scope_chain.back().type == ScopeType::Function ||
-                 scope_chain.back().type == ScopeType::Method);
+            // for everything since it looks only at path + name. The
+            // extractor marks locals from the syntax tree; the scope chain
+            // covers symbols that come without the mark.
+            sm.is_local =
+                sm.is_local ||
+                (sm.type == SymbolType::Variable && !scope_chain.empty() &&
+                 (scope_chain.back().type == ScopeType::Function ||
+                  scope_chain.back().type == ScopeType::Method));
 
             // Declared visibility beats the name heuristic: a `private
             // function` is not API whatever its spelling (before the
             // extractor wrote visibility, every PHP/C#/Java private method
             // counted as exported).
             bool is_exported =
-                is_local_variable ||
+                sm.is_local ||
                         sm.visibility == SymbolVisibility::Private ||
                         sm.visibility == SymbolVisibility::Protected ||
                         sm.visibility == SymbolVisibility::Internal
@@ -718,6 +718,7 @@ std::vector<EnhancedSymbol> ReferenceTracker::process_file(
                 r.strength = ref.strength;
                 r.ambiguous = ref.ambiguous;
                 r.foreign_receiver = ref.foreign_receiver;
+                r.never_member = ref.never_member;
                 r.type_position = ref.type_position;
                 r.arg_count_p1 = StoredRef::encode_arg_count(
                     ref.call_arg_count) & 0xF;
@@ -733,6 +734,93 @@ std::vector<EnhancedSymbol> ReferenceTracker::process_file(
 namespace {
 std::string derive_receiver_type(const EnhancedSymbol& es);
 }  // namespace
+
+ReferenceTracker::FileResolutionMeta ReferenceTracker::resolution_meta(
+    std::string_view path) const {
+    return {language_family_for_path(path),
+            is_low_quality_path(attr_registry(), path), dir_hash_of_path(path),
+            dir_base_of_path(path), file_stem_of_path(path)};
+}
+
+void ReferenceTracker::collect_field_types() {
+    if (field_types_ != nullptr) return;
+    std::vector<FileID> files;
+    files.reserve(field_types_by_file_.size());
+    for (const auto& [file, types] : field_types_by_file_) files.push_back(file);
+    std::sort(files.begin(), files.end());
+    auto all = std::make_shared<FieldTypes>();
+    for (const FileID file : files) {
+        for (const FieldType& of : field_types_by_file_.find(file)->second) {
+            if (!of.owner.empty() && !of.field.empty() && !of.type.empty()) {
+                (*all)[of.owner][of.field] = of.type;
+            }
+        }
+    }
+    field_types_ = std::move(all);
+}
+
+namespace {
+
+/// The symbols of a file say which folder it is in. ScopeInfo::full_path keeps
+/// the path that was parsed: nothing shows it or decides by it.
+void rename_folder_scope(SymbolStore& symbols, FileID file,
+                         const std::string& name) {
+    absl::flat_hash_map<const void*, ScopeChain> renamed;
+    for (SymbolID id : symbols.get_symbols_by_file(file)) {
+        const ScopeChain& chain = symbols.get(id)->scope_chain;
+        if (chain.empty() || chain.front().type != ScopeType::Folder) continue;
+        ScopeChain& now = renamed[chain.storage_key()];
+        if (now.empty()) {
+            auto scopes = std::make_shared<std::vector<ScopeInfo>>(
+                chain.begin(), chain.end());
+            scopes->front().name = name;
+            now = ScopeChain(std::move(scopes));
+        }
+        symbols.get_mutable(id)->scope_chain = now;
+    }
+}
+
+}  // namespace
+
+bool ReferenceTracker::copy_from(
+    const ReferenceTracker& other,
+    const std::function<std::string(FileID)>& path_of) {
+    std::lock_guard<std::mutex> lk(write_mu_);
+    import_resolver_ = other.import_resolver_;
+    import_data_.clear();
+    reference_cache_.clear();
+    scope_chain_cache_.clear();
+    ref_name_ids_ = other.ref_name_ids_;
+    field_types_by_file_ = other.field_types_by_file_;
+    field_types_ = other.field_types_;
+    file_resolution_meta_.clear();
+    file_resolution_meta_.reserve(other.file_resolution_meta_.size());
+    bool same_bindings = true;
+    std::vector<FileID> in_renamed_folder;
+    for (const auto& [file, meta] : other.file_resolution_meta_) {
+        const FileResolutionMeta& here = file_resolution_meta_[file] =
+            resolution_meta(path_of(file));
+        // The name of the checkout is the package of the Go files in it.
+        same_bindings &= here.low_quality == meta.low_quality &&
+                         (here.dir_base == meta.dir_base ||
+                          here.language_family != LangFamily::kGo);
+        if (here.dir_base != meta.dir_base) in_renamed_folder.push_back(file);
+    }
+    // Ids stay unique over the life of an index: see clear().
+    next_symbol_id_ = std::max(next_symbol_id_, other.next_symbol_id_);
+    next_ref_id_ = other.next_ref_id_;
+    auto copy = std::make_shared<Snapshot>(*other.load_snapshot());
+    for (FileID file : in_renamed_folder) {
+        rename_folder_scope(copy->symbols, file,
+                            file_resolution_meta_[file].dir_base);
+    }
+    if (staging_) {
+        staging_ = std::move(copy);
+    } else {
+        snapshot_.store(std::move(copy), std::memory_order_release);
+    }
+    return same_bindings;
+}
 
 void ReferenceTracker::apply_enrichment(
     std::span<const EnhancedSymbol> enriched) {
@@ -762,7 +850,71 @@ void ReferenceTracker::queue_file_imports(FileImportData data) {
     }
 }
 
-void ReferenceTracker::process_all_references() {
+namespace {
+
+/// Collects which references belong to which symbol, in the order they are
+/// added. Symbol ids are given out in sequence, so an array counts them, from
+/// the first id still in use to the last.
+class RefsBySymbol {
+  public:
+    RefsBySymbol(SymbolID first, SymbolID end)
+        : first_(first), starts_(end - first + 1) {}
+
+    void add(SymbolID symbol, uint64_t ref) {
+        if (!in_range(symbol)) return;  // No symbol of the index.
+        const uint64_t at = symbol - first_;
+        added_.emplace_back(at, ref);
+        ++starts_[at + 1];
+    }
+
+    /// Makes `lists` say this. Only what differs is written, so the rest
+    /// stays shared with the generation before.
+    void write_changes(CowMap<SymbolID, std::vector<uint64_t>>& lists) && {
+        std::vector<SymbolID> gone;
+        for (const auto& [symbol, refs] : lists) {
+            if (!in_range(symbol) || starts_[symbol - first_ + 1] == 0) {
+                gone.push_back(symbol);
+            }
+        }
+        for (SymbolID symbol : gone) lists.erase(symbol);
+
+        std::partial_sum(starts_.begin(), starts_.end(), starts_.begin());
+        std::vector<uint32_t> next(starts_.begin(), starts_.end() - 1);
+        std::vector<uint64_t> refs(added_.size());
+        for (const auto& [at, ref] : added_) refs[next[at]++] = ref;
+
+        const std::span<const uint64_t> all(refs);
+        for (size_t at = 0; at + 1 < starts_.size(); ++at) {
+            const auto now =
+                all.subspan(starts_[at], starts_[at + 1] - starts_[at]);
+            if (now.empty()) continue;
+            const SymbolID symbol = first_ + at;
+            const auto held = lists.find(symbol);
+            if (held == lists.end() ||
+                !std::equal(now.begin(), now.end(), held->second.begin(),
+                            held->second.end())) {
+                lists[symbol].assign(now.begin(), now.end());
+            }
+        }
+    }
+
+  private:
+    bool in_range(SymbolID symbol) const {
+        return symbol >= first_ && symbol - first_ < starts_.size() - 1;
+    }
+
+    SymbolID first_;
+    std::vector<uint32_t> starts_;  // counts, one place late, until summed
+    std::vector<std::pair<uint64_t, uint64_t>> added_;
+};
+
+}  // namespace
+
+void ReferenceTracker::rebind_all_references() { bind_references(true); }
+
+void ReferenceTracker::process_all_references() { bind_references(false); }
+
+void ReferenceTracker::bind_references(bool anew) {
     // Which path owns the clear (IDX-1). Inside a bulk window the queued
     // import data is the whole corpus (build_import_graph clears + rebuilds).
     // Outside one — the watch path / update_file reparse queues exactly the
@@ -776,17 +928,23 @@ void ReferenceTracker::process_all_references() {
         }
     }
     import_data_.clear();
+    collect_field_types();
 
     write_snapshot([&](Snapshot& s) {
-        s.incoming_refs.clear();
-        s.outgoing_refs.clear();
+        ExtendsByType extends;
 
-        // Get symbol IDs by file for resolution.
-        absl::flat_hash_map<FileID, std::vector<SymbolID>> symbols_by_file;
+        // The symbols of each file, for resolution. Nothing writes one while
+        // the references are bound.
+        absl::flat_hash_map<FileID, std::vector<const EnhancedSymbol*>>
+            symbols_by_file;
+        SymbolID first_symbol = next_symbol_id_;
         s.symbols.range([&](SymbolID id, const EnhancedSymbol& es) {
-            symbols_by_file[es.symbol.file_id].push_back(id);
+            symbols_by_file[es.symbol.file_id].push_back(&es);
+            first_symbol = std::min(first_symbol, id);
             return true;
         });
+        RefsBySymbol incoming(first_symbol, next_symbol_id_);
+        RefsBySymbol outgoing(first_symbol, next_symbol_id_);
 
         // refs_by_file is a flat_hash_map, whose iteration order is randomized
         // per process. That order is user-visible (structure `used_by`,
@@ -800,43 +958,62 @@ void ReferenceTracker::process_all_references() {
         std::sort(ordered_ref_files.begin(), ordered_ref_files.end());
 
         for (FileID owner_fid : ordered_ref_files) {
-          auto& ref_vec = s.refs_by_file[owner_fid];
-          for (uint32_t idx = 0; idx < ref_vec.size(); ++idx) {
-            StoredRef& ref = ref_vec[idx];
+          const std::vector<StoredRef>* ref_vec =
+              &s.refs_by_file.find(owner_fid)->second;
+          std::span<const EnhancedSymbol* const> file_syms;
+          if (const auto it = symbols_by_file.find(owner_fid);
+              it != symbols_by_file.end()) {
+              file_syms = it->second;
+          }
+          for (uint32_t idx = 0; idx < ref_vec->size(); ++idx) {
+            StoredRef ref = (*ref_vec)[idx];
             if (ref.dead) continue;
             const uint64_t ref_id = make_global_ref_id(owner_fid, idx + 1);
             const std::string_view name =
                 ref.name_id < s.ref_names.size()
                     ? std::string_view(s.ref_names[ref.name_id])
                     : std::string_view{};
+            if (anew) ref.source_symbol = ref.target_symbol = 0;
             SymbolID source_id = ref.source_symbol;
             SymbolID target_id = ref.target_symbol;
 
             if (source_id == 0) {
                 source_id = find_symbol_at_location(s, owner_fid, ref.line,
                                                      ref.column);
-                if (source_id != 0) ref.source_symbol = source_id;
+                if (ref.type == ReferenceType::Extends) {
+                    source_id = extending_type(s, source_id);
+                }
+                ref.source_symbol = source_id;
             }
             if (target_id == 0) {
-                auto it = symbols_by_file.find(owner_fid);
-                std::span<const SymbolID> file_syms;
-                if (it != symbols_by_file.end()) {
-                    file_syms = it->second;
-                }
                 target_id = resolve_reference_target(s, ref, owner_fid, name,
-                                                     file_syms);
-                if (target_id != 0) ref.target_symbol = target_id;
+                                                     file_syms, extends);
+                ref.target_symbol = target_id;
+            }
+            // Most are resolved already, and a file whose references all are
+            // stays shared with the generation before.
+            if (source_id != (*ref_vec)[idx].source_symbol ||
+                target_id != (*ref_vec)[idx].target_symbol) {
+                std::vector<StoredRef>* own =
+                    s.refs_by_file.find_mutable(owner_fid);
+                (*own)[idx] = ref;
+                ref_vec = own;
             }
 
             if (source_id != 0) {
-                s.outgoing_refs[source_id].push_back(ref_id);
+                outgoing.add(source_id, ref_id);
+                if (ref.type == ReferenceType::Extends) {
+                    extends[source_id].push_back(ref.name_id);
+                }
             }
             if (target_id != 0) {
-                s.incoming_refs[target_id].push_back(ref_id);
+                incoming.add(target_id, ref_id);
             }
           }
         }
 
+        std::move(incoming).write_changes(s.incoming_refs);
+        std::move(outgoing).write_changes(s.outgoing_refs);
         update_reference_stats(s);
     });
 
@@ -857,6 +1034,7 @@ void ReferenceTracker::process_all_references() {
 
 void ReferenceTracker::remove_file(FileID file_id) {
     file_resolution_meta_.erase(file_id);
+    if (field_types_by_file_.erase(file_id) != 0) field_types_ = nullptr;
     write_snapshot([&](Snapshot& s) {
         auto file_syms = s.symbols.get_symbols_by_file(file_id);
         std::vector<SymbolID> ids(file_syms.begin(), file_syms.end());
@@ -874,7 +1052,7 @@ void ReferenceTracker::remove_file(FileID file_id) {
                         r->dead = true;
                     }
                 }
-                s.outgoing_refs.erase(it);
+                s.outgoing_refs.erase(sym_id);
             }
 
             // Remove incoming references.
@@ -896,7 +1074,7 @@ void ReferenceTracker::remove_file(FileID file_id) {
                         r->target_symbol = 0;
                     }
                 }
-                s.incoming_refs.erase(it);
+                s.incoming_refs.erase(sym_id);
             }
 
             s.symbols.remove(sym_id);
@@ -917,7 +1095,11 @@ void ReferenceTracker::remove_file(FileID file_id) {
         // at their pre-removal values, so callers counts and sort=refs
         // (incoming_ref_count) and index_stats went stale after any watch
         // delete or update_file (MCP-3).
-        update_reference_stats(s);
+        if (counts_wait_) {
+            counts_due_ = true;
+        } else {
+            update_reference_stats(s);
+        }
     });
 
     import_resolver_.remove_file(file_id);
@@ -1084,10 +1266,11 @@ std::vector<SymbolID> ReferenceTracker::get_caller_symbols(
 }
 
 FunctionTreeNode ReferenceTracker::build_function_tree(
-    SymbolID symbol_id, int max_depth) const {
+    SymbolID symbol_id, int max_depth,
+    const std::function<bool(const EnhancedSymbol&)>& leave_out) const {
     auto snap = load_snapshot();
-    absl::flat_hash_map<SymbolID, bool> visited;
-    return build_tree_node(*snap, symbol_id, 0, max_depth, visited);
+    absl::flat_hash_set<SymbolID> visited;
+    return build_tree_node(*snap, symbol_id, 0, max_depth, leave_out, visited);
 }
 
 // -- Statistics ---------------------------------------------------------------
@@ -1107,21 +1290,19 @@ bool ReferenceTracker::has_relationships() const {
 void ReferenceTracker::remove_from_incoming_refs(Snapshot& s,
                                                   SymbolID symbol_id,
                                                   uint64_t ref_id) {
-    auto it = s.incoming_refs.find(symbol_id);
-    if (it == s.incoming_refs.end()) return;
-    auto& refs = it->second;
-    std::erase(refs, ref_id);
-    if (refs.empty()) s.incoming_refs.erase(it);
+    std::vector<uint64_t>* refs = s.incoming_refs.find_mutable(symbol_id);
+    if (refs == nullptr) return;
+    std::erase(*refs, ref_id);
+    if (refs->empty()) s.incoming_refs.erase(symbol_id);
 }
 
 void ReferenceTracker::remove_from_outgoing_refs(Snapshot& s,
                                                   SymbolID symbol_id,
                                                   uint64_t ref_id) {
-    auto it = s.outgoing_refs.find(symbol_id);
-    if (it == s.outgoing_refs.end()) return;
-    auto& refs = it->second;
-    std::erase(refs, ref_id);
-    if (refs.empty()) s.outgoing_refs.erase(it);
+    std::vector<uint64_t>* refs = s.outgoing_refs.find_mutable(symbol_id);
+    if (refs == nullptr) return;
+    std::erase(*refs, ref_id);
+    if (refs->empty()) s.outgoing_refs.erase(symbol_id);
 }
 
 uint64_t ReferenceTracker::make_global_ref_id(FileID file_id,
@@ -1153,12 +1334,12 @@ bool ReferenceTracker::compute_is_exported(std::string_view path,
 
 uint32_t ReferenceTracker::intern_ref_name(Snapshot& s,
                                            std::string_view name) {
-    if (auto it = ref_name_ids_.find(name); it != ref_name_ids_.end()) {
+    if (const auto it = ref_name_ids_.find(name); it != ref_name_ids_.end()) {
         return it->second;
     }
     const auto id = static_cast<uint32_t>(s.ref_names.size());
     s.ref_names.emplace_back(name);
-    ref_name_ids_.emplace(std::string(name), id);
+    ref_name_ids_[name] = id;
     return id;
 }
 
@@ -1231,6 +1412,7 @@ SymbolID ReferenceTracker::find_symbol_at_location(
     auto file_syms = s.symbols.get_symbols_by_file(file_id);
     for (SymbolID id : file_syms) {
         if (const auto* sym = s.symbols.get(id)) {
+            if (sym->symbol.is_local) continue;
             if (sym->symbol.line <= line && sym->symbol.end_line >= line) {
                 if (sym->symbol.line == line) {
                     if (col >= sym->symbol.column &&
@@ -1245,6 +1427,47 @@ SymbolID ReferenceTracker::find_symbol_at_location(
         }
     }
     return 0;
+}
+
+namespace {
+
+/// Symbols a TYPE-position reference may resolve to.
+bool is_type_like_symbol(SymbolType t) {
+    switch (t) {
+        case SymbolType::Class:
+        case SymbolType::Struct:
+        case SymbolType::Interface:
+        case SymbolType::Type:
+        case SymbolType::Enum:
+        case SymbolType::Record:
+        case SymbolType::Delegate:
+            return true;
+        default:
+            return false;
+    }
+}
+
+}  // namespace
+
+SymbolID ReferenceTracker::extending_type(const Snapshot& s,
+                                          SymbolID at_location) {
+    const auto* field = s.symbols.get(at_location);
+    if (field == nullptr || field->symbol.type != SymbolType::Field) {
+        return at_location;
+    }
+    SymbolID innermost = at_location;
+    int innermost_line = 0;
+    for (SymbolID id : s.symbols.get_symbols_by_file(field->symbol.file_id)) {
+        const auto* sym = s.symbols.get(id);
+        if (sym != nullptr && is_type_like_symbol(sym->symbol.type) &&
+            sym->symbol.line > innermost_line &&
+            sym->symbol.line <= field->symbol.line &&
+            sym->symbol.end_line >= field->symbol.end_line) {
+            innermost = id;
+            innermost_line = sym->symbol.line;
+        }
+    }
+    return innermost;
 }
 
 uint64_t ReferenceTracker::fnv1a_hash_name(std::string_view name) {
@@ -1330,9 +1553,20 @@ bool symbol_matches_receiver_type(const EnhancedSymbol& sym,
                                   std::string_view recv_type) {
     if (go_signature_receiver(sym.signature) == recv_type) return true;
     for (const auto& sc : sym.scope_chain) {
+        // The chain holds every enclosing scope, the symbol's own included:
+        // a METHOD named List is no evidence that its owner is a type List.
+        if (sc.type == ScopeType::Function || sc.type == ScopeType::Method ||
+            sc.type == ScopeType::Variable || sc.type == ScopeType::Block)
+            continue;
         if (bare_type_name(sc.name) == recv_type) return true;
     }
     return false;
+}
+
+// Whether only a receiver leads to a symbol of this type.
+bool is_member(SymbolType type) {
+    return type == SymbolType::Method || type == SymbolType::Field ||
+           type == SymbolType::Property;
 }
 
 // See LangFamily in the header for why families rather than exact languages.
@@ -1389,29 +1623,11 @@ std::string file_stem_of_path(std::string_view path) {
 }
 }  // namespace
 
-namespace {
-
-/// Symbols a TYPE-position reference may resolve to.
-bool is_type_like_symbol(SymbolType t) {
-    switch (t) {
-        case SymbolType::Class:
-        case SymbolType::Struct:
-        case SymbolType::Interface:
-        case SymbolType::Type:
-        case SymbolType::Enum:
-        case SymbolType::Record:
-        case SymbolType::Delegate:
-            return true;
-        default:
-            return false;
-    }
-}
-
-}  // namespace
-
 SymbolID ReferenceTracker::resolve_reference_target(
     const Snapshot& s, const StoredRef& ref, FileID owner_fid,
-    std::string_view full_name, std::span<const SymbolID> file_symbol_ids) {
+    std::string_view full_name,
+    std::span<const EnhancedSymbol* const> file_symbols,
+    const ExtendsByType& extends) {
 
     if (full_name.empty()) return 0;
 
@@ -1439,9 +1655,12 @@ SymbolID ReferenceTracker::resolve_reference_target(
     // Type-position refs resolve against a different candidate set, so they
     // must not share cache entries with same-named value/call refs.
     if (ref.type_position) name_hash ^= 0xd6e8feb86659fd93ULL;
+    // Neither do calls: they never resolve to a member of an enum.
+    if (ref.type == ReferenceType::Call) name_hash ^= 0xe7037ed1a0b428dbULL;
     // Arity-preferring resolution: a known call-site argument count changes
     // the answer among same-name overloads, so it gets its own cache slot.
     const uint8_t call_args = ref.stored_arg_count();
+    if (ref.never_member) name_hash ^= 0x8ebc6af09c88c6e3ULL;
     if (call_args != 255) {
         name_hash ^= 0xa0761d6478bd642fULL * (static_cast<uint64_t>(call_args) + 1);
     }
@@ -1473,7 +1692,8 @@ SymbolID ReferenceTracker::resolve_reference_target(
         if (auto fdot = recv_type.rfind('.'); fdot != std::string_view::npos) {
             std::string owner(recv_type.substr(0, fdot));
             std::string field(recv_type.substr(fdot + 1));
-            if (auto oit = field_types_.find(owner); oit != field_types_.end()) {
+            if (auto oit = field_types_->find(owner);
+                oit != field_types_->end()) {
                 if (auto fit = oit->second.find(field);
                     fit != oit->second.end()) {
                     recv_type_holder = fit->second;
@@ -1504,6 +1724,21 @@ SymbolID ReferenceTracker::resolve_reference_target(
                 fmit->second.language_family == LangFamily::kGo) {
                 go_owner = true;
             }
+            // A type is only a receiver for code of its own language family:
+            // C# `new Desktop(...)` never builds a TypeScript interface of
+            // that name (unknown families stay eligible, as below).
+            LangFamily owner_family = LangFamily::kUnknown;
+            if (auto omit = file_resolution_meta_.find(owner_fid);
+                omit != file_resolution_meta_.end()) {
+                owner_family = omit->second.language_family;
+            }
+            auto other_family = [&](const EnhancedSymbol& sym) {
+                if (owner_family == LangFamily::kUnknown) return false;
+                auto mit = file_resolution_meta_.find(sym.symbol.file_id);
+                return mit != file_resolution_meta_.end() &&
+                       mit->second.language_family != LangFamily::kUnknown &&
+                       mit->second.language_family != owner_family;
+            };
             auto stem_matches = [&](const EnhancedSymbol& sym,
                                     std::string_view rtype) {
                 auto mit = file_resolution_meta_.find(sym.symbol.file_id);
@@ -1533,7 +1768,7 @@ SymbolID ReferenceTracker::resolve_reference_target(
                 auto typed_candidate = [&](SymbolID id,
                                            bool receiver_in_name) -> SymbolID {
                     const auto* sym = s.symbols.get(id);
-                    if (sym == nullptr) return 0;
+                    if (sym == nullptr || other_family(*sym)) return 0;
                     if (!receiver_in_name &&
                         !symbol_matches_receiver_type(*sym, rtype) &&
                         !stem_matches(*sym, rtype))
@@ -1566,21 +1801,17 @@ SymbolID ReferenceTracker::resolve_reference_target(
                 }
                 if (typed_first != 0) break;
                 if (fi + 1 >= 3) continue;  // depth bound on expansion
-                // Expand: outgoing Extends refs of type symbols named rtype.
+                // Expand: what the type symbols named rtype extend.
                 for (SymbolID tid : s.symbols.get_symbols_by_name(rtype)) {
                     const auto* tsym = s.symbols.get(tid);
-                    if (tsym == nullptr ||
+                    if (tsym == nullptr || other_family(*tsym) ||
                         !is_type_like_symbol(tsym->symbol.type))
                         continue;
-                    auto oit = s.outgoing_refs.find(tid);
-                    if (oit == s.outgoing_refs.end()) continue;
-                    for (uint64_t rid : oit->second) {
-                        const StoredRef* r = s.find_ref(rid);
-                        if (r == nullptr ||
-                            r->type != ReferenceType::Extends)
-                            continue;
-                        if (r->name_id >= s.ref_names.size()) continue;
-                        std::string ename = s.ref_names[r->name_id];
+                    auto oit = extends.find(tid);
+                    if (oit == extends.end()) continue;
+                    for (uint32_t name_id : oit->second) {
+                        if (name_id >= s.ref_names.size()) continue;
+                        std::string ename = s.ref_names[name_id];
                         // Qualified embeds (core.App) name the bare type.
                         if (auto dot = ename.rfind('.');
                             dot != std::string::npos)
@@ -1607,6 +1838,13 @@ SymbolID ReferenceTracker::resolve_reference_target(
         }
     }
 
+    // `Reset()` is the function, not the `Reset` of an enum beside it.
+    const auto is_uncallable = [&ref](SymbolType type) {
+        return (ref.type == ReferenceType::Call &&
+                type == SymbolType::EnumMember) ||
+               (ref.never_member && is_member(type));
+    };
+
     bool exclude_source = false;
     // Check same-file symbols first (fast path). A foreign-receiver call of
     // unknown type takes NO name-only match at all — not the calling symbol
@@ -1620,19 +1858,17 @@ SymbolID ReferenceTracker::resolve_reference_target(
         // StandardImpl::trim_line_terminator is the same-named FREE function,
         // and picking the method reported fake recursion (ripgrep audit).
         SymbolID first_match = 0, other_match = 0, exact_arity = 0;
-        for (SymbolID id : file_symbol_ids) {
-            if (const auto* sym = s.symbols.get(id)) {
-                if (sym->symbol.name != name) continue;
-                if (ref.type_position &&
-                    !is_type_like_symbol(sym->symbol.type))
-                    continue;
-                if (first_match == 0) first_match = id;
-                if (id != ref.source_symbol && other_match == 0)
-                    other_match = id;
-                if (call_args != 255 && exact_arity == 0 &&
-                    sym->parameter_count == call_args) {
-                    exact_arity = id;
-                }
+        for (const EnhancedSymbol* sym : file_symbols) {
+            if (sym->symbol.name != name) continue;
+            if (ref.type_position && !is_type_like_symbol(sym->symbol.type))
+                continue;
+            if (is_uncallable(sym->symbol.type)) continue;
+            if (first_match == 0) first_match = sym->id;
+            if (sym->id != ref.source_symbol && other_match == 0)
+                other_match = sym->id;
+            if (call_args != 255 && exact_arity == 0 &&
+                sym->parameter_count == call_args) {
+                exact_arity = sym->id;
             }
         }
         // A known argument count picks the exact-arity overload; a bare call
@@ -1662,6 +1898,11 @@ SymbolID ReferenceTracker::resolve_reference_target(
             return first_match;
         }
         if (rust_method_self_shadow) exclude_source = true;
+    }
+
+    if (ref.never_member && import_resolver_.is_from_runtime(owner_fid, name)) {
+        reference_cache_[cache_key] = 0;
+        return 0;
     }
 
     // Cross-file: gate candidates by language family first — a call in a
@@ -1705,6 +1946,17 @@ SymbolID ReferenceTracker::resolve_reference_target(
             // use into an ambiguous no-edge.
             if (ref.type_position && !is_type_like_symbol(sym->symbol.type))
                 continue;
+            if (is_uncallable(sym->symbol.type)) continue;
+            // C++ `find(...)` is not the parameter `find` of a function in
+            // another file.
+            if (sym->symbol.is_local && sym->symbol.file_id != owner_fid) {
+                continue;
+            }
+            // `copy(a, b)` in another file is not the field `copy` of a type.
+            if (ref.type == ReferenceType::Call &&
+                sym->symbol.type == SymbolType::Field) {
+                continue;
+            }
             LangFamily family = LangFamily::kUnknown;
             bool low_quality = false;
             uint64_t dir_hash = 0;
@@ -1781,8 +2033,8 @@ void ReferenceTracker::update_reference_stats(Snapshot& s) {
 
 void ReferenceTracker::update_reference_stats_for_symbol(Snapshot& s,
                                                          SymbolID symbol_id) {
-    auto* sym = s.symbols.get_mutable(symbol_id);
-    if (sym == nullptr) return;
+    const EnhancedSymbol* before = s.symbols.get(symbol_id);
+    if (before == nullptr) return;
 
     std::span<const uint64_t> incoming_ids;
     std::span<const uint64_t> outgoing_ids;
@@ -1798,16 +2050,22 @@ void ReferenceTracker::update_reference_stats_for_symbol(Snapshot& s,
 
     // Counts only — the Reference objects stay in s.references; readers
     // that need them fetch via get_symbol_references (ID-based, on demand).
-    sym->incoming_ref_count = static_cast<int>(incoming_ids.size());
-    sym->outgoing_ref_count = static_cast<int>(outgoing_ids.size());
-
+    const auto incoming = static_cast<int>(incoming_ids.size());
+    const auto outgoing = static_cast<int>(outgoing_ids.size());
+    if (before->incoming_ref_count == incoming &&
+        before->outgoing_ref_count == outgoing) {
+        return;
+    }
+    EnhancedSymbol* sym = s.symbols.get_mutable(symbol_id);
+    sym->incoming_ref_count = incoming;
+    sym->outgoing_ref_count = outgoing;
 }
 
 std::vector<SymbolID> ReferenceTracker::get_symbols_by_ref_type(
     SymbolID symbol_id, bool incoming, ReferenceType ref_type) const {
 
     auto snap = load_snapshot();
-    const absl::flat_hash_map<SymbolID, std::vector<uint64_t>>& ref_map =
+    const auto& ref_map =
         incoming ? snap->incoming_refs : snap->outgoing_refs;
 
     auto it = ref_map.find(symbol_id);
@@ -1831,33 +2089,95 @@ std::vector<SymbolID> ReferenceTracker::get_symbols_by_ref_type(
     return result;
 }
 
+std::vector<SymbolID> ReferenceTracker::unnamed_functions_in(
+    const Snapshot& s, const EnhancedSymbol& outer) {
+    const auto is_function = [](const Symbol& sym) {
+        return sym.type == SymbolType::Function ||
+               sym.type == SymbolType::Method;
+    };
+    const auto place = [](const Symbol& sym) {
+        return std::pair(sym.line, sym.column);
+    };
+    const auto holds = [&](const Symbol& a, const Symbol& b) {
+        return place(a) < place(b) &&
+               std::pair(b.end_line, b.end_column) <=
+                   std::pair(a.end_line, a.end_column);
+    };
+    std::vector<SymbolID> found;
+    if (!is_function(outer.symbol) || outer.symbol.name.empty()) return found;
+    std::vector<const Symbol*> named;
+    for (SymbolID id : s.symbols.get_symbols_by_file(outer.symbol.file_id)) {
+        const auto* sym = s.symbols.get(id);
+        if (sym == nullptr || !is_function(sym->symbol) ||
+            !holds(outer.symbol, sym->symbol)) {
+            continue;
+        }
+        if (sym->symbol.name.empty()) {
+            found.push_back(id);
+        } else {
+            named.push_back(&sym->symbol);
+        }
+    }
+    // What a named function inside holds belongs to that one.
+    std::erase_if(found, [&](SymbolID id) {
+        const Symbol& literal = s.symbols.get(id)->symbol;
+        return std::any_of(named.begin(), named.end(), [&](const Symbol* n) {
+            return holds(*n, literal);
+        });
+    });
+    std::sort(found.begin(), found.end(), [&](SymbolID a, SymbolID b) {
+        return place(s.symbols.get(a)->symbol) <
+               place(s.symbols.get(b)->symbol);
+    });
+    return found;
+}
+
 FunctionTreeNode ReferenceTracker::build_tree_node(
     const Snapshot& s, SymbolID symbol_id, int depth, int max_depth,
-    absl::flat_hash_map<SymbolID, bool>& visited) const {
+    const std::function<bool(const EnhancedSymbol&)>& leave_out,
+    absl::flat_hash_set<SymbolID>& visited) const {
 
     FunctionTreeNode node;
-    if (depth > max_depth || visited.contains(symbol_id)) return node;
-    visited[symbol_id] = true;
-
     const auto* sym = s.symbols.get(symbol_id);
     if (sym == nullptr) return node;
+    visited.insert(symbol_id);
 
     node.name = sym->symbol.name;
     node.symbol_id = symbol_id;
     node.file_id = sym->symbol.file_id;
     node.line = sym->symbol.line;
 
-    auto refs = s.get_symbol_references(symbol_id, "outgoing");
-    for (const auto& ref : refs) {
-        if (ref.type == ReferenceType::Call && ref.target_symbol != 0) {
-            auto child = build_tree_node(s, ref.target_symbol, depth + 1,
-                                          max_depth, visited);
-            if (!child.name.empty()) {
-                node.children.push_back(std::move(child));
+    const auto name_once = [](std::vector<std::string>& names,
+                              std::string_view name) {
+        if (std::find(names.begin(), names.end(), name) == names.end()) {
+            names.emplace_back(name);
+        }
+    };
+    absl::flat_hash_set<SymbolID> own_children;
+    auto calls = s.get_symbol_references(symbol_id, "outgoing");
+    for (SymbolID literal : unnamed_functions_in(s, *sym)) {
+        const auto more = s.get_symbol_references(literal, "outgoing");
+        calls.insert(calls.end(), more.begin(), more.end());
+    }
+    for (const auto& ref : calls) {
+        if (ref.type != ReferenceType::Call) continue;
+        const auto* callee = s.symbols.get(ref.target_symbol);
+        if (callee == nullptr) {
+            name_once(node.unplaced_calls, ref.referenced_name);
+        } else if (leave_out && leave_out(*callee)) {
+            name_once(node.excluded, callee->symbol.name);
+        } else if (depth >= max_depth) {
+            name_once(node.below_max_depth, callee->symbol.name);
+        } else if (visited.contains(ref.target_symbol)) {
+            if (!own_children.contains(ref.target_symbol)) {
+                name_once(node.shown_elsewhere, callee->symbol.name);
             }
+        } else {
+            own_children.insert(ref.target_symbol);
+            node.children.push_back(build_tree_node(
+                s, ref.target_symbol, depth + 1, max_depth, leave_out, visited));
         }
     }
-
     return node;
 }
 

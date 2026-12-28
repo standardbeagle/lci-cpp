@@ -77,6 +77,9 @@ struct Reference {
     // unknown the resolver must not guess a target from name evidence alone
     // (the false self-loop / reach-inflation class).
     bool foreign_receiver{};
+    // A call by the bare name, in a language where that never reaches a member
+    // of a type: `delay()` is not the method `delay` in JavaScript, Python, Go.
+    bool never_member{};
     // Argument count at a CALL site, 255 = unknown/not-a-call. Lets
     // resolution tell overload delegation (create(x) inside create(x, y))
     // from genuine recursion; used only as a preference among same-name

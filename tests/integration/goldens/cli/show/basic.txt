@@ -1,0 +1,5 @@
+api/handler.go:8-11 function Logf
+// Logf writes a formatted line to stderr. Impure (I/O).
+func Logf(format string, args ...interface{}) {
+	fmt.Fprintf(os.Stderr, format+"\n", args...)
+}

@@ -1,0 +1,89 @@
+// Two worktrees of one repository, as a person sees them through the CLI: the main one and one that
+// is added and removed. One process serves both, and the index of the later one starts from that of
+// the earlier. Neither may answer with a file of the other, and the end of one may not take the other
+// along; only the end of the process does.
+//
+//   statewalk check models/statewalk/worktree-lifecycle.kdl
+//   statewalk tlc   models/statewalk/worktree-lifecycle.kdl
+model "lci-worktree-lifecycle"
+fixture "one-worktree"               // a repository with its main worktree; nothing serves it
+
+actor "dev" role="user"              // edits files, runs lci and git
+actor "host" role="host"             // the machine the server runs on
+
+machine "Main" {
+    state "Idle" initial=#true observe="`lci servers --json` does not list the main worktree"
+    state "Served" observe="listed; a search for the marker finds exactly what the worktree's file holds; one pid with the other worktree when that is served"
+    instance "main"
+
+    action "query-main" description="`lci search` in the main worktree" {
+        move from="Idle" to="Served"
+        move from="Served" to="Served"
+        roles "user"
+        no-route "host"
+        control "lci search <pattern> -r <root>" adapter="cli"
+    }
+    action "edit-main" environment=#true description="saves a file with new content" {
+        move from="Idle" to="Idle"
+        move from="Served" to="Served"
+        roles "user"
+    }
+    action "shutdown-main" environment=#true description="`lci shutdown` in the main worktree" {
+        move from="Served" to="Idle"
+        roles "user"
+    }
+    action "crash-alone" environment=#true description="the process is killed while it serves the main worktree only" {
+        move from="Served" to="Idle"
+        roles "host"
+        requires "linked in (Absent, Idle)" bound=#true
+    }
+    action "crash-both" environment=#true description="the process is killed while it serves both" {
+        move from="Served" to="Idle"
+        roles "host"
+        requires "linked is Served" bound=#true
+        effect instance="linked" from="Served" to="Idle"
+    }
+}
+
+machine "Linked" {
+    state "Absent" initial=#true observe="the directory does not exist, and `lci servers --json` does not list it"
+    state "Idle" observe="the directory exists; `lci servers --json` does not list it"
+    state "Served" observe="as for the main worktree"
+    instance "linked"
+
+    action "add" environment=#true description="`git worktree add`: the files as committed, whatever the main worktree holds by now" {
+        move from="Absent" to="Idle"
+        roles "user"
+    }
+    action "query-linked" description="`lci search` in the added worktree" {
+        move from="Idle" to="Served"
+        move from="Served" to="Served"
+        roles "user"
+        no-route "host"
+        control "lci search <pattern> -r <root>" adapter="cli"
+    }
+    action "edit-linked" environment=#true description="saves a file with new content" {
+        move from="Idle" to="Idle"
+        move from="Served" to="Served"
+        roles "user"
+    }
+    action "checkout" environment=#true description="`git checkout` brings the committed file back" {
+        move from="Idle" to="Idle"
+        move from="Served" to="Served"
+        roles "user"
+    }
+    action "shutdown-linked" environment=#true description="`lci shutdown --force` in the added worktree" {
+        move from="Served" to="Idle"
+        roles "user"
+    }
+    action "remove" environment=#true description="`git worktree remove`: its server notices and ends" {
+        move from="Idle" to="Absent"
+        move from="Served" to="Absent"
+        roles "user"
+    }
+    action "crash-linked" environment=#true description="the process is killed while it serves the added worktree only" {
+        move from="Served" to="Idle"
+        roles "host"
+        requires "main is Idle" bound=#true
+    }
+}

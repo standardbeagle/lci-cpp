@@ -1,9 +1,12 @@
 #include <lci/mcp/context_manifest_expander.h>
 
 #include <algorithm>
+#include <cstdio>
 #include <filesystem>
 #include <string>
 #include <vector>
+
+#include <xxhash.h>
 
 #include <absl/container/flat_hash_map.h>
 #include <absl/container/flat_hash_set.h>
@@ -249,6 +252,14 @@ ExpansionEngine::ResolveStart ExpansionEngine::resolve_start(
         matches.push_back(h);
     }
 
+    // A symbol of that very name stands before members like `Store::Open`.
+    const auto is_member = [&](const auto& h) {
+        return h->symbol.name != symbol_name;
+    };
+    if (!std::all_of(matches.begin(), matches.end(), is_member)) {
+        std::erase_if(matches, is_member);
+    }
+
     if (matches.empty()) {
         // A file-scoped miss is a hard stop: never fall back to a same-name
         // symbol from another file (that would hydrate unrelated code under
@@ -377,6 +388,14 @@ std::string build_file_outline(MasterIndex& index, const std::string& file_path)
 
 // -- hydrate_reference --------------------------------------------------------
 
+std::string body_hash(std::string_view source) {
+    char hex[17];
+    std::snprintf(hex, sizeof(hex), "%016llx",
+                  static_cast<unsigned long long>(
+                      XXH64(source.data(), source.size(), 0)));
+    return hex;
+}
+
 ExpansionEngine::HydrateResult ExpansionEngine::hydrate_reference(
     const ContextRef& ref, FormatType format,
     const std::string& project_root) {
@@ -387,6 +406,10 @@ ExpansionEngine::HydrateResult ExpansionEngine::hydrate_reference(
     hr.note = ref.note;
 
     auto file_path = resolve_path(ref.file, project_root);
+
+    auto is_other_body = [&](const std::string& source) {
+        return !ref.body_hash.empty() && ref.body_hash != body_hash(source);
+    };
 
     // Resolve a file path's index status without ever reading the file body:
     // a file in the index hydrates a symbol listing (possibly empty for a
@@ -436,6 +459,11 @@ ExpansionEngine::HydrateResult ExpansionEngine::hydrate_reference(
             return {{}, 0, "no symbols found for outline: " + ref.file,
                     RefResolution::Resolved};
         }
+        if (!ref.body_hash.empty()) {
+            const auto body =
+                extract_symbol_source(file_path, ref.symbol, format);
+            hr.changed = body.error.empty() && is_other_body(body.source);
+        }
         {
             auto snap = index_.ref_tracker().pin();
             auto sym = snap->get_enhanced_symbol(rs.id);
@@ -454,6 +482,7 @@ ExpansionEngine::HydrateResult ExpansionEngine::hydrate_reference(
             return {{}, 0, err, reason};
         }
         hr.source = std::move(source);
+        hr.changed = is_other_body(hr.source);
         hr.lines = lines;
         hr.symbol_type = info.symbol_type;
         hr.signature = info.signature;
@@ -477,6 +506,7 @@ ExpansionEngine::HydrateResult ExpansionEngine::hydrate_reference(
             return {{}, 0, err, RefResolution::InvalidRef};
         }
         hr.source = std::move(source);
+        hr.changed = is_other_body(hr.source);
         hr.lines = ref.line_range;
         hr.is_line_range_literal = true;
     } else {
@@ -896,6 +926,7 @@ void ExpansionEngine::populate_purity(HydratedRef& hr,
         categories_to_strings(info->transitive_categories);
     hr.purity.purity_score = info->purity_score;
     hr.purity.reasons = info->impurity_reasons;
+    hr.purity.unknown_calls = info->unknown_calls;
 }
 
 void ExpansionEngine::request_side_effects(HydratedRef& hr) {

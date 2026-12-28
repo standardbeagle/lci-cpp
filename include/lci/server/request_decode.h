@@ -74,6 +74,24 @@ bool optional_nullable_field(const nlohmann::json& body, const char* name,
     return true;
 }
 
+/// Optional array of strings: anything else that is present is a client error.
+inline bool optional_string_array(const nlohmann::json& body, const char* name,
+                                  std::vector<std::string>& value,
+                                  std::string& error) {
+    auto it = body.find(name);
+    if (it == body.end()) return true;
+    const bool strings =
+        it->is_array() && std::all_of(it->begin(), it->end(), [](const auto& e) {
+            return e.is_string();
+        });
+    if (!strings) {
+        error = std::string(name) + " must be an array of strings";
+        return false;
+    }
+    value = it->get<std::vector<std::string>>();
+    return true;
+}
+
 /// Optional string field: present-but-not-a-string is a client error
 /// (400), absent or explicit null keeps `value` unchanged.
 inline bool optional_string(const nlohmann::json& body, const char* name,
@@ -116,21 +134,9 @@ inline std::optional<Search> decode_search(const nlohmann::json& body,
                         error)) {
         return std::nullopt;
     }
-    // Decode the optional `paths` array (multi-path CLI scoping). Absent =
-    // unscoped (empty vector). Must be an array of strings when present.
-    if (auto it = body.find("paths"); it != body.end()) {
-        if (!it->is_array()) {
-            error = "paths must be an array of strings";
-            return std::nullopt;
-        }
-        for (const auto& el : *it) {
-            if (!el.is_string()) {
-                error = "paths must be an array of strings";
-                return std::nullopt;
-            }
-            request.paths.push_back(el.get<std::string>());
-        }
-    }
+    // Multi-path CLI scoping. Absent = unscoped (empty vector).
+    if (!optional_string_array(body, "paths", request.paths, error))
+        return std::nullopt;
     if (request.max_results <= 0) request.max_results = 100;
     // Ceiling raised 1000 -> 100000: the old clamp silently truncated
     // exhaustive-extraction callers (err-lookup passes -n 1000000 and

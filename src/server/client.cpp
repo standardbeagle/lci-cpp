@@ -81,7 +81,7 @@ std::optional<IndexStatus> Client::get_status(std::string& error) {
 std::optional<nlohmann::json> Client::search(
     const std::string& pattern, int max_results, bool case_insensitive,
     bool declaration_only, std::string& error,
-    const std::vector<std::string>& paths) {
+    const std::vector<std::string>& paths, const std::string& at) {
     nlohmann::json body = {
         {"pattern", pattern},
         {"max_results", max_results},
@@ -90,7 +90,7 @@ std::optional<nlohmann::json> Client::search(
     // Only attach `paths` when scoping is requested so unscoped queries keep
     // their exact prior wire shape.
     if (!paths.empty()) body["paths"] = paths;
-    auto j = post_json("/search", body, error);
+    auto j = post_at("/search", std::move(body), at, error);
     if (!j) return std::nullopt;
 
     if (j->contains("error") && !(*j)["error"].get<std::string>().empty()) {
@@ -138,6 +138,10 @@ bool Client::shutdown(bool force, std::string& error) {
     return true;
 }
 
+bool Client::add_worktree(const nlohmann::json& request, std::string& error) {
+    return post_json("/worktree", request, error).has_value();
+}
+
 bool Client::reindex(const std::string& path, std::string& error) {
     nlohmann::json body = {{"path", path}};
     auto j = post_json("/reindex", body, error);
@@ -150,7 +154,7 @@ bool Client::reindex(const std::string& path, std::string& error) {
     return true;
 }
 
-std::optional<std::vector<DefinitionLocation>> Client::get_definition(
+std::optional<DefinitionList> Client::get_definition(
     const std::string& pattern, int max_results, std::string& error) {
     nlohmann::json body = {{"pattern", pattern}, {"max_results", max_results}};
     auto j = post_json("/definition", body, error);
@@ -161,7 +165,8 @@ std::optional<std::vector<DefinitionLocation>> Client::get_definition(
         return std::nullopt;
     }
 
-    std::vector<DefinitionLocation> defs;
+    DefinitionList out;
+    out.total = j->value("total", 0);
     if (j->contains("definitions") && (*j)["definitions"].is_array()) {
         for (const auto& d : (*j)["definitions"]) {
             DefinitionLocation loc;
@@ -172,10 +177,10 @@ std::optional<std::vector<DefinitionLocation>> Client::get_definition(
             loc.column = d.value("column", 0);
             loc.signature = d.value("signature", "");
             loc.doc_comment = d.value("doc_comment", "");
-            defs.push_back(std::move(loc));
+            out.definitions.push_back(std::move(loc));
         }
     }
-    return defs;
+    return out;
 }
 
 std::optional<nlohmann::json> Client::get_callers(const std::string& symbol,
@@ -402,10 +407,14 @@ std::optional<nlohmann::json> Client::browse_file(
     if (!req.sort.empty()) body["sort"] = req.sort;
     if (req.max > 0) body["max"] = req.max;
     if (!req.include.empty()) body["include"] = req.include;
+    if (req.locals) body["locals"] = true;
     if (req.show_imports) body["show_imports"] = true;
     if (req.show_stats) body["show_stats"] = true;
+    if (!req.if_content_hash.empty()) {
+        body["if_content_hash"] = req.if_content_hash;
+    }
 
-    auto j = post_json("/browse-file", body, error);
+    auto j = post_at("/browse-file", std::move(body), req.at, error);
     if (!j) return std::nullopt;
 
     if (j->contains("error") && !(*j)["error"].get<std::string>().empty()) {
@@ -413,6 +422,18 @@ std::optional<nlohmann::json> Client::browse_file(
         return std::nullopt;
     }
     return j;
+}
+
+std::optional<nlohmann::json> Client::show(
+    const std::vector<std::string>& targets, int max_lines,
+    const std::string& at, std::string& error) {
+    nlohmann::json body{{"targets", targets}, {"max_lines", max_lines}};
+    return post_at("/show", std::move(body), at, error);
+}
+
+std::optional<nlohmann::json> Client::changed(const std::string& range,
+                                              std::string& error) {
+    return post_json("/changed", {{"range", range}}, error);
 }
 
 void Client::set_timeout(std::chrono::milliseconds timeout) {
@@ -451,6 +472,21 @@ int Client::mcp_dispatch(const std::string& line, std::string& response_out,
     }
     response_out = res->body;
     return res->status;
+}
+
+std::optional<nlohmann::json> Client::post_at(const std::string& path,
+                                              nlohmann::json body,
+                                              const std::string& at,
+                                              std::string& error) {
+    if (!at.empty()) body["at"] = at;
+    auto j = post_json(path, body, error);
+    if (!j || at.empty() || j->contains("commit") || j->contains("error")) {
+        return j;
+    }
+    // A server that does not know `at` has read the files on the disk.
+    error = "the running server is of an older build and cannot read " + at +
+            "; run `lci shutdown` and ask again";
+    return std::nullopt;
 }
 
 std::optional<nlohmann::json> Client::post_json(const std::string& path,

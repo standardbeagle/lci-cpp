@@ -108,7 +108,13 @@ class MasterIndex {
     /// Indexes all files in a directory tree using the pipeline.
     /// Blocks until indexing completes. Returns false if already indexing, or
     /// if the run was refused or cancelled; build_error() then says why.
-    bool index_directory(const std::string& root);
+    ///
+    /// `sibling` is the index of another worktree of the same repository. An
+    /// empty index starts from what that one holds, sharing it, and reads in
+    /// only the files whose bytes differ here. It builds from scratch all the
+    /// same when the two have other index rules or too little in common.
+    bool index_directory(const std::string& root,
+                         MasterIndex* sibling = nullptr);
 
     /// Why the last index_directory() call returned false.
     std::string build_error() const;
@@ -125,6 +131,8 @@ class MasterIndex {
     /// it on entry. If no run is active, marks the next run to abort
     /// at its earliest checkpoint.
     void request_stop();
+    /// Takes back a stop that was meant for a run that is over.
+    void forget_stop();
 
     /// Returns true if cancellation has been requested for the current or
     /// most recent indexing run. Cleared at the start of the next run.
@@ -289,6 +297,27 @@ class MasterIndex {
         side_effect_sink_ = analyzer;
     }
 
+    /// Fills an empty index with file contents that are not on the disk, such
+    /// as those of a commit, starting from what `live`, of the same root,
+    /// holds. `listed` has every file there is, by paths relative to the root
+    /// and sizes. `read` hands over the content of those the index admits, and
+    /// stops when told false. A file that differs from the live one only in
+    /// its line ends counts as the same. False with the reason, and still
+    /// empty, when that fails or request_stop() was called.
+    using TakesFile =
+        std::function<bool(const std::string& path, std::string_view content)>;
+    bool index_contents(
+        MasterIndex& live, ScanResult listed,
+        const std::function<bool(const std::vector<FileTask>& admitted,
+                                 const TakesFile&)>& read,
+        std::string& error);
+    /// False for an index of contents: the files on the disk are others.
+    bool is_of_the_disk() const { return of_the_disk_; }
+
+    /// Fills the sink for an index that was built from a sibling's: that build
+    /// extracts nothing. Parses every file, once; nothing for other indexes.
+    void record_missing_side_effects();
+
     /// Runs `fn` holding bulk_mu_, so it can overlap neither an
     /// index_directory run (its whole clear->commit window) nor an
     /// incremental index_file/update_file/remove_file. For writers that live
@@ -346,6 +375,16 @@ class MasterIndex {
     /// Searches for symbol definitions (declarations only).
     std::vector<SearchResult> search_definitions(
         const std::string& pattern) const;
+
+    /// The lines that hold `name` as a whole word, in code, comments and
+    /// strings. The references of a symbol are among them, so this is what a
+    /// count of resolved references is held against.
+    struct NameLines {
+        int count{};
+        /// There are more than `count`; counting stopped.
+        bool more{};
+    };
+    NameLines count_lines_with_name(const std::string& name) const;
 
     /// Searches for symbol references (usages only).
     std::vector<SearchResult> search_references(
@@ -438,6 +477,29 @@ class MasterIndex {
     FileSnapshot& draft_snapshot(std::shared_ptr<FileSnapshot>& work) const;
     FileID draft_lookup(const std::shared_ptr<FileSnapshot>& work,
                         const std::string& path) const;
+    /// What becomes of an indexed file that is there but cannot be read: its
+    /// last own text stays, a copied one does not.
+    enum class Unreadable { Keep, Remove };
+    size_t apply_file_changes_locked(const FileChangeBatch& batch,
+                                     Unreadable unreadable,
+                                     std::shared_ptr<FileSnapshot>& work,
+                                     bool& parsed);
+
+    /// index_directory from a sibling. Caller holds bulk_mu_. False when it
+    /// left the index empty, for a build from scratch.
+    /// `make_true` changes the copy in the staging windows and `work`, its file
+    /// map under this root, into the files here. It returns how many it
+    /// changed, or nothing to give up.
+    using MakeTrue = std::function<std::optional<size_t>(
+        std::shared_ptr<FileSnapshot>& work)>;
+    bool index_from(MasterIndex& sibling, const MakeTrue& make_true);
+    /// The files to write into `work` for it to be true of the disk.
+    std::optional<FileChangeBatch> changes_from(const FileSnapshot& work) const;
+    /// Writes one file of any path into the staging windows and `work`.
+    bool write_content_locked(const std::string& path, std::string_view content,
+                              std::shared_ptr<FileSnapshot>& work,
+                              bool& parsed);
+
     /// Opens/closes the sub-indexes' staging windows for apply_file_changes.
     void set_write_staging(bool enabled);
 
@@ -474,6 +536,8 @@ class MasterIndex {
     std::atomic<bool> stop_requested_{false};
     Pipeline* active_pipeline_{nullptr};
     SideEffectAnalyzer* side_effect_sink_{nullptr};
+    bool of_the_disk_{true};  // Set before the first generation.
+    bool side_effects_missing_{false};  // Guarded by bulk_mu_.
     std::function<void()> post_parse_hook_;
     std::function<void(BuildStep)> build_step_hook_;
     mutable std::mutex stop_mu_;
@@ -523,6 +587,19 @@ class MasterIndex {
         const SearchOptions& options) const;
     SearchContext extract_context(FileID file_id, int match_line,
                                   int max_context_lines) const;
+};
+
+/// count_lines_with_name for the symbols of one answer: those of one last name
+/// share one scan of the index.
+class NameLineCounter {
+  public:
+    explicit NameLineCounter(const MasterIndex& index) : index_(index) {}
+
+    const MasterIndex::NameLines& of(std::string_view symbol_name);
+
+  private:
+    const MasterIndex& index_;
+    absl::flat_hash_map<std::string, MasterIndex::NameLines> counted_;
 };
 
 }  // namespace lci

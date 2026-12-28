@@ -84,6 +84,9 @@ binaries need glibc 2.38 or newer (Ubuntu 24.04 or equivalent). The `.deb` and
 |---------|-----|
 | `lci search PATTERN` | substring + symbol-aware ranked search across the corpus |
 | `lci grep PATTERN` | literal text search over the corpus, grep-style output |
+| `lci show NAME[,NAME...]` | whole functions and types, by name, `File.cs:Name` or `File.cs:120-180` |
+| `lci changed BASE..HEAD` | functions added, changed and removed, with their line counts; `--at REF` makes `show`, `browse` and `search` read a commit |
+| `lci hook posttooluse` | hook for Claude Code: a printed large code file reaches the agent as its outline |
 | `lci tree SYMBOL` | function call hierarchy with annotations |
 | `lci def SYMBOL` / `lci refs SYMBOL` | definition + reference lookup |
 | `lci git-analyze` | analyze working-set changes for duplicates, naming, complexity |
@@ -97,12 +100,12 @@ Full CLI reference: `lci --help` or `lci <command> --help`.
 
 ### MCP tools
 
-`lci mcp` exposes 15 tools to AI assistants: `search`, `find_files`,
+`lci mcp` exposes 16 tools to AI assistants: `search`, `find_files`,
 `get_context`, `context`, `list_symbols`, `inspect_symbol`, `browse_file`,
-`callers`, `semantic_annotations`, `side_effects`, `code_insight`,
+`show`, `callers`, `semantic_annotations`, `side_effects`, `code_insight`,
 `git_analysis`, `index_stats`, `debug_info`, and `info`. `code_insight`
 emits its report in LCF (LCI Compact Format), a token-dense, agent-oriented
-layout; the other tools return structured JSON.
+layout; `show` returns source text, and the other tools return structured JSON.
 
 `lci mcp --tools search,callers,info` serves only the named tools: `tools/list`
 carries only their schemas, and a call to any other tool is refused with the
@@ -119,6 +122,9 @@ analysis.
 Full per-tool reference — parameters, modes, output shapes, errors — is in
 [`docs/TOOLS.md`](docs/TOOLS.md).
 
+How many of the answers are right, checked against language servers on six
+repositories, is in [`docs/ANSWERS.md`](docs/ANSWERS.md).
+
 ### Server lifecycle
 
 Any command that needs an index auto-starts a background server for that root
@@ -130,9 +136,17 @@ host). Three policies bound it, all under a `server` block in `.lci.kdl`:
 | Setting | Default | Effect |
 |---|---|---|
 | `idle_timeout_sec` | `1800` | exit after this long with no real request (`/ping` doesn't count); the next command respawns |
-| `max_instances` | `8` | a starting server asks the least-recently-active servers beyond this cap to stop |
-| `max_rss_mb` | `4096` | self-cap; the server sheds cache and, if still over, exits rather than grow past this RSS (`0` disables) |
+| `max_instances` | `8` | a starting server asks the least-recently-active server processes beyond this cap to stop |
+| `max_rss_mb` | `4096` | self-cap; the server sheds cache and, if still over, exits rather than grow past this RSS (`0` disables). A process that serves several worktrees stops serving the one used longest ago |
 | — | always on | exit within ~500 ms of the indexed root being deleted |
+
+The worktrees of one repository share a process (not on Windows). The first
+command in another worktree asks the running server to serve that one too. Its
+index starts as a copy of the first one's that shares memory with it, and only
+the files whose bytes differ are parsed; when more than a tenth of them do, or
+the two configs index differently, it is built from scratch. Each worktree
+keeps a socket, an idle timeout and a line in `lci servers` of its own, and it
+never answers with another one's version of a file.
 
 `lci servers` shows what is running and which root each one serves — the socket
 name hashes the root, so the filesystem alone cannot tell you. `lci shutdown`
@@ -219,7 +233,7 @@ and skip cleanly when corpora are absent.
 | Surface | State |
 |---------|-------|
 | C++ binary install | TGZ / DEB / RPM via CPack |
-| MCP server | 15 tools, all engine-backed |
+| MCP server | 16 tools, all engine-backed |
 | Performance | synthetic benchmark suite gated in CI (fails when >1.5x slower than the previous commit or the last release); real-project benches run locally |
 
 ## License

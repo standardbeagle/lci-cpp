@@ -14,6 +14,7 @@
     "list_symbols": "Use when you need to enumerate and filter symbols across the index - the 'ls' for code - by kind, file, complexity, parameter count and exported status, to discover what exists without searching for it.",
     "search": "Use when you need to find code by its text or meaning across the corpus, in place of grep, rg or find. Results are grouped per file with per-hit line numbers, and symbol hits carry an id that feeds get_context.",
     "semantic_annotations": "Use when you need symbols by semantic LABEL or category rather than by text: direct @lci: annotations, external annotation manifests, and labels propagated through call graphs.",
+    "show": "Use when you need the code of functions or types you can name, or of a line range: the whole body with its doc comment, under its file and lines, for several targets at once, in place of reading the file.",
     "side_effects": "Use when you need to know whether a function is pure: writes to parameters, globals and closures, I/O operations and exception handling, optionally followed transitively through the call graph."
   },
   "na": {},

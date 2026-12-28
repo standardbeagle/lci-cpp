@@ -392,7 +392,9 @@ PuritySummary tally_purity(
     if (impure_n > 0) {
         for (const auto& [key, info] : se_results) {
             (void)key;
-            if (in_scope(info) && info.is_pure) ++pure_n;
+            if (!in_scope(info) || !info.is_pure) continue;
+            ++pure_n;
+            if (!info.unknown_calls.empty()) ++ps.pure_with_unknown_calls;
         }
     }
     ps.pure_functions = pure_n;

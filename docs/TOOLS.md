@@ -53,6 +53,7 @@ caller mistakes (bad parameters) and genuine internal failures.
 | [`list_symbols`](#list_symbols) | JSON | Enumerate + filter symbols (the "ls" for code) |
 | [`inspect_symbol`](#inspect_symbol) | JSON | Deep inspect one symbol |
 | [`browse_file`](#browse_file) | JSON | Symbol outline for a file |
+| [`show`](#show) | text | Whole code of functions and types, by name or line range |
 | [`callers`](#callers) | JSON | Resolved call sites for a symbol |
 | [`index_stats`](#index_stats) | JSON | Index status + health |
 | [`debug_info`](#debug_info) | JSON | Deep diagnostics |
@@ -167,7 +168,9 @@ File-path search (like `find`/`fd`): fuzzy, glob, type filter.
 | `include_hidden` | boolean | false | Include dot-prefixed components. |
 | `directory` / `path` | string | (empty) | Restrict to a path prefix. `path` is an alias, matching `search`'s parameter name. |
 
-**Output**: `{results[], total_matches, pattern}`. Each result: `path`, `score`,
+**Output**: `{results[], total_matches, pattern}`, plus `hidden_left_out` (how
+many matches a dot-prefixed name keeps out) when there are any and
+`include_hidden` is false. Each result: `path`, `score`,
 `match_type` (`exact`, `exact_filename`, `exact_filename_noext`, `substring`,
 `fuzzy`, `path_component`, `word_substring`), `file_id`.
 
@@ -203,9 +206,11 @@ hierarchy and purity. `id` and `name` are mutually exclusive.
 `signature` (if any), `definition`, `context[]`, `callers` (integer
 incoming-reference count excluding the definition's own self-reference,
 omitted at zero; always an integer, never an array), and `purity`
-{`is_pure`, `purity_score`, `confidence`, `local_effects[]`,
+{`is_pure`, `purity_score`, `unknown_calls[]`, `confidence`, `local_effects[]`,
 `transitive_effects[]`, `reasons[]`} for functions/methods. Name+mode path
-adds `caller_names[]`, `callees[]`, `call_tree` (cycle-marked); the
+adds `caller_names[]`, `callees[]`, `call_tree` (cycle-marked) and
+`lines_with_name` (indexed lines holding the name, also those of a call whose
+receiver type is unknown and that has no entry in `caller_names`); the
 hierarchy lists are separate keys so `callers` keeps one type in every mode.
 
 **Errors**: neither `id` nor `name`; both `id` and `name`; per-id resolution
@@ -233,11 +238,17 @@ directives) that hydrate back into full source + call graph + purity.
 
 **Manifest** (compact Go-shape keys): `t` task, `c` created (RFC3339Nano),
 `v` version, `p` project_root, `r` refs[], `s` stats {`rc`,`tl`,`fc`,`rb`}.
+A saved ref also carries `h`, a hash of its code at that moment.
 Files written atomically (temp + rename). Verbose key aliases accepted on load
 only (warn once on stderr).
 
 **save output**: `{saved | manifest, stats{ref_count,file_count,total_lines}, ref_count, file_count}`.
 **load output**: `{task, refs[] (with source, symbol_type, signature, is_exported, is_external), stats{refs_loaded,symbols_hydrated,tokens_approx,expansions_applied,truncated}, warnings[]}`.
+
+A loaded ref has `"changed": true` when its code is another than when it was
+saved; its `source` is the code of now. After a compaction, `load` thus gives
+back the saved functions alone and says which of them to read again. Code that
+only moved to other lines is not changed. Manifests without `h` load as before.
 
 Expansion directives in `x`: `callers[:N]`, `callees[:N]`, `implementations`,
 `interface`, `siblings`, `tests`, `doc`, `signature` — applied within the
@@ -262,7 +273,7 @@ Enumerate + filter symbols across the index. The "ls" for code.
 
 | Param | Type | Default | Description |
 |-------|------|---------|-------------|
-| `kind` | string | — | **Required.** Comma list: `func`/`fn`, `type`, `struct`, `interface`/`iface`, `method`, `class`/`cls`, `enum`, `variable`/`var`, `constant`/`const`, `field`, `property`, `module`, `namespace`, `constructor`, `trait`, or `all`. |
+| `kind` | string | — | **Required.** Comma list: `func`/`fn`, `type`, `struct`, `interface`/`iface`, `method`, `class`/`cls`, `enum`, `variable`/`var`, `constant`/`const`, `field`, `property`, `module`, `namespace`, `constructor`, `trait` and every other `type` an answer shows, or `all`. An unknown kind is an error that lists the known ones. |
 | `file` | string | (empty) | Glob path filter (exact / basename / suffix). |
 | `exported` | boolean | (omit) | true = exported only; false = unexported only. |
 | `name` | string | (empty) | Case-insensitive substring on name. |
@@ -275,7 +286,10 @@ Enumerate + filter symbols across the index. The "ls" for code.
 | `offset` | integer | 0 | Pagination offset. |
 | `include` | string | `signature,ids` | `signature`, `doc`, `refs`, `callers`, `callees`, `scope`, `ids`, `all`. |
 
-**Output**: `{symbols[], total, showing, has_more}`. Each symbol always has
+**Output**: `{symbols[], total, showing, has_more,
+declarations_without_body?, symbols_unknown?, unread_parts?,
+first_unread_line?}` (the last four, as in `browse_file`, when `file`
+names one file). Each symbol always has
 `name`, `type`, `file`, `line`, `is_exported`; conditionally `object_id`,
 `signature`, `doc_comment`, `complexity`, `parameter_count`, `receiver_type`,
 `incoming_refs`/`outgoing_refs`, `callers[]`, `callees[]`, `scope_chain[]`.
@@ -321,16 +335,31 @@ Symbol outline for a single file, with optional stats.
 | `kind` | string | (empty) | Symbol-kind filter (as `list_symbols`). |
 | `exported` | boolean | (omit) | Export filter. |
 | `sort` | string | `line` | `line`, `name`, `type`, `complexity`, `refs`. |
-| `max` | integer | 100 | Clamped [1, 1000]. |
+| `max` | integer | 100 | Clamped [1, 100000]. |
+| `locals` | boolean | false | Also list variables and parameters inside functions. |
 | `include` | string | `signature,ids` | As `list_symbols`. |
 | `show_stats` | boolean | false | Append file-level stats. |
 
-**Output**: `{file{path,file_id,language}, symbols[], total, stats?}`. `stats`:
+**Output**: `{file{path,file_id,language}, symbols[], total, showing,
+has_more, more_hint?, declarations_without_body?, declarations_hint?,
+symbols_unknown?, symbols_unknown_hint?,
+unread_parts?, first_unread_line?, unread_parts_hint?,
+locals_left_out?, locals_hint?, stats?}`. A cut list says
+so: `total` counts every match, `showing` the listed ones, and `more_hint`
+names the `max` that lists them all. `locals_left_out` counts the matches that
+only `locals=true` lists. `symbols_unknown` (`oversize`, `minified_bundle` or
+`unsupported_grammar`) says that the file was indexed as text only: an empty
+list is then no proof of a file without symbols. `declarations_without_body` counts the C and C++
+prototypes and forward declarations (`class Edge;`) and the TypeScript overload
+signatures of the file, which have no symbol. `unread_parts` counts the parts
+that the parser could not read, often a declaration cut in two by `#if`: symbols
+in or around them can be missing. `stats`:
 `symbol_count`, `function_count`, `type_count`, `exported_count`,
 `max_complexity`, `avg_complexity` (computed over the whole file, not the
 filtered subset).
 
-When `file` matches more than one indexed file, the lexicographically
+A `file` that is the whole path from the root means that file. When it only
+matches the end of more than one indexed path, the lexicographically
 smallest root-relative path is browsed and the response adds `ambiguous`
 (the first 20 matching paths, sorted), `ambiguous_total` (the full count)
 and `ambiguous_hint`.
@@ -339,6 +368,40 @@ and `ambiguous_hint`.
 
 **Not applicable**: file not found (`found: false` + `hint`); index
 unavailable.
+
+---
+
+## show
+
+The code behind names, in place of reading the file: each target's doc comment,
+attributes and whole body, as plain text.
+`lci show` and `POST /show` give the same text.
+
+| Param | Type | Default | Description |
+|-------|------|---------|-------------|
+| `targets` | string | — | Required. One or more, comma-separated; see below. |
+| `max_lines` | integer | 200 | Most lines for one target. |
+
+A target is one of:
+
+- `Name`, `Type.Name`, `Type::Name`: every definition of the name (in that type)
+- `path/File.cs:Name`: those in this file; the end of the path is enough
+- `path/File.cs:120-180`: these lines, widened to the functions they touch
+
+**Output**: per piece of code a header `path:first-last kind name`, then its
+lines as they are in the file, each ended by LF. After the lines that the
+header names, a line that starts with `...` is a note, not code. Nothing is cut
+without one:
+
+- A definition over `max_lines` answers with its first quarter of `max_lines`,
+  an outline of the rest and the targets that show the next part and all of it.
+- Definitions of the same name that no longer fit are listed with their lines.
+- A function that a range touches and that does not fit is named with its lines.
+- A file that changed since it was indexed is marked, because the lines may no
+  longer be its code.
+
+**Errors**: missing `targets`; `max_lines` under 1; no target named anything.
+A target that names nothing beside others that do is explained in the text.
 
 ---
 
@@ -354,9 +417,16 @@ mixed into confirmed callers.
 | `name` | string | — | Required. Exact symbol name. |
 | `max` | integer | 50 | Max caller groups, clamped [1, 1000]. Sets `truncated=true` when the cap is hit. |
 
-**Output**: `{symbol, definitions[], callers[], total_callers,
+**Output**: `{symbol, summary, definitions[], callers[], total_callers,
 total_call_sites, truncated, dynamic_call_sites[]?, dynamic_count?,
-unresolved_call_sites[]?, unresolved_count?}`. `definitions[]`: `name`,
+dynamic_certainty?, unresolved_call_sites[]?, unresolved_count?,
+other_language_call_sites?}`. `summary` is one line that counts every kind of
+site. `total_callers` and `total_call_sites` count confirmed ones only, so 0
+there does not mean unused. `dynamic_certainty` is `probable` when the index
+holds one implementation of the name in the calling language and `possible`
+otherwise; a method that an interface or abstract class only declares is none.
+`other_language_call_sites` counts sites that share only the name with a
+definition in another language; they are not listed. `definitions[]`: `name`,
 `type`, `file_path`, `line`. `callers[]` is grouped by enclosing function
 (file-scope call sites group per file under `caller: "<file scope>"`):
 `caller`, `caller_type` (omitted for file scope), `file_path`, `line`
@@ -496,10 +566,14 @@ I/O, throws), with transitive call-graph analysis.
 | `file_path` | string | (empty) | For `file` mode (or symbol lookup). |
 | `file_id` | integer | (empty) | For `file` mode, instead of `file_path`. |
 | `category` | string | (empty) | For `category` mode. |
-| `include_reasons` | boolean | false | Impurity reason strings. Every impure result carries at least one: callee classification (names the callee + category), throw sites (line), writes, dynamic calls, or unresolved calls that block a pure verdict. |
+| `include_reasons` | boolean | false | Impurity reason strings. Every impure result carries at least one: callee classification (names the callee + category), throw sites (line), writes, or dynamic calls. |
 | `include_transitive` | boolean | false | Transitive effects from callees. |
 | `include_confidence` | boolean | false | Confidence levels. |
 | `max_results` | integer | 100 | Clamped [1, 10000]. |
+
+`is_pure: true` says that no effect was found. `unknown_calls[]` beside it names
+the calls whose effects lci does not know (a library, or a function that has
+unknown calls itself); `purity_score` is then 0.8 instead of 1.0.
 
 - **symbol** → one function's purity record (categories, access patterns,
   violations, error handling).
@@ -510,8 +584,8 @@ I/O, throws), with transitive call-graph analysis.
   `database`/`db`, `network`/`net`, `throw`/`throws`/`panic`, `channel`/`chan`,
   `async`, `external_call`/`external`, `dynamic_call`/`dynamic`,
   `reflection`/`reflect`, `uncertain`/`unknown`.
-- **summary** → `{summary{total_functions, pure_functions, impure_functions,
-  purity_ratio, with_param_writes, with_global_writes, with_io_effects,
+- **summary** → `{summary{total_functions, pure_functions,
+  pure_with_unknown_calls, impure_functions, purity_ratio, with_param_writes, with_global_writes, with_io_effects,
   with_throws, with_external_calls}, total_count}`. Conditional pure-counting
   (won't report all-pure on an unannotated corpus).
 

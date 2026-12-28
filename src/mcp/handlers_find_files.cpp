@@ -21,6 +21,7 @@
 #include <lci/analysis/side_effect_analyzer.h>
 #include <lci/core/context_lookup.h>
 #include <lci/core/reference_tracker.h>
+#include <lci/core/symbol_filter.h>
 #include <lci/idcodec.h>
 #include <lci/indexing/master_index.h>
 #include <lci/mcp/schemas/search.h>  // generated: kSEARCH_SCHEMA
@@ -32,28 +33,6 @@
 
 namespace lci {
 namespace mcp {
-
-
-bool wildcard_match(std::string_view str, std::string_view pat) {
-    size_t s = 0, p = 0, star = std::string_view::npos, s_after_star = 0;
-    while (s < str.size()) {
-        if (p < pat.size() && (pat[p] == '?' || pat[p] == str[s])) {
-            ++s;
-            ++p;
-        } else if (p < pat.size() && pat[p] == '*') {
-            star = p++;
-            s_after_star = s;
-        } else if (star != std::string_view::npos) {
-            p = star + 1;
-            s = ++s_after_star;
-        } else {
-            return false;
-        }
-    }
-    while (p < pat.size() && pat[p] == '*') ++p;
-    return p == pat.size();
-}
-
 
 // -- handle_find_files --------------------------------------------------------
 
@@ -273,8 +252,6 @@ ToolResult handle_find_files(const nlohmann::json& params,
             }
         }
 
-        if (!include_hidden && is_hidden(path)) continue;
-
         // File type/glob filter
         if (!passes_filter(path)) continue;
 
@@ -464,7 +441,7 @@ ToolResult handle_find_files(const nlohmann::json& params,
                 std::string norm_w = case_insensitive ? to_lower(w) : w;
                 for (const auto& [abs_path, fid] : snapshot->file_map) {
                     const std::string path = rel_of(abs_path);
-                    // Same hidden + directory + filter rules as above. We
+                    // Same directory + filter rules as above. We
                     // skip the heavyweight per-pattern fuzzy/exact branches
                     // and use a single substring-match heuristic for the
                     // word pass — exact / substring / path-component only.
@@ -473,7 +450,6 @@ ToolResult handle_find_files(const nlohmann::json& params,
                             (path.size() > directory.size() &&
                              path[directory.size()] != '/')) continue;
                     }
-                    if (!include_hidden && is_hidden(path)) continue;
                     if (!passes_filter(path)) continue;
                     std::string mp = case_insensitive ? to_lower(path) : path;
                     if (mp.find(norm_w) == std::string::npos) continue;
@@ -502,6 +478,14 @@ ToolResult handle_find_files(const nlohmann::json& params,
                 }
             }
         }
+    }
+
+    // Hidden files that match are left out, and the answer says how many.
+    size_t hidden_left_out = 0;
+    if (!include_hidden) {
+        hidden_left_out = std::erase_if(matches, [&](const FileMatch& m) {
+            return is_hidden(m.path);
+        });
     }
 
     // Sort by score descending, with deterministic tiebreakers.
@@ -541,6 +525,12 @@ ToolResult handle_find_files(const nlohmann::json& params,
         response["truncated"] = true;
         response["showing"] = max_results;
     }
+    if (hidden_left_out > 0) {
+        response["hidden_left_out"] = hidden_left_out;
+        response["hidden_hint"] =
+            "matching files under a dot-prefixed name are left out; pass "
+            "include_hidden=true to list them";
+    }
     response["pattern"] = pattern;
 
     // Empty result fails loud (Karpathy #6). A nonexistent directory scope
@@ -567,7 +557,9 @@ ToolResult handle_find_files(const nlohmann::json& params,
             response["hint"] =
                 "0 files matched '" + pattern + "'. Globs match the "
                 "root-relative path; try a shorter name fragment (fuzzy "
-                "matching) or search for content instead.";
+                "matching) or search for content instead. Files that a rule "
+                "keeps out of the index are not searched; `lci list "
+                "--left-out` names them.";
         }
     }
 

@@ -193,9 +193,9 @@ TEST_F(ClientTest, GetDefinition) {
     std::string err;
     auto defs = client_->get_definition("Add", 10, err);
     ASSERT_TRUE(defs.has_value()) << err;
-    if (!defs->empty()) {
-        EXPECT_FALSE((*defs)[0].name.empty());
-    }
+    ASSERT_FALSE(defs->definitions.empty());
+    EXPECT_EQ(defs->definitions[0].name, "Add");
+    EXPECT_EQ(defs->total, static_cast<int>(defs->definitions.size()));
 }
 
 // -- References tests ---------------------------------------------------------
@@ -395,6 +395,15 @@ TEST_F(ClientTest, BrowseFile) {
     ASSERT_TRUE(j.has_value()) << err;
     EXPECT_TRUE(j->contains("file"));
     EXPECT_TRUE(j->contains("symbols"));
+}
+
+TEST_F(ClientTest, Show) {
+    std::string err;
+    auto j = client_->show({"Add"}, 200, "", err);
+    ASSERT_TRUE(j.has_value()) << err;
+    EXPECT_NE((*j)["text"].get<std::string>().find("main.go:"),
+              std::string::npos)
+        << *j;
 }
 
 TEST_F(ClientTest, BrowseFileNotFound) {

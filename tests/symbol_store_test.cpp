@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <chrono>
 #include <limits>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -74,6 +75,22 @@ TEST(SymbolStoreTest, Remove) {
     EXPECT_EQ(store.get(2), nullptr);
     EXPECT_NE(store.get(1), nullptr);
     EXPECT_NE(store.get(3), nullptr);
+}
+
+// A copy shares its memory with the original until one of them is written,
+// also when the original is gone by then.
+TEST(SymbolStoreTest, RemoveFromACopyThatOutlivesItsOriginal) {
+    auto original = std::make_unique<SymbolStore>();
+    for (SymbolID id = 1; id <= 3; ++id) {
+        original->set(id, make_symbol(id, "a_name_too_long_to_be_inline_" +
+                                              std::to_string(id),
+                                      SymbolType::Function, 1, 1, 0, 5, 0));
+    }
+    SymbolStore copy = *original;
+    original.reset();
+    EXPECT_TRUE(copy.remove(1));
+    ASSERT_NE(copy.get(3), nullptr);
+    EXPECT_EQ(copy.get(3)->symbol.name, "a_name_too_long_to_be_inline_3");
 }
 
 TEST(SymbolStoreTest, RemoveNonExistent) {
@@ -170,6 +187,30 @@ TEST(SymbolStoreTest, SymbolsByName) {
 
     auto main_syms = store.get_symbols_by_name("main");
     EXPECT_EQ(static_cast<int>(main_syms.size()), 1);
+}
+
+TEST(SymbolStoreTest, MembersByLastName) {
+    SymbolStore store;
+    const auto method = [](SymbolID id, const char* name) {
+        return make_symbol(id, name, SymbolType::Method, 1, 1, 0, 5, 0);
+    };
+    store.set(1, method(1, "Plan::Reset"));
+    store.set(2, method(2, "Clock::Reset"));
+    store.set(3, method(3, "Reset"));
+
+    const auto ids = [&store] {
+        const auto found = store.get_members_by_last_name("Reset");
+        return std::vector<SymbolID>(found.begin(), found.end());
+    };
+    EXPECT_EQ(ids(), (std::vector<SymbolID>{1, 2}));
+    EXPECT_TRUE(store.get_members_by_last_name("set").empty());
+
+    store.set(1, method(1, "Plan::Start"));
+    EXPECT_EQ(ids(), (std::vector<SymbolID>{2}));
+    EXPECT_EQ(store.get_members_by_last_name("Start").size(), 1u);
+
+    store.remove(2);
+    EXPECT_TRUE(ids().empty());
 }
 
 // ---------------------------------------------------------------------------

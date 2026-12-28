@@ -5,6 +5,17 @@
 
 namespace lci {
 
+namespace {
+
+/// "name" of "Type::name", and empty for a name without a type in front.
+std::string_view member_last_name(std::string_view name) {
+    const auto pos = name.rfind("::");
+    if (pos == std::string_view::npos) return {};
+    return name.substr(pos + 2);
+}
+
+}  // namespace
+
 // ---------------------------------------------------------------------------
 // SymbolStore
 // ---------------------------------------------------------------------------
@@ -27,7 +38,7 @@ const EnhancedSymbol* SymbolStore::get(SymbolID id) const {
 EnhancedSymbol* SymbolStore::get_mutable(SymbolID id) {
     auto it = index_.find(id);
     if (it == index_.end()) return nullptr;
-    return &data_[static_cast<size_t>(it->second)];
+    return &data_.mutable_at(static_cast<size_t>(it->second));
 }
 
 void SymbolStore::set(SymbolID id, EnhancedSymbol symbol) {
@@ -51,12 +62,12 @@ void SymbolStore::set(SymbolID id, EnhancedSymbol symbol) {
                 update_stats_remove(data_[idx]);
                 update_stats_add(symbol);
             }
-            data_[idx] = std::move(symbol);
+            data_.mutable_at(idx) = std::move(symbol);
             return;
         }
         update_stats_remove(data_[idx]);
         remove_from_secondary_indices(id, data_[idx]);
-        data_[idx] = std::move(symbol);
+        data_.mutable_at(idx) = std::move(symbol);
         update_stats_add(data_[idx]);
         add_to_secondary_indices(id, data_[idx]);
         return;
@@ -81,14 +92,17 @@ bool SymbolStore::remove(SymbolID id) {
     remove_from_secondary_indices(id, data_[idx]);
 
     if (idx != last_idx) {
-        data_[idx] = std::move(data_[last_idx]);
-        reverse_index_[idx] = last_id;
+        // A copy first: making the slot writable can free the chunk that both
+        // of them are in.
+        EnhancedSymbol last = data_[last_idx];
+        data_.mutable_at(idx) = std::move(last);
+        reverse_index_.mutable_at(idx) = last_id;
         index_[last_id] = static_cast<int>(idx);
     }
 
     data_.pop_back();
     reverse_index_.pop_back();
-    index_.erase(it);
+    index_.erase(id);
 
     return true;
 }
@@ -97,7 +111,7 @@ int SymbolStore::size() const {
     return static_cast<int>(data_.size());
 }
 
-std::span<const EnhancedSymbol> SymbolStore::get_all() const {
+const CowVector<EnhancedSymbol>& SymbolStore::get_all() const {
     return data_;
 }
 
@@ -111,6 +125,7 @@ void SymbolStore::clear() {
     reverse_index_.clear();
     symbols_by_file_.clear();
     symbols_by_name_.clear();
+    members_by_last_name_.clear();
     stats_ = {};
 }
 
@@ -127,6 +142,13 @@ std::span<const SymbolID> SymbolStore::get_symbols_by_file(FileID file_id) const
 std::span<const SymbolID> SymbolStore::get_symbols_by_name(std::string_view name) const {
     auto it = symbols_by_name_.find(name);
     if (it == symbols_by_name_.end()) return {};
+    return it->second;
+}
+
+std::span<const SymbolID> SymbolStore::get_members_by_last_name(
+    std::string_view name) const {
+    auto it = members_by_last_name_.find(name);
+    if (it == members_by_last_name_.end()) return {};
     return it->second;
 }
 
@@ -178,6 +200,7 @@ const SymbolStoreStats& SymbolStore::stats() const {
 void SymbolStore::rebuild_indices() {
     symbols_by_file_.clear();
     symbols_by_name_.clear();
+    members_by_last_name_.clear();
     stats_ = {};
 
     for (size_t i = 0; i < data_.size(); ++i) {
@@ -215,6 +238,9 @@ void SymbolStore::add_to_secondary_indices(SymbolID id,
                                            const EnhancedSymbol& sym) {
     symbols_by_file_[sym.symbol.file_id].push_back(id);
     symbols_by_name_[sym.symbol.name].push_back(id);
+    if (const auto last = member_last_name(sym.symbol.name); !last.empty()) {
+        members_by_last_name_[last].push_back(id);
+    }
 
     if (symbols_by_file_[sym.symbol.file_id].size() == 1) {
         ++stats_.files_indexed;
@@ -223,26 +249,19 @@ void SymbolStore::add_to_secondary_indices(SymbolID id,
 
 void SymbolStore::remove_from_secondary_indices(SymbolID id,
                                                 const EnhancedSymbol& sym) {
-    auto erase_id = [id](std::vector<SymbolID>& vec) {
-        vec.erase(std::remove(vec.begin(), vec.end(), id), vec.end());
+    // Whether `id` was the last one under `key`.
+    auto erase_id = [id](auto& index, const auto& key) {
+        std::vector<SymbolID>* ids = index.find_mutable(key);
+        if (ids == nullptr) return false;
+        std::erase(*ids, id);
+        return ids->empty() && index.erase(key) != 0;
     };
 
-    auto file_it = symbols_by_file_.find(sym.symbol.file_id);
-    if (file_it != symbols_by_file_.end()) {
-        erase_id(file_it->second);
-        if (file_it->second.empty()) {
-            symbols_by_file_.erase(file_it);
-            --stats_.files_indexed;
-        }
+    if (erase_id(symbols_by_file_, sym.symbol.file_id)) {
+        --stats_.files_indexed;
     }
-
-    auto name_it = symbols_by_name_.find(sym.symbol.name);
-    if (name_it != symbols_by_name_.end()) {
-        erase_id(name_it->second);
-        if (name_it->second.empty()) {
-            symbols_by_name_.erase(name_it);
-        }
-    }
+    erase_id(symbols_by_name_, sym.symbol.name);
+    erase_id(members_by_last_name_, member_last_name(sym.symbol.name));
 }
 
 // ---------------------------------------------------------------------------
@@ -294,7 +313,10 @@ void SymbolLocationIndex::index_file_symbols(
     file_map.sorted_symbols.reserve(symbols.size());
 
     for (size_t i = 0; i < symbols.size(); ++i) {
-        const auto& sym = symbols[i];
+        // The tracker's copy of a symbol knows more (is_local).
+        const auto& sym = i < enhanced_symbols.size()
+                              ? enhanced_symbols[i].symbol
+                              : symbols[i];
 
         SymbolID symbol_id = 0;
         if (i < enhanced_symbols.size()) {
@@ -347,11 +369,14 @@ std::optional<Symbol> SymbolLocationIndex::find_symbol_at_position(
 SymbolID SymbolLocationIndex::find_symbol_id_at_position(
     FileID file_id, int line, int column) const {
 
-    auto snap = load_snapshot();
+    std::lock_guard<std::mutex> lk(write_mu_);
+    const std::shared_ptr<const Snapshot> snap =
+        staging_ ? staging_ : load_snapshot();
     auto it = snap->locations.find(file_id);
     if (it == snap->locations.end()) return 0;
 
-    const auto* match = find_best_match(it->second, line, column);
+    const auto* match =
+        find_best_match(it->second, line, column, /*skip_locals=*/true);
     if (match != nullptr) return match->symbol_id;
     return 0;
 }
@@ -417,6 +442,16 @@ void SymbolLocationIndex::remove_file(FileID file_id) {
     write_snapshot([&](Snapshot& s) { s.locations.erase(file_id); });
 }
 
+void SymbolLocationIndex::copy_from(const SymbolLocationIndex& other) {
+    std::lock_guard<std::mutex> lk(write_mu_);
+    const auto theirs = other.load_snapshot();
+    if (staging_) {
+        staging_ = std::make_shared<Snapshot>(*theirs);
+    } else {
+        snapshot_.store(theirs, std::memory_order_release);
+    }
+}
+
 void SymbolLocationIndex::clear() {
     std::lock_guard<std::mutex> lk(write_mu_);
     if (staging_) {
@@ -441,7 +476,8 @@ int SymbolLocationIndex::total_symbols() const {
 }
 
 const PositionedSymbol* SymbolLocationIndex::find_best_match(
-    const FileSymbolMap& file_map, int line, int column) const {
+    const FileSymbolMap& file_map, int line, int column,
+    bool skip_locals) const {
 
     const auto& syms = file_map.sorted_symbols;
     if (syms.empty()) return nullptr;
@@ -474,6 +510,7 @@ const PositionedSymbol* SymbolLocationIndex::find_best_match(
             if (line - it->start.line > best_line_span + 1) break;
         }
         if (it->end.line < line) continue;
+        if (skip_locals && it->symbol.is_local) continue;
         if (line == it->start.line && column < it->start.column) continue;
         if (line == it->end.line && column > it->end.column) continue;
 

@@ -1,0 +1,103 @@
+// The index of a worktree starts as a copy of a sibling's while files change in both. A copied file
+// may be used only as far as the worktree's own file has the same bytes, also when it is saved
+// between the copy and the moment the index serves, and when the sibling stops halfway.
+//
+// Without the protection: the copy is published as it is.
+//
+//   statewalk check models/races/worktree-copy-race.kdl               no violation
+//   statewalk check models/races/unprotected/worktree-copy-race.kdl   breaks the invariant
+model "worktree-copy-race"
+fixture "two-worktrees-one-file"
+
+actor "build" role="build"
+actor "dev" role="user"
+actor "sibling" role="sibling"
+
+machine "Build" {
+    state "Empty" initial=#true observe="the worktree has no index"
+    state "Copied" observe="holds the sibling's generation, unpublished"
+
+    state "Served" terminal=#true observe="answers queries"
+    instance "b"
+
+    action "copy" environment=#true description="copies the sibling's published generation" {
+        move from="Empty" to="Copied"
+        roles "build"
+        requires "s is Ready and entry is None" bound=#true
+        effect instance="entry" from="None" to="Theirs"
+    }
+    action "build-alone" environment=#true description="the sibling is gone, or it is none to wait for: reads its own files" {
+        move from="Empty" to="Served"
+        roles "build"
+        requires "s is Gone and entry is None and event is None" bound=#true
+        effect instance="entry" from="None" to="Own"
+    }
+    action "build-alone-with-event" environment=#true description="the same, with a save already reported" {
+        move from="Empty" to="Served"
+        roles "build"
+        requires "s is Gone and entry is None and event is Waiting" bound=#true
+        effect instance="entry" from="None" to="Own"
+        effect instance="event" from="Waiting" to="None"
+    }
+    action "publish" environment=#true description="the first generation" {
+        move from="Copied" to="Served"
+        roles "build"
+    }
+}
+
+machine "Sibling" {
+    state "Building" initial=#true observe="builds its first index"
+    state "Ready" terminal=#true observe="serves"
+    state "Gone" terminal=#true observe="stopped, or its build failed"
+    instance "s"
+
+    action "sibling-ready" environment=#true description="its index is published" {
+        move from="Building" to="Ready"
+        roles "sibling"
+    }
+    action "sibling-stops" environment=#true description="also halfway through its build" {
+        move from="Building" to="Gone"
+        move from="Ready" to="Gone"
+        roles "sibling"
+    }
+}
+
+machine "Entry" {
+    state "None" initial=#true terminal=#true observe="the index holds nothing for the file"
+    state "Theirs" terminal=#true observe="holds the sibling's text of the file"
+    state "Own" terminal=#true observe="holds the text the worktree's file has"
+    state "Before" terminal=#true observe="holds what the worktree's file had before the last save"
+    instance "entry"
+}
+
+machine "Event" {
+    state "None" initial=#true terminal=#true observe="no save waits to be indexed"
+    state "Waiting" observe="the watcher has seen a save, and the index has not taken it yet"
+    instance "event"
+
+    action "save-before-compare" environment=#true description="the file is saved; the watcher runs since before the build" {
+        move from="None" to="Waiting"
+        roles "user"
+        requires "entry in (None, Theirs)" bound=#true
+    }
+    action "save-after-compare" environment=#true description="the file is saved after the build has read it" {
+        move from="None" to="Waiting"
+        roles "user"
+        requires "entry is Own" bound=#true
+        effect instance="entry" from="Own" to="Before"
+    }
+    action "take-changed" environment=#true description="the watcher's rebuild reads the file" {
+        move from="Waiting" to="None"
+        roles "build"
+        requires "b is Served and entry is Before" bound=#true
+        effect instance="entry" from="Before" to="Own"
+    }
+    action "take-unchanged" environment=#true description="the watcher's rebuild finds the bytes it holds" {
+        move from="Waiting" to="None"
+        roles "build"
+        requires "b is Served and entry is Own" bound=#true
+    }
+}
+
+invariant "never-the-siblings-file" "b in (Empty, Copied) or entry in (Own, Before)"
+invariant "behind-only-while-a-save-waits" "entry in (None, Theirs, Own) or event is Waiting"

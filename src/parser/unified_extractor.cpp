@@ -203,6 +203,8 @@ void UnifiedExtractor::reset() {
     imports_.clear();
     scopes_.clear();
     references_.clear();
+    declared_names_.clear();
+    outer_names_.clear();
     declarations_.clear();
     complexity_.clear();
     field_types_.clear();
@@ -216,6 +218,7 @@ void UnifiedExtractor::reset() {
     in_import_context_ = false;
     in_trait_or_impl_body_ = false;
     visit_depth_ = 0;
+    function_body_depth_ = 0;
     depth_limit_hit_ = false;
 
     complexity_stack_.clear();
@@ -279,6 +282,7 @@ void UnifiedExtractor::extract(TSTree* tree) {
 
     current_level_ = 1;
     visit_node(root);
+    keep_one_reference_per_site();
 
     // Cython recovery: cpdef/cdef functions produce ERROR nodes the tree walk
     // cannot turn into symbols. Detect Cython by the real path (ext_ has been
@@ -375,23 +379,23 @@ void UnifiedExtractor::visit_node(TSNode node) {
     bool is_func = false;
     if (is_function_node(node_type)) {
         is_func = true;
-        TSPoint start = ts_node_start_point(node);
+        TSPoint start = function_start(node);
         func_key = {static_cast<int>(start.row) + 1,
                      static_cast<int>(start.column) + 1};
         complexity_stack_.push_back(1);  // base complexity = 1
 
-        // Side-effect lifecycle: open a per-function context on entry to the
-        // outermost tracked function. Nested functions/closures fold their
-        // effects into the enclosing context (analyzer holds one context).
+        // Side-effect lifecycle: the outermost function takes the effects of
+        // the functions written inside it. A named one among those is read
+        // once more on its own when the outermost is done.
         if (side_effects_) {
             if (se_func_depth_ == 0) {
-                std::string_view fname = extract_function_name(node, node_type);
-                int start_line = static_cast<int>(start.row) + 1;
-                int start_column = static_cast<int>(start.column) + 1;
-                int end_line = static_cast<int>(ts_node_end_point(node).row) + 1;
-                side_effects_->begin_function(fname, path_, start_line,
-                                              end_line, start_column);
-                register_function_signature(node, node_type);
+                begin_side_effects(node, node_type, /*enclosing_frame=*/-1);
+            } else {
+                if (!extract_function_name(node, node_type).empty()) {
+                    nested_functions_.push_back(
+                        {node, side_effects_->current_frame()});
+                }
+                begin_inner_function(node, node_type);
             }
             ++se_func_depth_;
         }
@@ -402,7 +406,30 @@ void UnifiedExtractor::visit_node(TSNode node) {
     }
 
     // === SYMBOL/BLOCK/IMPORT EXTRACTION ===
+    const std::size_t first_symbol = symbols_.size();
     process_symbol_node(node, node_type);
+    // Every kind of symbol carries its declared visibility, not only the
+    // functions and methods whose extractors set it: a private field without
+    // it counts as exported. Rust items keep what their extractor set.
+    if (symbols_.size() > first_symbol && lang_ != LangId::Rust) {
+        const SymbolVisibility declared = effective_visibility(node);
+        if (declared != SymbolVisibility::Default) {
+            for (std::size_t i = first_symbol; i < symbols_.size(); ++i) {
+                if (symbols_[i].visibility == SymbolVisibility::Default)
+                    symbols_[i].visibility = declared;
+            }
+        }
+    }
+    if (function_body_depth_ > 0) {
+        for (std::size_t i = first_symbol; i < symbols_.size(); ++i) {
+            const SymbolType type = symbols_[i].type;
+            symbols_[i].is_local = type == SymbolType::Variable ||
+                                   type == SymbolType::Constant;
+        }
+    }
+    // After this node's own symbols: `const f = () => ...` is not inside f.
+    const bool holds_locals = is_local_owner_node(node_type);
+    if (holds_locals) ++function_body_depth_;
 
     // === SCOPE EXTRACTION ===
     ScopeStackEntry scope_entry;
@@ -416,6 +443,7 @@ void UnifiedExtractor::visit_node(TSNode node) {
     process_declaration_node(node, node_type);
 
     // === REFERENCE EXTRACTION ===
+    note_declared_name(node, node_type);
     process_reference_node(node, node_type);
 
     // === TYPE RELATIONSHIP EXTRACTION ===
@@ -428,45 +456,7 @@ void UnifiedExtractor::visit_node(TSNode node) {
         process_side_effect_node(node, node_type);
     }
 
-    // Cleanup-guard scope (defer/finally/ensure/using/with): calls inside
-    // carry guarded release credit for the side-effect resource pairing.
-    bool se_guard = false;
-    if (side_effects_ && is_se_guard_node(node_type)) {
-        se_guard = true;
-        ++se_guard_depth_;
-        // A finally that returns or throws deletes the in-flight exception.
-        if (node_type == "finally_clause" || node_type == "finally_block" ||
-            node_type == "ensure") {
-            check_finally_hijack(node);
-        }
-    }
-
-    // Alternative-branch scope: state changes in sibling arms are choices, not
-    // a sequence, so an error cannot leave one arm half-applied by the other.
-    uint32_t prev_branch = se_branch_id_;
-    if (side_effects_ && is_se_branch_node(node_type)) {
-        se_branch_id_ = ts_node_start_byte(node);
-    } else if (side_effects_ && node_type == "control_structure_body") {
-        // Kotlin spells the else arm as a control_structure_body under the
-        // `alternative` field, not as an else_clause node (okhttp's
-        // CallServerInterceptor: one write per if/else arm read as torn).
-        TSNode parent = ts_node_parent(node);
-        if (!ts_node_is_null(parent) &&
-            get_node_type(parent) == "if_expression") {
-            // The second body of an if_expression is the else arm.
-            uint32_t nc = ts_node_named_child_count(parent);
-            bool seen_body = false;
-            for (uint32_t i = 0; i < nc; ++i) {
-                TSNode c = ts_node_named_child(parent, i);
-                if (get_node_type(c) != "control_structure_body") continue;
-                if (ts_node_eq(c, node)) {
-                    if (seen_body) se_branch_id_ = ts_node_start_byte(node);
-                    break;
-                }
-                seen_body = true;
-            }
-        }
-    }
+    const SideEffectArm arm = enter_side_effect_arm(node, node_type);
 
     // Track import context
     bool was_import = in_import_context_;
@@ -486,8 +476,7 @@ void UnifiedExtractor::visit_node(TSNode node) {
         visit_node(ts_node_child(node, i));
     }
 
-    if (se_guard) --se_guard_depth_;
-    se_branch_id_ = prev_branch;
+    leave_side_effect_arm(arm);
 
     // Restore context flags
     if (node_type == "import_statement") {
@@ -513,6 +502,9 @@ void UnifiedExtractor::visit_node(TSNode node) {
     if (is_func && side_effects_ && se_func_depth_ > 0) {
         if (--se_func_depth_ == 0) {
             side_effects_->end_function();
+            analyze_nested_functions();
+        } else {
+            side_effects_->inner_function_ends();
         }
     }
 
@@ -520,6 +512,7 @@ void UnifiedExtractor::visit_node(TSNode node) {
     if (env_boundary) local_var_types_ = std::move(saved_env);
     if (kotlin_prop_boundary) kotlin_property_types_ = std::move(saved_props);
 
+    if (holds_locals) --function_body_depth_;
     --visit_depth_;
 }
 
@@ -562,6 +555,27 @@ bool UnifiedExtractor::is_function_node(std::string_view t) {
            t == "function_expression" || t == "generator_function" ||
            t == "generator_function_declaration" || t == "func_literal" ||
            t == "constructor_definition";
+}
+
+// Nodes whose variables and constants are gone when they return. Wider than
+// is_function_node, which leaves out the bodies that carry no name of their
+// own in the call graph (constructors, accessors, lambdas).
+bool UnifiedExtractor::is_local_owner_node(std::string_view t) {
+    return is_function_node(t) || t == "singleton_method" ||
+           t == "constructor_declaration" ||
+           t == "compact_constructor_declaration" ||
+           t == "secondary_constructor" || t == "destructor_declaration" ||
+           t == "operator_declaration" ||
+           t == "conversion_operator_declaration" ||
+           t == "accessor_declaration" || t == "arrow_expression_clause" ||
+           t == "local_function_statement" || t == "lambda_expression" ||
+           t == "lambda" || t == "lambda_literal" ||
+           t == "anonymous_method_expression" ||
+           t == "anonymous_function" ||
+           t == "anonymous_function_creation_expression" ||
+           t == "closure_expression" || t == "getter" || t == "setter" ||
+           t == "static_initializer" || t == "class_static_block" ||
+           t == "anonymous_initializer";
 }
 
 bool UnifiedExtractor::is_loop_node(std::string_view t) {
@@ -618,7 +632,8 @@ std::string_view UnifiedExtractor::extract_function_name(
     }
 
     // Arrow functions assigned to variables
-    if (node_type == "arrow_function" || node_type == "function_expression") {
+    if (node_type == "arrow_function" || node_type == "function_expression" ||
+        node_type == "generator_function") {
         TSNode parent = ts_node_parent(node);
         if (!ts_node_is_null(parent) &&
             get_node_type(parent) == "variable_declarator") {
@@ -673,6 +688,55 @@ std::string UnifiedExtractor::build_full_qualified_name(
     return result;
 }
 
+TSNode UnifiedExtractor::first_declaring_child(TSNode node) {
+    bool after_attribute = false;
+    const uint32_t count = ts_node_child_count(node);
+    for (uint32_t i = 0; i < count; ++i) {
+        TSNode child = ts_node_child(node, i);
+        const std::string_view type = get_node_type(child);
+        if (type == "attribute_list" || type == "attribute_declaration" ||
+            type == "annotation" || type == "marker_annotation" ||
+            type == "decorator") {
+            after_attribute = true;
+            continue;
+        }
+        // Where C# has no rule for an `#if`, the parser makes it an error node.
+        if (after_attribute &&
+            (type.ends_with("comment") || type.starts_with("preproc_") ||
+             (type == "ERROR" && node_text(child).starts_with('#')))) {
+            continue;
+        }
+        if (type == "modifiers") {
+            TSNode keyword = first_declaring_child(child);
+            if (ts_node_is_null(keyword)) {
+                after_attribute = true;
+                continue;
+            }
+            return keyword;
+        }
+        return child;
+    }
+    return TSNode{};
+}
+
+TSPoint UnifiedExtractor::function_start(TSNode node) {
+    const std::string_view type = get_node_type(node);
+    if (type == "arrow_function" || type == "function_expression" ||
+        type == "generator_function") {
+        TSNode parent = ts_node_parent(node);
+        if (!ts_node_is_null(parent) &&
+            get_node_type(parent) == "variable_declarator") {
+            return ts_node_start_point(parent);
+        }
+    }
+    return declaration_start(node);
+}
+
+TSPoint UnifiedExtractor::declaration_start(TSNode node) {
+    TSNode child = first_declaring_child(node);
+    return ts_node_start_point(ts_node_is_null(child) ? node : child);
+}
+
 std::string_view UnifiedExtractor::node_text(TSNode node) const {
     uint32_t start = ts_node_start_byte(node);
     uint32_t end = ts_node_end_byte(node);
@@ -706,6 +770,16 @@ bool UnifiedExtractor::process_scope_node(TSNode node,
                lang_ == LangId::Kotlin) {
         scope_type = ScopeType::Class;
         TSNode n = first_named_child_typed(node, "type_identifier");
+        if (!ts_node_is_null(n)) name = std::string(node_text(n));
+
+    } else if (node_type == "record_declaration" ||
+               (node_type == "struct_declaration" &&
+                lang_ == LangId::CSharp)) {
+        // C#/Java records and C# structs own their members like a class.
+        // Class scope for both: enclosing_class_name() looks for that.
+        scope_type = ScopeType::Class;
+        TSNode n = ts_node_child_by_field_name(
+            node, "name", static_cast<uint32_t>(std::strlen("name")));
         if (!ts_node_is_null(n)) name = std::string(node_text(n));
 
     } else if (node_type == "type_declaration") {
@@ -830,7 +904,7 @@ bool UnifiedExtractor::process_scope_node(TSNode node,
         if (!ts_node_is_null(n)) name = std::string(node_text(n));
         if (!name.empty()) {
             int start_line =
-                static_cast<int>(ts_node_start_point(node).row) + 1;
+                static_cast<int>(declaration_start(node).row) + 1;
             int end_line = static_cast<int>(get_lines().size());
             if (end_line < start_line) end_line = start_line;
 
@@ -864,7 +938,7 @@ bool UnifiedExtractor::process_scope_node(TSNode node,
         return false;
     }
 
-    int start_line = static_cast<int>(ts_node_start_point(node).row) + 1;
+    int start_line = static_cast<int>(declaration_start(node).row) + 1;
     int end_line = static_cast<int>(ts_node_end_point(node).row) + 1;
 
     ScopeInfo scope;
@@ -1012,6 +1086,38 @@ void UnifiedExtractor::process_symbol_node(TSNode node,
         if (!cpp_specifier_has_body(node)) return;  // fwd decl / usage
         extract_enum_specifier(node);
 
+    } else if (node_type == "enum_member_declaration" ||  // C#
+               node_type == "enum_constant" ||            // Java
+               node_type == "enum_variant" ||             // Rust
+               node_type == "enumerator" ||               // C, C++
+               node_type == "enum_case" ||                // PHP
+               node_type == "enum_assignment") {          // TypeScript
+        add_enum_member(ts_node_child_by_field_name(
+            node, "name", static_cast<uint32_t>(std::strlen("name"))));
+
+    } else if (node_type == "enum_entry") {  // Kotlin
+        const uint32_t count = ts_node_named_child_count(node);
+        for (uint32_t i = 0; i < count; ++i) {
+            TSNode child = ts_node_named_child(node, i);
+            const std::string_view type = get_node_type(child);
+            if (type == "simple_identifier" || type == "identifier") {
+                add_enum_member(child);
+                break;
+            }
+        }
+
+    } else if (node_type == "enum_body" &&
+               family_ == LangFamily::kJsTs) {
+        // `enum State { Ready, Done }`: a member without a value has no node
+        // of its own around the name.
+        const uint32_t count = ts_node_named_child_count(node);
+        for (uint32_t i = 0; i < count; ++i) {
+            TSNode child = ts_node_named_child(node, i);
+            if (get_node_type(child) == "property_identifier") {
+                add_enum_member(child);
+            }
+        }
+
     // === RECORDS (C#, Java) ===
     } else if (node_type == "record_declaration") {
         extract_record(node);
@@ -1078,6 +1184,17 @@ void UnifiedExtractor::process_symbol_node(TSNode node,
             grandparent_type == "event_field_declaration";
         if (!owned_by_field && !is_arrow_function_declarator(node)) {
             extract_variable(node);
+        }
+
+    } else if (node_type == "for_in_statement") {
+        // `for (const [key, value] of pairs)` declares key and value;
+        // without const, let or var it assigns to names declared before.
+        TSNode kind = ts_node_child_by_field_name(
+            node, "kind", static_cast<uint32_t>(std::strlen("kind")));
+        TSNode left = ts_node_child_by_field_name(
+            node, "left", static_cast<uint32_t>(std::strlen("left")));
+        if (!ts_node_is_null(kind) && !ts_node_is_null(left)) {
+            extract_pattern_variables(left);
         }
 
     } else if (node_type == "assignment") {
@@ -1195,6 +1312,13 @@ void UnifiedExtractor::process_symbol_node(TSNode node,
     } else if (node_type == "field_declaration") {
         if (lang_ == LangId::CSharp) {
             extract_csharp_field(node);
+        } else if (is_c_family()) {
+            extract_cpp_fields(node);
+        } else if (lang_ == LangId::Go &&
+                   ts_node_is_null(ts_node_child_by_field_name(
+                       node, "name",
+                       static_cast<uint32_t>(std::strlen("name"))))) {
+            extract_go_embedded_field(node);
         } else {
             extract_field(node);
         }

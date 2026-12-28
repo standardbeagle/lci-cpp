@@ -548,6 +548,105 @@ class Freshness:
         return {"result": "ok", "state": self.state()}
 
 
+# -- lci-worktree-lifecycle ----------------------------------------------------------------------
+
+class Worktrees:
+    """Bindings for models/statewalk/worktree-lifecycle.kdl. One file, mark.go, differs between
+    the worktrees; every save gives it a marker that no other version of it ever had."""
+
+    COMMITTED = "MARKcommitted"
+
+    def __init__(self, lci, work):
+        self.lci = lci
+        self.base = os.path.join(work, "worktrees")
+        self.saves = 0
+
+    def root(self, name):
+        return os.path.join(self.base, name)
+
+    def git(self, *args):
+        subprocess.run(["git", "-C", self.root("main"), "-c", "user.name=t", "-c",
+                        "user.email=t@example.invalid", *args],
+                       check=True, capture_output=True, text=True, timeout=60)
+
+    def write(self, name, marker):
+        with open(os.path.join(self.root(name), "mark.go"), "w") as f:
+            f.write(f"package corpus\n\nfunc {marker}() {{}}\n")
+
+    def on_disk(self, name):
+        with open(os.path.join(self.root(name), "mark.go")) as f:
+            return set(re.findall(r"MARK\w+", f.read()))
+
+    def reset(self, fixture):
+        if fixture != "one-worktree":
+            return {"result": "unsupported", "message": f"no fixture {fixture}"}
+        self.lci.stop_all()
+        shutil.rmtree(self.base, ignore_errors=True)
+        write_corpus(self.root("main"))
+        self.write("main", self.COMMITTED)
+        self.git("init", "-q")
+        self.git("add", ".")
+        self.git("commit", "-q", "-m", "corpus")
+        return {"result": "ok"}
+
+    def perform(self, req):
+        action, name = req["action"], req["instance"]
+        if action.startswith("query-"):
+            code, out, err = self.lci.run("1", ["search", "Hello1", "-r", self.root(name)])
+            if code != 0 or "Hello1" not in out:
+                return {"result": "refused", "code": classify(err), "message": tail(err or out)}
+        elif action.startswith("edit-"):
+            self.saves += 1
+            self.write(name, f"MARK{name}{self.saves}")
+        elif action == "checkout":
+            subprocess.run(["git", "-C", self.root(name), "checkout", "-q", "--", "mark.go"],
+                           check=True, capture_output=True, timeout=60)
+        elif action == "add":
+            self.git("worktree", "add", "-q", "--detach", self.root(name))
+        elif action == "remove":
+            self.git("worktree", "remove", "--force", self.root(name))
+        elif action.startswith("shutdown-"):
+            force = ["--force"] if name == "linked" else []
+            code, out, err = self.lci.run("1", ["shutdown", *force, "-r", self.root(name)])
+            if code != 0:
+                return {"result": "refused", "code": classify(err), "message": tail(err or out)}
+        elif action.startswith("crash-"):
+            s = self.lci.server_for(self.root(name))
+            if not s:
+                return {"result": "fault", "message": "no listed server to kill"}
+            kill_pid(s["pid"])
+        else:
+            return {"result": "unsupported", "message": f"no binding for {action}"}
+        return {"result": "done"}
+
+    def state(self, name):
+        listed = self.lci.server_for(self.root(name))
+        exists = os.path.isdir(self.root(name))
+        if not listed:
+            return "Idle" if exists else "Absent"
+        if not exists:
+            return "ServedWithoutFiles"
+        other = self.lci.server_for(self.root("linked" if name == "main" else "main"))
+        if other and other["pid"] != listed["pid"]:
+            return "ServedByAnotherProcess"
+        hits = self.lci.search(listed["address"], "MARK")
+        if hits is None:
+            return "NoAnswer"
+        found = {m for _path, text in hits for m in re.findall(r"MARK\w+", text)}
+        if found == self.on_disk(name):
+            return "Served"
+        return f"Wrong(found={sorted(found)})"
+
+    def observe(self, req):
+        """lci exposes no change event, so an edit or a removal gets until the deadline to show."""
+        deadline = time.monotonic() + SETTLE_DEADLINE_SEC
+        while True:
+            state = self.state(req["instance"])
+            if state in ("Absent", "Idle", "Served") or time.monotonic() > deadline:
+                return {"result": "ok", "state": state}
+            time.sleep(0.1)
+
+
 # -- protocol loop ------------------------------------------------------------------------------
 
 def main():
@@ -574,6 +673,8 @@ def main():
                         model = Freshness(lci, work, watched=False)
                     elif name == "lci-freshness-watched":
                         model = Freshness(lci, work, watched=True)
+                    elif name == "lci-worktree-lifecycle":
+                        model = Worktrees(lci, work)
                     else:
                         reply = {"result": "fault", "message": f"no bindings for model {name}"}
                         send(rid, reply)

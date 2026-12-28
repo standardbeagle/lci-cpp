@@ -453,8 +453,9 @@ SearchEngine::SearchEngine(MasterIndex& index, const SynonymTable& synonyms)
 // broke directory scopes, hidden-file detection and glob filters. Compare
 // separator-insensitively so a native root still strips a generic path.
 std::string_view relative_to_root(std::string_view abs, std::string_view root) {
-    if (root.empty() || abs.size() <= root.size()) return abs;
     auto sep = [](char c) { return c == '/' || c == '\\'; };
+    while (root.size() > 1 && sep(root.back())) root.remove_suffix(1);
+    if (root.empty() || abs.size() <= root.size()) return abs;
     for (size_t i = 0; i < root.size(); ++i) {
         if (abs[i] == root[i]) continue;
         if (!sep(abs[i]) || !sep(root[i])) return abs;
@@ -1170,8 +1171,7 @@ std::vector<SearchMatch> find_content_matches(
                     continue;
                 }
                 if (options.word_boundary) {
-                    if (!is_word_boundary(content, start) ||
-                        !is_word_boundary(content, end)) {
+                    if (!is_whole_word(content, start, end)) {
                         cursor = local + 1;
                         continue;
                     }
@@ -1247,8 +1247,7 @@ std::vector<SearchMatch> find_content_matches(
         int end = start + static_cast<int>(pattern.size());
 
         if (options.word_boundary) {
-            if (!is_word_boundary(content, start) ||
-                !is_word_boundary(content, end)) {
+            if (!is_whole_word(content, start, end)) {
                 offset = found + 1;
                 continue;
             }

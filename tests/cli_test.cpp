@@ -1604,6 +1604,24 @@ TEST(TreeFormatterText, IncludesHeaderAndRootFunction) {
     EXPECT_NE(out.find("Max depth: 5"), std::string::npos);
 }
 
+TEST(TreeFormatterText, NamesTheCallsThatAreNotShown) {
+    auto tree = make_sample_tree();
+    tree["root"]["unplaced_calls"] = {"fill", "load"};
+    tree["root"]["children"][0]["below_max_depth"] = {"deep"};
+    tree["other_definitions"] = {"src/z.cpp:7"};
+    for (const auto mode : {tf::Mode::Text, tf::Mode::Agent}) {
+        tf::Options opts;
+        opts.mode = mode;
+        const std::string out = tf::format_tree(tree, opts);
+        EXPECT_NE(out.find("not known): fill, load\n"), std::string::npos) << out;
+        EXPECT_NE(out.find("below --max-depth): deep\n"), std::string::npos)
+            << out;
+        EXPECT_NE(out.find("src/z.cpp:7"), std::string::npos) << out;
+    }
+    EXPECT_NE(tf::format_compact(tree).find("3 calls not shown"),
+              std::string::npos);
+}
+
 TEST(TreeFormatterText, RootGlyphIsRightArrow) {
     auto tree = make_sample_tree();
     tf::Options opts;
@@ -3257,6 +3275,50 @@ void shutdown_lci_server(const std::filesystem::path& lci_bin,
         {lci_bin.string(), "shutdown", "-r", root.string()}, "", ignored);
 }
 
+TEST(CliDefTest, SaysHowManyDefinitionsAreNotShown) {
+    namespace fs = std::filesystem;
+    const auto lci_bin = lci::test::lci_binary_path();
+    ASSERT_TRUE(fs::exists(lci_bin)) << lci_bin;
+    const auto root = lci::test::unique_temp_dir("lci_def_max_");
+    fs::create_directories(root);
+    std::string source = "package a\n\n";
+    for (int i = 0; i < 103; ++i) {
+        const std::string type = "T" + std::to_string(i);
+        source += "type " + type + " struct{}\n\nfunc (t " + type +
+                  ") Write() {}\n\n";
+    }
+    write_corpus_file(root, "a.go", source);
+
+    std::string out;
+    ASSERT_TRUE(run_lci_search(lci_bin, root,
+                               {lci_bin.string(), "def", "Write"}, out));
+    EXPECT_NE(out.find("... 3 of 103 definitions not shown; all of them: "
+                       "lci def Write --max 103"),
+              std::string::npos)
+        << out;
+    ASSERT_TRUE(run_lci_search(
+        lci_bin, root, {lci_bin.string(), "def", "Write", "--max", "103"},
+        out));
+    EXPECT_EQ(std::count(out.begin(), out.end(), '\n'), 103) << out;
+    EXPECT_EQ(out.find("not shown"), std::string::npos) << out;
+
+    // Not defined here: says where it is imported.
+    for (int i = 0; i < 12; ++i) {
+        write_corpus_file(root, "m" + std::to_string(i) + ".py",
+                          "from joblib import dump\n");
+    }
+    shutdown_lci_server(lci_bin, root);
+    ASSERT_TRUE(run_lci_search(lci_bin, root,
+                               {lci_bin.string(), "def", "dump"}, out));
+    EXPECT_NE(out.find("... and 2 more; all uses: lci refs dump --max 12"),
+              std::string::npos)
+        << out;
+
+    shutdown_lci_server(lci_bin, root);
+    std::error_code ec;
+    fs::remove_all(root, ec);
+}
+
 TEST(SearchMetaRegexTest, TextModePrintsTextNotJson) {
     namespace fs = std::filesystem;
     const auto lci_bin =
@@ -3672,6 +3734,97 @@ TEST(CommandsJsonTest, BrowseStatsReportsStats) {
     fs::remove_all(root, ec);
 }
 
+TEST(CommandsTextTest, BrowseNamesWhatItLeftOutAndTheCommandForIt) {
+    namespace fs = std::filesystem;
+    const auto lci_bin = lci::test::lci_binary_path();
+    ASSERT_TRUE(fs::exists(lci_bin)) << lci_bin;
+    const auto root = lci::test::unique_temp_dir("lci_browse_cut_");
+    fs::create_directories(root);
+    std::string src = "int first() { int local_one = 1; return local_one; }\n";
+    for (int i = 0; i < 110; ++i) {
+        src += "int f" + std::to_string(i) + "() { return 0; }\n";
+    }
+    write_corpus_file(root, "alpha.cpp", src);
+
+    std::string out;
+    ASSERT_TRUE(run_lci_search(lci_bin, root,
+                               {lci_bin.string(), "browse", "alpha.cpp"}, out));
+    EXPECT_NE(out.find("11 of 111 symbols not shown; all of them: lci browse "
+                       "'alpha.cpp' --max 111"),
+              std::string::npos)
+        << out;
+    EXPECT_NE(out.find("1 local variable left out; with them: lci browse "
+                       "'alpha.cpp' --locals --max 112"),
+              std::string::npos)
+        << out;
+    EXPECT_EQ(out.find("f109"), std::string::npos) << out;
+
+    // Asked with the locals, the command keeps them.
+    ASSERT_TRUE(run_lci_search(
+        lci_bin, root,
+        {lci_bin.string(), "browse", "alpha.cpp", "--locals"}, out));
+    EXPECT_NE(out.find("12 of 112 symbols not shown; all of them: lci browse "
+                       "'alpha.cpp' --locals --max 112"),
+              std::string::npos)
+        << out;
+
+    // The command it names gives the rest.
+    ASSERT_TRUE(run_lci_search(lci_bin, root,
+                               {lci_bin.string(), "browse", "alpha.cpp",
+                                "--locals", "--max", "112"},
+                               out));
+    EXPECT_NE(out.find("f109"), std::string::npos) << out;
+    EXPECT_NE(out.find("local_one"), std::string::npos) << out;
+    EXPECT_EQ(out.find("not shown"), std::string::npos) << out;
+    EXPECT_EQ(out.find("left out"), std::string::npos) << out;
+
+    // --sort reaches the server: complete or cut, the order is the asked one.
+    ASSERT_TRUE(run_lci_search(lci_bin, root,
+                               {lci_bin.string(), "browse", "alpha.cpp",
+                                "--sort", "name", "--max", "3"},
+                               out));
+    EXPECT_NE(out.find(" f0 [exported]"), std::string::npos) << out;
+    EXPECT_NE(out.find(" f1 [exported]"), std::string::npos) << out;
+    EXPECT_NE(out.find(" f10 [exported]"), std::string::npos) << out;
+
+    shutdown_lci_server(lci_bin, root);
+    std::error_code ec;
+    fs::remove_all(root, ec);
+}
+
+TEST(CommandsTextTest, UnresolvedCallsAreNotReportedAsZero) {
+    namespace fs = std::filesystem;
+    const auto lci_bin = lci::test::lci_binary_path();
+    ASSERT_TRUE(fs::exists(lci_bin)) << lci_bin;
+    const auto root = lci::test::unique_temp_dir("lci_probable_");
+    fs::create_directories(root);
+    write_corpus_file(root, "Service.cs",
+                      "public class Service\n{\n"
+                      "    public void MoveProcess(int id) { }\n}\n");
+    write_corpus_file(root, "Host.cs",
+                      "public class Host\n{\n"
+                      "    public void Go() { Find().MoveProcess(1); }\n}\n");
+
+    std::string out;
+    ASSERT_TRUE(run_lci_search(
+        lci_bin, root, {lci_bin.string(), "callers", "MoveProcess"}, out));
+    EXPECT_NE(out.find("no confirmed caller; 1 probable call site"),
+              std::string::npos)
+        << out;
+    EXPECT_EQ(out.find("0 callers"), std::string::npos) << out;
+
+    ASSERT_TRUE(run_lci_search(
+        lci_bin, root, {lci_bin.string(), "inspect", "MoveProcess"}, out));
+    EXPECT_NE(out.find("Refs: none confirmed incoming + 1 probable"),
+              std::string::npos)
+        << out;
+    EXPECT_EQ(out.find("0 incoming"), std::string::npos) << out;
+
+    shutdown_lci_server(lci_bin, root);
+    std::error_code ec;
+    fs::remove_all(root, ec);
+}
+
 TEST(CommandsJsonTest, MissingDefinitionsKeyIsClearErrorNotException) {
     // A callers report missing "definitions" must be reported as a clear
     // error, not crash with a nlohmann::json exception.
@@ -3683,6 +3836,7 @@ TEST(CommandsJsonTest, MissingDefinitionsKeyIsClearErrorNotException) {
     EXPECT_NE(error.find("definitions"), std::string::npos) << error;
 
     const nlohmann::json ok = {{"definitions", nlohmann::json::array()},
+                               {"summary", "0 callers, 0 call sites"},
                                {"total_callers", 0},
                                {"total_call_sites", 0},
                                {"callers", nlohmann::json::array()}};

@@ -102,7 +102,7 @@ bool BinaryDetector::is_binary_by_extension(std::string_view path) const {
 bool BinaryDetector::is_binary_by_magic_number(std::string_view content) const {
     if (content.empty()) return false;
 
-    auto len = std::min(content.size(), size_t{512});
+    auto len = std::min(content.size(), kSampleBytes);
     auto sample = content.substr(0, len);
     auto data = reinterpret_cast<const uint8_t*>(sample.data());
 

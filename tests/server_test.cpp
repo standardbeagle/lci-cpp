@@ -29,6 +29,7 @@
 #include <nlohmann/json.hpp>
 
 #include "lci_binary.h"
+#include "portable_env.h"
 #include "test_socket.h"
 #include "unique_temp.h"
 
@@ -1326,6 +1327,32 @@ TEST_F(ServerTest, ListSymbolsEndpoint) {
     }
 }
 
+TEST_F(ServerTest, AReferenceIsTheWholeNameNotAPartOfAnother) {
+    const auto whole = post("/references", {{"pattern", "Add"}});
+    ASSERT_FALSE(whole["references"].empty());
+    // `Ad` is a part of `Add` and names nothing here.
+    const auto part = post("/references", {{"pattern", "Ad"}});
+    EXPECT_TRUE(part["references"].empty()) << part.dump();
+}
+
+TEST_F(ServerTest, AnUnknownKindIsAnErrorNotEveryKind) {
+    const std::vector<std::pair<std::string, nlohmann::json>> requests = {
+        {"/list-symbols", {{"kind", "propperty"}}},
+        {"/browse-file", {{"file", "main.go"}, {"kind", "propperty"}}},
+        {"/inspect-symbol", {{"name", "Add"}, {"type", "propperty"}}}};
+    for (const auto& [path, body] : requests) {
+        const auto j = post(path, body);
+        EXPECT_FALSE(j.contains("symbols")) << path;
+        EXPECT_NE(j.value("error", "").find("propperty"), std::string::npos)
+            << path << j.dump();
+    }
+    const auto properties = post("/list-symbols", {{"kind", "property"}});
+    ASSERT_TRUE(properties.contains("symbols")) << properties.dump();
+    for (const auto& s : properties["symbols"]) {
+        EXPECT_EQ(s["type"], "property");
+    }
+}
+
 TEST_F(ServerTest, ListSymbolsWithFilters) {
     auto j = post("/list-symbols", {
         {"kind", "function"},
@@ -1507,6 +1534,19 @@ TEST_F(ServerAmbiguousBrowseTest, BasenamePicksSmallestPathAndListsTheRest) {
     EXPECT_FALSE(exact.contains("ambiguous")) << exact.dump();
 }
 
+TEST_F(ServerTest, ShowEndpoint) {
+    auto j = post("/show", {{"targets", {"Add", "NoSuchName"}}});
+    EXPECT_NE(j["text"].get<std::string>().find("func Add("),
+              std::string::npos)
+        << j;
+    EXPECT_EQ(j["not_found"], nlohmann::json({"NoSuchName"}));
+    for (const nlohmann::json& bad :
+         {nlohmann::json{{"targets", "Add"}}, nlohmann::json::object(),
+          nlohmann::json{{"targets", {"Add"}}, {"max_lines", 0}}}) {
+        EXPECT_TRUE(post("/show", bad).contains("error")) << bad;
+    }
+}
+
 TEST_F(ServerTest, BrowseFileWithStats) {
     auto j = post("/browse-file", {
         {"file", "main.go"},
@@ -1646,6 +1686,57 @@ TEST_F(ServerTest, TreeOptionsBlockShape) {
     EXPECT_EQ(opts["exclude_pattern"].get<std::string>(), "");
 
     EXPECT_GE(tree["total_nodes"].get<int>(), 0);
+}
+
+TEST_F(ServerTest, TreeNamesTheCallsItDoesNotShow) {
+    TempDir tmp;
+    tmp.write_file("a.go",
+                   "package a\n\nfunc Top(x Unknown) {\n\tLeft()\n\tRight()\n"
+                   "\tx.Hidden()\n}\n\nfunc Left() { Shared() }\n\n"
+                   "func Right() { Shared() }\n\nfunc Shared() { Deep() }\n\n"
+                   "func Deep() {}\n");
+    tmp.write_file("b/b.go", "package b\n\nfunc Top() {}\n");
+    Config config;
+    config.project.root = tmp.path().string();
+    MasterIndex indexer(config);
+    indexer.index_directory(config.project.root);
+    SearchEngine engine(indexer);
+    IndexServer server(config, indexer, &engine);
+    server.set_socket_path(test::next_test_server_address());
+    ASSERT_TRUE(server.start());
+    Client client(server.socket_path());
+    const auto tree = [&](int depth, const std::string& exclude) {
+        TreeRequest req;
+        req.function_name = "Top";
+        req.max_depth = depth;
+        req.exclude = exclude;
+        std::string err;
+        auto got = client.get_tree(req, err);
+        EXPECT_TRUE(got.has_value()) << err;
+        return got ? (*got)["tree"] : nlohmann::json();
+    };
+
+    const auto full = tree(5, "");
+    EXPECT_EQ(full["root"]["unplaced_calls"], nlohmann::json({"Unknown.Hidden"}))
+        << full.dump(2);
+    ASSERT_EQ(full["root"]["children"].size(), 2u);
+    EXPECT_EQ(full["root"]["children"][1]["shown_elsewhere"],
+              nlohmann::json({"Shared"}));
+    EXPECT_EQ(full["other_definitions"], nlohmann::json({"b/b.go:3"}));
+
+    EXPECT_EQ(tree(1, "")["root"]["children"][0]["below_max_depth"],
+              nlohmann::json({"Shared"}));
+    const auto cut = tree(5, "^a\\.go$");
+    EXPECT_TRUE(cut["root"]["children"].empty());
+    EXPECT_EQ(cut["root"]["excluded"], nlohmann::json({"Left", "Right"}));
+
+    TreeRequest bad;
+    bad.function_name = "Top";
+    bad.exclude = "(";
+    std::string err;
+    EXPECT_FALSE(client.get_tree(bad, err).has_value());
+    EXPECT_NE(err.find("exclude"), std::string::npos) << err;
+    server.shutdown();
 }
 
 TEST_F(ServerTest, TreeFunctionNotFoundReturnsError) {
@@ -2190,6 +2281,29 @@ TEST(ServerExitTest, RegistryEntryIsFoundByAddress) {
     EXPECT_EQ(found.entry_path, listed[0].entry_path);
 }
 
+TEST(ServerExitTest, RestartAfterAnUnfinishedBuildBuildsAgain) {
+    TempDir tmp;
+    tmp.write_file("a.go", "package main\n\nfunc Again() {}\n");
+    Config config;
+    config.project.root = tmp.path().string();
+    IndexServer server(config);
+    server.set_socket_path(test::next_test_server_address());
+    ::setenv("LCI_DEBUG_INDEX_DELAY_MS", "3000", 1);
+    ASSERT_TRUE(server.start());
+    ::unsetenv("LCI_DEBUG_INDEX_DELAY_MS");
+    server.shutdown();
+    ASSERT_FALSE(server.is_ready());
+
+    ASSERT_TRUE(server.start());
+    const auto deadline =
+        std::chrono::steady_clock::now() + std::chrono::seconds(10);
+    while (!server.is_ready() && std::chrono::steady_clock::now() < deadline) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    EXPECT_TRUE(server.is_ready()) << server.index_error();
+    server.shutdown();
+}
+
 TEST(ServerExitTest, SuccessorOnTheAddressIsNotTheOldServer) {
     TempDir registry;
     const std::string reg = registry.path().string();
@@ -2206,6 +2320,35 @@ TEST(ServerExitTest, SuccessorOnTheAddressIsNotTheOldServer) {
     std::this_thread::sleep_for(std::chrono::milliseconds(200));
     EXPECT_TRUE(wait_for_server_exit(found[0], asked));
     EXPECT_TRUE(owner.server().is_running());
+}
+
+TEST(ServerExitTest, StatusAndDebugDoNotReportTheServerOfAnotherRoot) {
+    const auto lci_bin = test::lci_binary_path();
+    ASSERT_TRUE(std::filesystem::exists(lci_bin)) << lci_bin;
+    TempDir served;
+    TempDir wanted;
+    served.write_file("a.go", "package main\n");
+    wanted.write_file("b.go", "package main\n");
+    const std::string wanted_root =
+        std::filesystem::canonical(wanted.path()).string();
+    Config config;
+    config.project.root = std::filesystem::canonical(served.path()).string();
+    MasterIndex indexer(config);
+    SearchEngine engine(indexer);
+    IndexServer server(config, indexer, &engine);
+    server.set_socket_path(get_socket_path_for_root(wanted_root));
+    ASSERT_TRUE(server.start());
+
+    std::string out;
+    EXPECT_TRUE(subprocess::run_capture(
+        {lci_bin.string(), "status", "-r", wanted_root}, "", out));
+    EXPECT_EQ(out.substr(0, out.find_first_of("\r\n")), "Status: not running");
+    EXPECT_EQ(out.find("Root"), std::string::npos) << out;
+    EXPECT_FALSE(subprocess::run_capture(
+        {lci_bin.string(), "debug", "info", "-r", wanted_root}, "", out));
+    EXPECT_NE(out.find("server not running"), std::string::npos) << out;
+    EXPECT_EQ(out.find("Root Path"), std::string::npos) << out;
+    server.shutdown();
 }
 
 #ifndef _WIN32  // there the pid of the entry would be this test's own
@@ -2262,10 +2405,15 @@ TEST(ServerExitTest, ShutdownCommandLeavesTheServerOfAnotherRoot) {
     server.set_socket_path(address);
     ASSERT_TRUE(server.start());
 
-    std::string out;
-    EXPECT_FALSE(subprocess::run_capture(
-        {lci_bin.string(), "shutdown", "-r", wanted_root}, "", out))
+    ::testing::internal::CaptureStderr();
+    const int code = subprocess::run_status(
+        {lci_bin.string(), "shutdown", "-r", wanted_root});
+    const std::string out = ::testing::internal::GetCapturedStderr();
+    EXPECT_EQ(code, 1) << out;
+#ifndef _WIN32  // there a child does not write to the captured stderr
+    EXPECT_NE(out.find("serves " + config.project.root), std::string::npos)
         << out;
+#endif
     // An accepted request stops the listener about 100 ms after its answer.
     std::this_thread::sleep_for(std::chrono::milliseconds(500));
     EXPECT_TRUE(server.is_running()) << out;
@@ -2295,6 +2443,36 @@ TEST(ServerExitTest, ShutdownCommandFindsItsServerBehindAnotherRoot) {
         std::unique_ptr<SearchEngine> engine;
         std::unique_ptr<IndexServer> server;
     };
+    // A registry of its own: the user's lists the servers in use here.
+    // Under /tmp: a socket path is short, and macOS's TMPDIR is not.
+    struct RuntimeDir {
+        RuntimeDir() {
+            std::filesystem::create_directory(path);
+            std::filesystem::permissions(path,
+                                         std::filesystem::perms::owner_all);
+        }
+        ~RuntimeDir() {
+            std::error_code ec;
+            std::filesystem::remove_all(path, ec);
+        }
+        const std::filesystem::path path{"/tmp/lci_rt_" + test::unique_suffix()};
+    } runtime;
+    const char* old = std::getenv("XDG_RUNTIME_DIR");
+    const std::string saved = old != nullptr ? old : "";
+    ::setenv("XDG_RUNTIME_DIR", runtime.path.c_str(), 1);
+    struct Restore {
+        const std::string* saved;
+        ~Restore() {
+            if (saved != nullptr) {
+                ::setenv("XDG_RUNTIME_DIR", saved->c_str(), 1);
+            } else {
+                ::unsetenv("XDG_RUNTIME_DIR");
+            }
+        }
+    } restore{old != nullptr ? &saved : nullptr};
+    ASSERT_TRUE(user_runtime_dir().starts_with(runtime.path.string()))
+        << user_runtime_dir();
+
     // The wanted server had to bind elsewhere; the registry knows where.
     Served wanted(test::next_test_server_address());
     wanted.server->enable_instance_registry(user_runtime_dir());

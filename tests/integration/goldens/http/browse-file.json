@@ -3,6 +3,8 @@
     "language": "go",
     "path": "${CORPUS}/a.go"
   },
+  "has_more": false,
+  "showing": 1,
   "symbols": [
     {
       "complexity": 1,

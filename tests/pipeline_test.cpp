@@ -371,6 +371,51 @@ TEST(BoundedQueueTest, MultiProducerMultiConsumer) {
 // FileScanner
 // ---------------------------------------------------------------------------
 
+TEST(FileScannerTest, NamesWhatARuleKeepsOutAndWhichRule) {
+    TempDir dir;
+    dir.write_file("main.go", "package main");
+    dir.write_file(".gitignore", "Debug/\nsecret.go\n");
+    dir.write_file("src/Debug/sink.go", "package debug");
+    dir.write_file("secret.go", "package main");
+    dir.write_file("api.generated.ts", "export {}");
+    dir.write_file("node_modules/a/index.js", "1");
+    dir.write_file("big.go", "package main // " + std::string(200, 'x'));
+
+    Config cfg = make_default_config();
+    cfg.project.root = dir.path().string();
+    cfg.index.max_file_size = 100;
+
+    std::map<std::string, std::string> left_out;
+    for (const auto& entry : FileScanner(cfg).scan().left_out) {
+        left_out.emplace(entry.path, entry.reason);
+    }
+    const std::map<std::string, std::string> expected = {
+        {"api.generated.ts", "exclude pattern"},
+        {"big.go", "larger than max_file_size"},
+        {"node_modules/", "exclude pattern"},
+        {"secret.go", ".gitignore"},
+        {"src/Debug/", ".gitignore"}};
+    EXPECT_EQ(left_out, expected);
+}
+
+TEST(FileScannerTest, LeavesOutWhatIsBinaryByItsContent) {
+    TempDir dir;
+    dir.write_file("main.go", "package main");
+    dir.write_file("empty.go", "");
+    dir.write_file("media/logo.ai", "%PDF-1.5 and more");
+
+    Config cfg = make_default_config();
+    cfg.project.root = dir.path().string();
+    FileScanner scanner(cfg);
+    ScanResult result = scanner.scan();
+    ASSERT_EQ(result.tasks.size(), 3u);
+    scanner.leave_out_binary_content(result);
+    EXPECT_EQ(result.tasks.size(), 2u);
+    ASSERT_EQ(result.left_out.size(), 1u);
+    EXPECT_EQ(result.left_out[0].path, "media/logo.ai");
+    EXPECT_EQ(result.left_out[0].reason, "binary");
+}
+
 TEST(FileScannerTest, ScansDirectoryTree) {
     TempDir dir;
     dir.write_file("main.go", "package main");
