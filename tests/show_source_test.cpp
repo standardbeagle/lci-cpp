@@ -296,8 +296,11 @@ TEST_F(ShowSourceTest, LargestLimitShowsTheWholeFunction) {
 
 TEST_F(ShowSourceTest, TargetWithoutAFileBeforeTheColonNamesNothing) {
     write("src/Mover.cs", kMover);
+    write("src/closure.js", "run(() => {\n  return 1;\n});\n");
     index();
-    for (const char* target : {":10-12", ":", ":Move"}) {
+    for (const char* target :
+         {":10-12", ":", ":Move", ".Move", "::Move", "src/Mover.cs:.Move",
+          "src/Mover.cs:", "src/closure.js:"}) {
         const ShownSource shown = show_source(*index_, {target});
         EXPECT_EQ(shown.not_found, std::vector<std::string>{target})
             << shown.text;

@@ -1171,9 +1171,9 @@ TEST_F(McpStdioTest, AllToolSchemasValid) {
     }
 }
 
-// -- Verify all 15 tool names --------------------------------------------------
+// -- Verify all tool names -----------------------------------------------------
 
-TEST_F(McpStdioTest, All15ToolNamesPresent) {
+TEST_F(McpStdioTest, AllToolNamesPresent) {
     auto responses = exchange({
         make_request("initialize", 1),
         make_request("tools/list", 2),
@@ -1189,7 +1189,8 @@ TEST_F(McpStdioTest, All15ToolNamesPresent) {
         "debug_info",      "find_files",     "get_context",
         "git_analysis",    "index_stats",    "info",
         "inspect_symbol",  "list_symbols",   "search",
-        "semantic_annotations", "side_effects",
+        "semantic_annotations", "show",
+        "side_effects",
     };
 
     ASSERT_EQ(tools.size(), expected.size());

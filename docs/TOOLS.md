@@ -376,11 +376,11 @@ attributes and whole body, as plain text with the line numbers of the file.
 | `targets` | string | — | Required. One or more, comma-separated; see below. |
 | `max_lines` | integer | 200 | Most lines for one target. |
 
-| Target | Answers with |
-|--------|--------------|
-| `Name`, `Type.Name`, `Type::Name` | every definition of the name (in that type) |
-| `path/File.cs:Name` | those in this file; the end of the path is enough |
-| `path/File.cs:120-180` | these lines, widened to the functions they touch |
+A target is one of:
+
+- `Name`, `Type.Name`, `Type::Name`: every definition of the name (in that type)
+- `path/File.cs:Name`: those in this file; the end of the path is enough
+- `path/File.cs:120-180`: these lines, widened to the functions they touch
 
 **Output**: per piece of code a header `path:first-last kind name`, then its
 lines, each as `number<tab>text`. Lines that start with `...` are notes, not
