@@ -2,7 +2,7 @@
   "result": {
     "content": [
       {
-        "text": "api/handler.go:8-11 function Logf\n8\t// Logf writes a formatted line to stderr. Impure (I/O).\n9\tfunc Logf(format string, args ...interface{}) {\n10\t\tfmt.Fprintf(os.Stderr, format+\"\\n\", args...)\n11\t}\n",
+        "text": "api/handler.go:8-11 function Logf\n// Logf writes a formatted line to stderr. Impure (I/O).\nfunc Logf(format string, args ...interface{}) {\n\tfmt.Fprintf(os.Stderr, format+\"\\n\", args...)\n}\n",
         "type": "text"
       }
     ]
