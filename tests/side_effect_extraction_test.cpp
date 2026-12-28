@@ -2860,6 +2860,38 @@ TEST_F(SideEffectExtraction, NestedGeneratorHasItsOwnEffects) {
     EXPECT_TRUE(gen->categories & side_effect::kThrow);
 }
 
+// pocketbase's panicRecover: the literal in the middle runs the inner one.
+TEST_F(SideEffectExtraction, AFunctionLiteralHasItsOwnEffects) {
+    analyze(Language::Go, ".go",
+            "package p\n"
+            "func rescue() *Handler {\n"
+            "\treturn &Handler{Func: func(e *Event) error {\n"
+            "\t\tdefer func() { panic(recover()) }()\n"
+            "\t\treturn e.Next()\n"
+            "\t}, Name: func() string { return \"a\" }}\n"
+            "}\n",
+            "rescue");
+    const auto throws = [this](int line, int column) {
+        const auto* info = analyzer_->results().find("test.go", line, column);
+        return info == nullptr
+                   ? -1
+                   : int{(info->categories & side_effect::kThrow) != 0};
+    };
+    EXPECT_EQ(throws(2, 1), 1);
+    EXPECT_EQ(throws(3, 24), 1);
+    EXPECT_EQ(throws(4, 9), 1);
+    EXPECT_EQ(throws(6, 11), 0);
+}
+
+TEST_F(SideEffectExtraction, ACallbackThatIsNoSymbolHasNoRecord) {
+    analyze(Language::JavaScript, ".js",
+            "function listen(on) { on(() => { throw new Error(); }); }\n",
+            "listen");
+    int records = 0;
+    for (const auto& [key, info] : analyzer_->results()) ++records;
+    EXPECT_EQ(records, 1);
+}
+
 TEST_F(SideEffectExtraction, NestedFunctionCountsItsCatches) {
     const auto* inner = analyze(Language::Python, ".py",
                                 "def outer():\n"

@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <cctype>
 #include <string>
+#include <tuple>
 #include <utility>
 
 #include <absl/container/flat_hash_set.h>
@@ -659,6 +660,14 @@ void SideEffectAnalyzer::add_result(std::string key, SideEffectInfo info) {
     results_[std::move(key)] = std::move(info);
 }
 
+namespace {
+bool is_callable(const Symbol& symbol) {
+    return symbol.type == SymbolType::Function ||
+           symbol.type == SymbolType::Method ||
+           symbol.type == SymbolType::Constructor;
+}
+}  // namespace
+
 void SideEffectAnalyzer::populate_from_index(const MasterIndex& indexer) {
     const auto& ref = indexer.ref_tracker();
     auto rt_snap = ref.pin();
@@ -666,10 +675,7 @@ void SideEffectAnalyzer::populate_from_index(const MasterIndex& indexer) {
         std::string file_path = indexer.get_file_path(fid);
         for (const auto& es : rt_snap->get_file_enhanced_symbols(fid)) {
             if (!es) continue;
-            bool is_callable = es->symbol.type == SymbolType::Function ||
-                               es->symbol.type == SymbolType::Method ||
-                               es->symbol.type == SymbolType::Constructor;
-            if (!is_callable) continue;
+            if (!is_callable(es->symbol)) continue;
             // Bodiless declarations (interface method specs) have no effects
             // of their own; counting them inflated purity denominators.
             if (es->symbol.declaration_only) continue;
@@ -749,31 +755,48 @@ void SideEffectAnalyzer::propagate_transitive(const MasterIndex& indexer) {
     absl::flat_hash_map<SymbolID, SideEffectInfo*> by_symbol;
     by_symbol.reserve(results_.size());
     auto rt_snap = ref.pin();
-    // What a function literal without a name calls, the function that it is
-    // written in calls too.
-    absl::flat_hash_map<SymbolID, SymbolID> literal_owner;
+    // What a function literal without a name calls, the functions that it is
+    // written in call too, up to the nearest one with a name.
+    absl::flat_hash_map<SymbolID, std::vector<SymbolID>> owners_of;
     absl::flat_hash_map<SymbolID, std::vector<SymbolID>> literals_of;
     for (FileID fid : indexer.get_all_file_ids()) {
         std::string file_path = indexer.get_file_path(fid);
         const auto symbols = rt_snap->get_file_enhanced_symbols(fid);
-        bool has_literals = false;
+        std::vector<const EnhancedSymbol*> functions;
         for (const auto& es : symbols) {
             if (!es) continue;
-            has_literals |= es->symbol.name.empty();
             std::string key = make_result_key(file_path, es->symbol.line,
                                               es->symbol.column);
             auto it = results_.find(key);
-            if (it != results_.end()) by_symbol[es->id] = &it->second;
+            if (it == results_.end()) continue;
+            by_symbol[es->id] = &it->second;
+            if (is_callable(es->symbol)) functions.push_back(es.get());
         }
-        if (!has_literals) continue;
-        for (const auto& es : symbols) {
-            if (!es || !by_symbol.contains(es->id)) continue;
-            auto literals = ReferenceTracker::unnamed_functions_in(*rt_snap, *es);
-            if (literals.empty()) continue;
-            for (SymbolID literal : literals) {
-                literal_owner.emplace(literal, es->id);
+        const auto start = [](const EnhancedSymbol* es) {
+            return std::pair(es->symbol.line, es->symbol.column);
+        };
+        const auto end = [](const EnhancedSymbol* es) {
+            return std::pair(es->symbol.end_line, es->symbol.end_column);
+        };
+        std::sort(functions.begin(), functions.end(),
+                  [&](const auto* a, const auto* b) {
+                      return std::tuple(start(a), end(b), a->id) <
+                             std::tuple(start(b), end(a), b->id);
+                  });
+        std::vector<const EnhancedSymbol*> around;
+        for (const EnhancedSymbol* es : functions) {
+            while (!around.empty() && end(around.back()) < end(es)) {
+                around.pop_back();
             }
-            literals_of.emplace(es->id, std::move(literals));
+            if (es->symbol.name.empty()) {
+                for (auto outer = around.rbegin(); outer != around.rend();
+                     ++outer) {
+                    owners_of[es->id].push_back((*outer)->id);
+                    literals_of[(*outer)->id].push_back(es->id);
+                    if (!(*outer)->symbol.name.empty()) break;
+                }
+            }
+            around.push_back(es);
         }
     }
     const auto callers_of = [&](SymbolID callee) {
@@ -788,9 +811,9 @@ void SideEffectAnalyzer::propagate_transitive(const MasterIndex& indexer) {
                 }
             };
             add(call.source_symbol);
-            if (const auto owner = literal_owner.find(call.source_symbol);
-                owner != literal_owner.end()) {
-                add(owner->second);
+            if (const auto owners = owners_of.find(call.source_symbol);
+                owners != owners_of.end()) {
+                for (SymbolID owner : owners->second) add(owner);
             }
         }
         return callers;

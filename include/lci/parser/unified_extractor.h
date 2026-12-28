@@ -460,9 +460,9 @@ class UnifiedExtractor {
     // SideEffectAnalyzer per-function lifecycle. se_func_depth_ tracks function
     // nesting so effects in nested functions/closures are conservatively
     // attributed to the enclosing top-level function (the analyzer holds one
-    // function context at a time); nested_functions_ are those with a name,
-    // which get a result of their own afterwards, each with the analyzer's
-    // frame of names around it.
+    // function context at a time); nested_functions_ are those that are
+    // symbols, which get a result of their own afterwards, each with the
+    // analyzer's frame of names around it.
     SideEffectAnalyzer* side_effects_{};
     std::vector<std::pair<TSNode, int>> nested_functions_;
     int se_func_depth_{};
