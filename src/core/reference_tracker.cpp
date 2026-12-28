@@ -598,6 +598,8 @@ void ReferenceTracker::clear() {
     ref_name_ids_.clear();
     scope_chain_cache_.clear();
     file_resolution_meta_.clear();
+    field_types_by_file_.clear();
+    field_types_ = nullptr;
     // next_symbol_id_ is deliberately NOT reset: symbol ids must be
     // monotonic across generations for the same reason FileIDs are
     // (file_content_store.cpp). A client holding an encode_symbol_id
@@ -625,17 +627,14 @@ std::vector<EnhancedSymbol> ReferenceTracker::process_file(
     std::vector<EnhancedSymbol> enhanced;
     enhanced.reserve(symbols.size());
 
-    // Cross-file struct/class field-type table for field-access receiver
-    // resolution (e.App.Method(): App is a field of e's type).
-    for (const auto& ft : field_types) {
-        if (!ft.owner.empty() && !ft.field.empty() && !ft.type.empty())
-            field_types_[ft.owner][ft.field] = ft.type;
+    if (!field_types.empty()) {
+        field_types_by_file_[file_id].assign(field_types.begin(),
+                                             field_types.end());
+        field_types_ = nullptr;
+    } else if (field_types_by_file_.erase(file_id) != 0) {
+        field_types_ = nullptr;
     }
-
-    file_resolution_meta_[file_id] = FileResolutionMeta{
-        language_family_for_path(path), is_low_quality_path(attr_registry(), path),
-        dir_hash_of_path(path), dir_base_of_path(path),
-        file_stem_of_path(path)};
+    file_resolution_meta_[file_id] = resolution_meta(path);
 
     write_snapshot([&](Snapshot& s) {
         s.scopes_by_file[file_id].assign(scopes.begin(), scopes.end());
@@ -726,6 +725,93 @@ namespace {
 std::string derive_receiver_type(const EnhancedSymbol& es);
 }  // namespace
 
+ReferenceTracker::FileResolutionMeta ReferenceTracker::resolution_meta(
+    std::string_view path) const {
+    return {language_family_for_path(path),
+            is_low_quality_path(attr_registry(), path), dir_hash_of_path(path),
+            dir_base_of_path(path), file_stem_of_path(path)};
+}
+
+void ReferenceTracker::collect_field_types() {
+    if (field_types_ != nullptr) return;
+    std::vector<FileID> files;
+    files.reserve(field_types_by_file_.size());
+    for (const auto& [file, types] : field_types_by_file_) files.push_back(file);
+    std::sort(files.begin(), files.end());
+    auto all = std::make_shared<FieldTypes>();
+    for (const FileID file : files) {
+        for (const FieldType& of : field_types_by_file_.find(file)->second) {
+            if (!of.owner.empty() && !of.field.empty() && !of.type.empty()) {
+                (*all)[of.owner][of.field] = of.type;
+            }
+        }
+    }
+    field_types_ = std::move(all);
+}
+
+namespace {
+
+/// The symbols of a file say which folder it is in. ScopeInfo::full_path keeps
+/// the path that was parsed: nothing shows it or decides by it.
+void rename_folder_scope(SymbolStore& symbols, FileID file,
+                         const std::string& name) {
+    absl::flat_hash_map<const void*, ScopeChain> renamed;
+    for (SymbolID id : symbols.get_symbols_by_file(file)) {
+        const ScopeChain& chain = symbols.get(id)->scope_chain;
+        if (chain.empty() || chain.front().type != ScopeType::Folder) continue;
+        ScopeChain& now = renamed[chain.storage_key()];
+        if (now.empty()) {
+            auto scopes = std::make_shared<std::vector<ScopeInfo>>(
+                chain.begin(), chain.end());
+            scopes->front().name = name;
+            now = ScopeChain(std::move(scopes));
+        }
+        symbols.get_mutable(id)->scope_chain = now;
+    }
+}
+
+}  // namespace
+
+bool ReferenceTracker::copy_from(
+    const ReferenceTracker& other,
+    const std::function<std::string(FileID)>& path_of) {
+    std::lock_guard<std::mutex> lk(write_mu_);
+    import_resolver_ = other.import_resolver_;
+    import_data_.clear();
+    reference_cache_.clear();
+    scope_chain_cache_.clear();
+    ref_name_ids_ = other.ref_name_ids_;
+    field_types_by_file_ = other.field_types_by_file_;
+    field_types_ = other.field_types_;
+    file_resolution_meta_.clear();
+    file_resolution_meta_.reserve(other.file_resolution_meta_.size());
+    bool same_bindings = true;
+    std::vector<FileID> in_renamed_folder;
+    for (const auto& [file, meta] : other.file_resolution_meta_) {
+        const FileResolutionMeta& here = file_resolution_meta_[file] =
+            resolution_meta(path_of(file));
+        // The name of the checkout is the package of the Go files in it.
+        same_bindings &= here.low_quality == meta.low_quality &&
+                         (here.dir_base == meta.dir_base ||
+                          here.language_family != LangFamily::kGo);
+        if (here.dir_base != meta.dir_base) in_renamed_folder.push_back(file);
+    }
+    // Ids stay unique over the life of an index: see clear().
+    next_symbol_id_ = std::max(next_symbol_id_, other.next_symbol_id_);
+    next_ref_id_ = other.next_ref_id_;
+    auto copy = std::make_shared<Snapshot>(*other.load_snapshot());
+    for (FileID file : in_renamed_folder) {
+        rename_folder_scope(copy->symbols, file,
+                            file_resolution_meta_[file].dir_base);
+    }
+    if (staging_) {
+        staging_ = std::move(copy);
+    } else {
+        snapshot_.store(std::move(copy), std::memory_order_release);
+    }
+    return same_bindings;
+}
+
 void ReferenceTracker::apply_enrichment(
     std::span<const EnhancedSymbol> enriched) {
     if (enriched.empty()) return;
@@ -814,7 +900,11 @@ class RefsBySymbol {
 
 }  // namespace
 
-void ReferenceTracker::process_all_references() {
+void ReferenceTracker::rebind_all_references() { bind_references(true); }
+
+void ReferenceTracker::process_all_references() { bind_references(false); }
+
+void ReferenceTracker::bind_references(bool anew) {
     // Which path owns the clear (IDX-1). Inside a bulk window the queued
     // import data is the whole corpus (build_import_graph clears + rebuilds).
     // Outside one — the watch path / update_file reparse queues exactly the
@@ -828,6 +918,7 @@ void ReferenceTracker::process_all_references() {
         }
     }
     import_data_.clear();
+    collect_field_types();
 
     write_snapshot([&](Snapshot& s) {
         ExtendsByType extends;
@@ -872,6 +963,7 @@ void ReferenceTracker::process_all_references() {
                 ref.name_id < s.ref_names.size()
                     ? std::string_view(s.ref_names[ref.name_id])
                     : std::string_view{};
+            if (anew) ref.source_symbol = ref.target_symbol = 0;
             SymbolID source_id = ref.source_symbol;
             SymbolID target_id = ref.target_symbol;
 
@@ -932,6 +1024,7 @@ void ReferenceTracker::process_all_references() {
 
 void ReferenceTracker::remove_file(FileID file_id) {
     file_resolution_meta_.erase(file_id);
+    if (field_types_by_file_.erase(file_id) != 0) field_types_ = nullptr;
     write_snapshot([&](Snapshot& s) {
         auto file_syms = s.symbols.get_symbols_by_file(file_id);
         std::vector<SymbolID> ids(file_syms.begin(), file_syms.end());
@@ -1227,12 +1320,12 @@ bool ReferenceTracker::compute_is_exported(std::string_view path,
 
 uint32_t ReferenceTracker::intern_ref_name(Snapshot& s,
                                            std::string_view name) {
-    if (auto it = ref_name_ids_.find(name); it != ref_name_ids_.end()) {
+    if (const auto it = ref_name_ids_.find(name); it != ref_name_ids_.end()) {
         return it->second;
     }
     const auto id = static_cast<uint32_t>(s.ref_names.size());
     s.ref_names.emplace_back(name);
-    ref_name_ids_.emplace(std::string(name), id);
+    ref_name_ids_[name] = id;
     return id;
 }
 
@@ -1585,7 +1678,8 @@ SymbolID ReferenceTracker::resolve_reference_target(
         if (auto fdot = recv_type.rfind('.'); fdot != std::string_view::npos) {
             std::string owner(recv_type.substr(0, fdot));
             std::string field(recv_type.substr(fdot + 1));
-            if (auto oit = field_types_.find(owner); oit != field_types_.end()) {
+            if (auto oit = field_types_->find(owner);
+                oit != field_types_->end()) {
                 if (auto fit = oit->second.find(field);
                     fit != oit->second.end()) {
                     recv_type_holder = fit->second;

@@ -211,6 +211,9 @@ class SymbolLocationIndex {
     /// O(files^2) whole-map clone per index_file_symbols during a full index.
     void set_bulk_indexing(bool enabled);
 
+    /// Takes over what `other` holds, sharing it.
+    void copy_from(const SymbolLocationIndex& other);
+
   private:
     /// Immutable read-side state, swapped atomically (RCU).
     struct Snapshot {

@@ -14,6 +14,9 @@
 #include <exception>
 #include <filesystem>
 #include <fstream>
+#include <optional>
+#include <string_view>
+#include <thread>
 
 namespace lci {
 namespace {
@@ -275,7 +278,8 @@ bool MasterIndex::build_failed(std::string reason) {
     return false;
 }
 
-bool MasterIndex::index_directory(const std::string& root) {
+bool MasterIndex::index_directory(const std::string& root,
+                                  MasterIndex* sibling) {
     std::lock_guard<std::mutex> bulk_lock(bulk_mu_);
 
     // Clear-and-claim under stop_mu_: a concurrent `request_stop()` either
@@ -319,6 +323,14 @@ bool MasterIndex::index_directory(const std::string& root) {
     if (root.empty()) return build_failed("no directory to index");
     if (!std::filesystem::exists(root)) {
         return build_failed("the directory to index does not exist: " + root);
+    }
+
+    if (sibling != nullptr && index_from(*sibling)) {
+        indexing_time_ns_.store(
+            std::chrono::nanoseconds(std::chrono::steady_clock::now() - start)
+                .count(),
+            std::memory_order_release);
+        return true;
     }
 
     // Open the bulk window BEFORE touching any sub-index. Each sub-index
@@ -430,6 +442,7 @@ bool MasterIndex::index_directory(const std::string& root) {
     if (side_effect_staging_open && side_effect_sink_) {
         side_effect_sink_->commit_staging();
         side_effect_staging_open = false;
+        side_effects_missing_ = false;
     }
 
     // Publish the symbol-location index now: the pipeline has fully populated
@@ -526,6 +539,30 @@ bool MasterIndex::index_directory(const std::string& root) {
 
     // is_indexing_ is released by the unwind guard.
     return true;
+}
+
+void MasterIndex::record_missing_side_effects() {
+    std::lock_guard<std::mutex> bulk_lock(bulk_mu_);
+    if (!side_effects_missing_ || side_effect_sink_ == nullptr) return;
+    Pipeline pipeline(config_, file_service_, nullptr, nullptr, nullptr);
+    pipeline.set_side_effect_target(side_effect_sink_);
+    {
+        std::lock_guard<std::mutex> stop_lock(stop_mu_);
+        if (stop_requested()) return;
+        active_pipeline_ = &pipeline;
+    }
+    side_effect_sink_->begin_staging();
+    auto unwind = make_scope_exit([&] {
+        {
+            std::lock_guard<std::mutex> stop_lock(stop_mu_);
+            active_pipeline_ = nullptr;
+        }
+        if (side_effects_missing_) side_effect_sink_->abort_staging();
+    });
+    pipeline.scan_and_parse();
+    if (stop_requested()) return;
+    side_effect_sink_->commit_staging();
+    side_effects_missing_ = false;
 }
 
 void MasterIndex::set_post_parse_hook(std::function<void()> hook) {
@@ -875,8 +912,12 @@ namespace {
 bool read_file_bytes(const std::string& path, std::string& out) {
     std::ifstream in(path, std::ios::binary);
     if (!in) return false;
-    out.assign(std::istreambuf_iterator<char>(in),
-               std::istreambuf_iterator<char>());
+    try {
+        out.assign(std::istreambuf_iterator<char>(in),
+                   std::istreambuf_iterator<char>());
+    } catch (const std::ios_base::failure&) {
+        return false;  // libstdc++ throws when a read fails.
+    }
     return in.good() || in.eof();
 }
 }  // namespace
@@ -894,7 +935,24 @@ size_t MasterIndex::apply_file_changes(const FileChangeBatch& batch) {
 
     std::shared_ptr<FileSnapshot> work;
     bool parsed = false;
+    const size_t changed =
+        apply_file_changes_locked(batch, Unreadable::Keep, work, parsed);
+    if (parsed) ref_tracker_.process_all_references();
+
+    // The sub-indexes and the file snapshot publish as one commit.
+    staged.commit(std::move(work));
+    return changed;
+}
+
+size_t MasterIndex::apply_file_changes_locked(
+    const FileChangeBatch& batch, Unreadable unreadable,
+    std::shared_ptr<FileSnapshot>& work, bool& parsed) {
     size_t changed = 0;
+    auto could_not_read = [&](const std::string& path) {
+        if (unreadable == Unreadable::Remove && remove_file_locked(path, work)) {
+            ++changed;
+        }
+    };
     for (const auto& removed : batch.removed) {
         if (remove_file_locked(generic_path(removed), work)) ++changed;
     }
@@ -911,7 +969,8 @@ size_t MasterIndex::apply_file_changes(const FileChangeBatch& batch) {
         const auto size = regular ? std::filesystem::file_size(path, ec) : 0;
         std::error_code exists_ec;
         if (ec && (std::filesystem::exists(path, exists_ec) || exists_ec)) {
-            continue;  // there, but unreadable now
+            could_not_read(path);
+            continue;
         }
         if (size == 0 ||
             static_cast<int64_t>(size) > config_.index.max_file_size) {
@@ -927,7 +986,10 @@ size_t MasterIndex::apply_file_changes(const FileChangeBatch& batch) {
             if (remove_file_locked(path, work)) ++changed;
             continue;
         }
-        if (!read_file_bytes(path, bytes)) continue;
+        if (!read_file_bytes(path, bytes)) {
+            could_not_read(path);
+            continue;
+        }
         if (bytes == file_content_store_->get_content(id)) continue;
         if (binary_detector_.is_binary_by_magic_number(bytes)) {
             if (remove_file_locked(path, work)) ++changed;
@@ -935,11 +997,154 @@ size_t MasterIndex::apply_file_changes(const FileChangeBatch& batch) {
         }
         if (update_file_locked(path, bytes, work, parsed)) ++changed;
     }
-    if (parsed) ref_tracker_.process_all_references();
-
-    // The sub-indexes and the file snapshot publish as one commit.
-    staged.commit(std::move(work));
     return changed;
+}
+
+// -- From the index of another worktree ---------------------------------------
+
+namespace {
+/// The same file gives the same symbols, attributes and index entries.
+bool same_index_rules(const Config& a, const Config& b) {
+    return a.index == b.index && a.include == b.include &&
+           a.exclude == b.exclude && a.attribute_defs == b.attribute_defs &&
+           a.attributes == b.attributes;
+}
+}  // namespace
+
+std::optional<FileChangeBatch> MasterIndex::changes_from(
+    const FileSnapshot& work) const {
+    const FileScanner scanner(config_);
+    const ScanResult scan = scanner.scan();
+    if (!scan.error.empty()) return std::nullopt;
+
+    // Reading every file is most of the work here, and it shares nothing.
+    std::vector<char> differs(scan.tasks.size());
+    std::atomic<size_t> next{0};
+    auto compare = [&] {
+        std::string bytes;
+        for (size_t i;
+             !stop_requested() && (i = next.fetch_add(1)) < scan.tasks.size();) {
+            const std::string& path = scan.tasks[i].path;
+            const auto known = work.file_map.find(path);
+            const auto held =
+                known == work.file_map.end()
+                    ? nullptr
+                    : file_content_store_->get_file(known->second);
+            differs[i] = !held || !read_file_bytes(path, bytes) ||
+                         bytes != held->view();
+        }
+    };
+    {
+        const size_t helpers =
+            std::min<size_t>({std::thread::hardware_concurrency(), 8,
+                              scan.tasks.size() / 256});
+        std::vector<std::jthread> threads;
+        threads.reserve(helpers);
+        for (size_t i = 0; i < helpers; ++i) threads.emplace_back(compare);
+        compare();
+    }
+    if (stop_requested()) return std::nullopt;
+
+    FileChangeBatch changes;
+    absl::flat_hash_set<std::string_view> here;
+    here.reserve(scan.tasks.size());
+    for (size_t i = 0; i < scan.tasks.size(); ++i) {
+        here.insert(scan.tasks[i].path);
+        if (differs[i]) changes.indexed.push_back(scan.tasks[i].path);
+    }
+    for (const auto& [path, id] : work.file_map) {
+        if (!here.contains(path)) changes.removed.push_back(path);
+    }
+    // The order gives the new files their ids.
+    std::sort(changes.indexed.begin(), changes.indexed.end());
+    std::sort(changes.removed.begin(), changes.removed.end());
+    return changes;
+}
+
+bool MasterIndex::index_from(MasterIndex& sibling) {
+    // Only an empty index starts from another, and never from an empty one:
+    // so two of them cannot wait for each other's bulk_mu_.
+    if (file_count() != 0 || sibling.file_count() == 0 ||
+        !same_index_rules(config_, sibling.config_)) {
+        return false;
+    }
+    const std::filesystem::path root(config_.project.root);
+    auto path_here = [&](const std::string& path) {
+        return (root / sibling.relative_to_project_root(path)).generic_string();
+    };
+
+    const auto t_start = std::chrono::steady_clock::now();
+    // A save there is over soon. A build is not: this one is as fast.
+    std::unique_lock<std::mutex> their_writes(sibling.bulk_mu_,
+                                              std::defer_lock);
+    while (!their_writes.try_lock()) {
+        if (stop_requested() || sibling.is_indexing()) return false;
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    const auto theirs = sibling.load_snapshot();
+    if (sibling.incomplete() || theirs->file_count() == 0) return false;
+
+    std::lock_guard<std::mutex> snap_lock(snapshot_mu_);
+    StagedWrite staged(*this);
+    bool committed = false;
+    // Before the staging windows close: that publishes what is in them.
+    auto unwind = make_scope_exit([&] {
+        if (committed) return;
+        trigram_index_.clear();
+        ref_tracker_.clear();
+        postings_index_.clear();
+        symbol_location_index_.clear();
+    });
+    auto work = std::make_shared<FileSnapshot>();
+    work->file_map.reserve(theirs->file_map.size());
+    work->reverse_file_map.reserve(theirs->file_map.size());
+    for (const auto& [id, path] : theirs->reverse_file_map) {
+        std::string here = path_here(path);
+        work->file_map.emplace(here, id);
+        work->reverse_file_map.emplace(id, std::move(here));
+    }
+    work->file_attrs = theirs->file_attrs;
+    file_content_store_->copy_from(*sibling.file_content_store_, path_here);
+    trigram_index_.copy_from(sibling.trigram_index_);
+    postings_index_.copy_from(sibling.postings_index_);
+    symbol_location_index_.copy_from(sibling.symbol_location_index_);
+    const bool same_bindings =
+        ref_tracker_.copy_from(sibling.ref_tracker_, [&](FileID id) {
+            const auto it = work->reverse_file_map.find(id);
+            return it == work->reverse_file_map.end() ? std::string()
+                                                      : it->second;
+        });
+    their_writes.unlock();
+
+    const auto t_copied = std::chrono::steady_clock::now();
+    const auto changes = changes_from(*work);
+    const auto t_compared = std::chrono::steady_clock::now();
+    // One file at a time is slower than a build from scratch when there are
+    // many of them.
+    const bool much_in_common =
+        changes && (changes->indexed.size() + changes->removed.size()) * 10 <=
+                       work->file_map.size();
+    if (!much_in_common || stop_requested()) return false;
+    processed_files_.store(work->file_count(), std::memory_order_release);
+    bool parsed = false;
+    // What cannot be read here would stay with the sibling's text.
+    const size_t changed =
+        apply_file_changes_locked(*changes, Unreadable::Remove, work, parsed);
+    if (changed != 0 || !same_bindings) ref_tracker_.rebind_all_references();
+    total_files_.store(work->file_count(), std::memory_order_release);
+    side_effects_missing_ = true;
+    committed = true;
+    staged.commit(std::move(work));
+    auto ms = [](auto from, auto to) {
+        return std::chrono::duration<double, std::milli>(to - from).count();
+    };
+    std::fprintf(stderr,
+                 "lci: index stages: copy=%.1fms compare=%.1fms apply=%.1fms "
+                 "files=%d changed=%zu\n",
+                 ms(t_start, t_copied), ms(t_copied, t_compared),
+                 ms(t_compared, std::chrono::steady_clock::now()),
+                 file_count(), changes->indexed.size() + changes->removed.size());
+    return true;
 }
 
 // -- Lifecycle ----------------------------------------------------------------

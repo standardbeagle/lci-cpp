@@ -196,6 +196,9 @@ class TrigramIndex {
     /// Sets bulk indexing mode (skips cache during indexing).
     void set_bulk_indexing(bool enabled);
 
+    /// Takes over what `other` holds, sharing it.
+    void copy_from(const TrigramIndex& other);
+
   private:
     /// Immutable read-side state, swapped atomically (RCU). Readers load
     /// the shared_ptr once and operate on the frozen snapshot with zero

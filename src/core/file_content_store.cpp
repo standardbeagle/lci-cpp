@@ -545,6 +545,30 @@ std::vector<FileID> FileContentStore::batch_add_files(
     return ids;
 }
 
+void FileContentStore::copy_from(
+    const FileContentStore& other,
+    const std::function<std::string(const std::string&)>& path_of) {
+    std::lock_guard<std::mutex> lock(write_mu_);
+    const auto theirs = other.load_snapshot();
+    auto snap = std::make_shared<FileContentSnapshot>();
+    snap->entries.reserve(theirs->entries.size());
+    snap->access_order = theirs->access_order;
+    int64_t bytes = 0;
+    for (const auto& entry : theirs->entries) {
+        bytes += estimate_memory(*entry->content);
+        snap->entries.push_back(std::make_shared<FileContentSnapshot::Entry>(
+            FileContentSnapshot::Entry{entry->file_id, path_of(entry->path),
+                                       entry->content}));
+    }
+    snap->rebuild_indices();
+    current_memory_.store(bytes, std::memory_order_relaxed);
+    // Ids stay unique over the life of a store: see clear().
+    next_id_.store(std::max(next_id_.load(std::memory_order_relaxed),
+                            other.next_id_.load(std::memory_order_relaxed)),
+                   std::memory_order_relaxed);
+    snapshot_.store(std::move(snap), std::memory_order_release);
+}
+
 void FileContentStore::invalidate_file(const std::string& path) {
     std::lock_guard<std::mutex> write_lock(write_mu_);
 

@@ -500,6 +500,16 @@ int PostingsIndex::file_count() const {
                             snap->recent_positions.size());
 }
 
+void PostingsIndex::copy_from(const PostingsIndex& other) {
+    std::lock_guard<std::mutex> lk(write_mu_);
+    const auto theirs = other.load_snapshot();
+    if (staging_) {
+        staging_ = std::make_shared<Snapshot>(*theirs);
+    } else {
+        snapshot_.store(theirs, std::memory_order_release);
+    }
+}
+
 void PostingsIndex::clear() {
     write_snapshot([](Snapshot& snap) { snap = Snapshot{}; });
 }

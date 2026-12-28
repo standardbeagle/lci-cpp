@@ -147,7 +147,7 @@ class ImportResolver {
     void clear();
 
   private:
-    absl::flat_hash_map<FileID, std::vector<ImportBinding>> import_graph_;
+    CowMap<FileID, std::vector<ImportBinding>> import_graph_;
 
     std::vector<ImportBinding> extract_go_imports(std::string_view match) const;
     std::vector<ImportBinding> extract_php_imports(std::string_view line) const;
@@ -302,6 +302,9 @@ class PostingsIndex {
     /// Does the costly part of closing the window ahead of it, so that the
     /// close itself only swaps a pointer while readers wait.
     void fold_staged();
+
+    /// Takes over what `other` holds, sharing it.
+    void copy_from(const PostingsIndex& other);
 
   private:
     /// Immutable read-side state, swapped atomically (RCU). Readers load
@@ -506,6 +509,11 @@ class ReferenceTracker {
     ///     saved file), only those files' entries are replaced.
     void process_all_references();
 
+    /// The same after forgetting what each reference was bound to. A reference
+    /// keeps its binding otherwise, also when a file written since holds a
+    /// better match.
+    void rebind_all_references();
+
     /// Bindings recorded for `file_id` (empty when none). Read-side diagnostic
     /// view of the import graph. NOT safe against concurrent writers: it reads
     /// the graph without a lock or an RCU pin, so call it only when no index
@@ -582,6 +590,13 @@ class ReferenceTracker {
     /// of rebuilding the import graph from the queued files. For incremental
     /// batches such as MasterIndex::apply_file_changes.
     void set_staged_writes(bool enabled);
+
+    /// Takes over what `other` holds, sharing it, for an index whose files
+    /// carry the same ids; `path_of` gives their paths here. `other` must not
+    /// be written meanwhile. False when the paths could bind some reference
+    /// otherwise, so that rebind_all_references is due.
+    bool copy_from(const ReferenceTracker& other,
+                   const std::function<std::string(FileID)>& path_of);
 
     /// Applies parser-only metadata enrichment (complexity, signature, doc
     /// comment) to already-processed symbols. Replaces the old mutable
@@ -795,7 +810,7 @@ class ReferenceTracker {
     absl::flat_hash_map<std::pair<FileID, uint64_t>, SymbolID>
         reference_cache_;
     /// Writer-side intern table for Snapshot::ref_names (name -> pool id).
-    absl::flat_hash_map<std::string, uint32_t> ref_name_ids_;
+    CowMap<std::string, uint32_t> ref_name_ids_;
     absl::flat_hash_map<uint64_t, ScopeChainCacheEntry> scope_chain_cache_;  // hash-cons table
     const PathAttrRegistry* attr_registry_{&PathAttrRegistry::builtin()};
 
@@ -817,13 +832,19 @@ class ReferenceTracker {
         /// may name the defining file — matched against this stem.
         std::string stem;
     };
+    FileResolutionMeta resolution_meta(std::string_view path) const;
     absl::flat_hash_map<FileID, FileResolutionMeta> file_resolution_meta_;
-    // owner type -> field name -> bare field type (cross-file), for
-    // field-access receiver resolution (e.App.Method(): App is a field of
-    // e's type). Guarded by the snapshot write path.
-    absl::flat_hash_map<std::string,
-                        absl::flat_hash_map<std::string, std::string>>
-        field_types_;
+    /// The struct and class fields each file declares.
+    CowMap<FileID, std::vector<FieldType>> field_types_by_file_;
+    /// owner type -> field name -> bare field type, over all files, for
+    /// field-access receiver resolution (e.App.Method(): App is a field of
+    /// e's type). Null after a file's fields changed, until the next pass.
+    using FieldTypes =
+        absl::flat_hash_map<std::string,
+                            absl::flat_hash_map<std::string, std::string>>;
+    std::shared_ptr<const FieldTypes> field_types_;
+    void collect_field_types();
+    void bind_references(bool anew);
 
     SymbolID next_symbol_id_{1};
     uint64_t next_ref_id_{1};
