@@ -22,6 +22,7 @@ std::shared_ptr<CommitIndex> CommitIndexes::at(const std::string& ref,
         error = "the project root is in no git repository";
         return nullptr;
     }
+    git.forbid_downloads();
     std::string commit;
     if (!git.get_commit_hash(ref + "^{commit}", commit)) {
         error = "git knows no commit " + ref;
@@ -133,8 +134,12 @@ std::shared_ptr<CommitIndex> CommitIndexes::at_fork(const std::string& base,
     git::Provider git;
     std::string commit;
     if (!git::is_safe_ref(base) || !git::is_safe_ref(head) ||
-        !git::Provider::create(live_.config().project.root, git) ||
-        !git.run_git({"merge-base", base, head}, commit)) {
+        !git::Provider::create(live_.config().project.root, git)) {
+        error = "git knows no common ancestor of " + base + " and " + head;
+        return nullptr;
+    }
+    git.forbid_downloads();
+    if (!git.run_git({"merge-base", base, head}, commit)) {
         error = "git knows no common ancestor of " + base + " and " + head;
         return nullptr;
     }

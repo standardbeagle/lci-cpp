@@ -54,8 +54,18 @@ bool Provider::run_git(const std::vector<std::string>& args,
     // and terminated with `--` at each call site — argv exec stops SHELL
     // injection, not GIT option injection.
     std::vector<std::string> argv;
-    argv.reserve(args.size() + 1);
+    argv.reserve(args.size() + 13);
     argv.emplace_back("git");
+    if (!downloads_) {
+        // The general rule gives way to one that the user set for a protocol.
+        for (const char* rule :
+             {"protocol.allow=never", "protocol.file.allow=never",
+              "protocol.git.allow=never", "protocol.http.allow=never",
+              "protocol.https.allow=never", "protocol.ssh.allow=never"}) {
+            argv.emplace_back("-c");
+            argv.emplace_back(rule);
+        }
+    }
     argv.insert(argv.end(), args.begin(), args.end());
     return subprocess::run_capture(argv, repo_root_, out, limits);
 }

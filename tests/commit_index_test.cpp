@@ -21,12 +21,14 @@
 #include <lci/config.h>
 #include <lci/core/line_endings.h>
 #include <lci/core/subprocess.h>
+#include <lci/git/provider.h>
 #include <lci/indexing/master_index.h>
 #include <lci/search/search_engine.h>
 #include <lci/server/client.h>
 #include <lci/server/server.h>
 
 #include "../src/server/commit_indexes.h"
+#include "lci_binary.h"
 #include "test_socket.h"
 #include "unique_temp.h"
 
@@ -214,6 +216,55 @@ TEST_F(CommitIndexTest, ARefThatIsNoCommitIsAnError) {
     EXPECT_NE(show("Move", "--output=x").find("git knows no commit"), npos);
     EXPECT_FALSE(fs::exists(repo_ / "x^{commit}"));
     EXPECT_FALSE(fs::exists(repo_ / "x"));
+}
+
+TEST_F(CommitIndexTest, AnEmptyRefDoesNotReadTheDisk) {
+    ASSERT_NO_FATAL_FAILURE(serve("app"));
+    httplib::Client raw = test::make_test_http_client(address_);
+    for (const auto& [path, body] : std::vector<std::pair<const char*, json>>{
+             {"/show", {{"targets", {"Move"}}, {"at", ""}}},
+             {"/search", {{"pattern", "Move"}, {"at", ""}}},
+             {"/browse-file", {{"file", "move.go"}, {"at", ""}}}}) {
+        const auto answer = raw.Post(path, body.dump(), "application/json");
+        ASSERT_TRUE(answer) << path;
+        EXPECT_EQ(answer->status, 400) << path << answer->body;
+    }
+    std::string out;
+    const std::string lci = test::lci_binary_path().string();
+    for (const char* verb : {"show", "browse", "search"}) {
+        EXPECT_FALSE(subprocess::run_capture(
+            {lci, verb, "Move", "--at", "", "-r", repo_.string()}, "", out))
+            << verb;
+        EXPECT_EQ(out.find("not_yet_in"), npos) << out;
+    }
+}
+
+TEST(CommitClientTest, AnAnswerThatNamesNoCommitIsAnError) {
+    // As a server answers that does not know `at`.
+    httplib::Server old;
+    old.Post("/show", [](const httplib::Request&, httplib::Response& res) {
+        res.set_content(R"({"text": "of the disk", "not_found": []})",
+                        "application/json");
+    });
+    const std::string address = test::next_test_server_address();
+#ifdef _WIN32
+    ASSERT_TRUE(old.bind_to_port(
+        "127.0.0.1", std::stoi(address.substr(address.rfind(':') + 1))));
+#else
+    old.set_address_family(AF_UNIX);
+    ASSERT_TRUE(old.bind_to_port(address, 80));
+#endif
+    std::thread serving([&] { old.listen_after_bind(); });
+    old.wait_until_ready();
+    Client client(address);
+    std::string error;
+    EXPECT_TRUE(client.show({"Move"}, 200, "", error)) << error;
+    EXPECT_FALSE(client.show({"Move"}, 200, "main", error));
+    EXPECT_NE(error.find("older build"), npos) << error;
+    old.stop();
+    serving.join();
+    std::error_code ec;
+    fs::remove(address, ec);
 }
 
 TEST_F(CommitIndexTest, AMovedBranchIsReadAnew) {
@@ -449,9 +500,38 @@ TEST_F(CommitIndexTest, APartialCloneThatLacksFilesIsAnError) {
         {"git", "clone", "-q", "--filter=blob:none", url, part.string()}, "",
         out));
     repo_ = part;
+    git({"config", "protocol.file.allow", "always"});
     ASSERT_NO_FATAL_FAILURE(serve("app"));
     EXPECT_NE(show("Move", "one").find("partial clone"), npos);
     EXPECT_NE(show("Move", "two").find("new_way"), npos);
+
+    // A commit that came later: naming it must not make git download it.
+    repo_ = whole;
+    git({"config", "uploadpack.allowAnySHA1InWant", "true"});
+    write("app/new.go", "package app\n\nfunc Later() {\n}\n");
+    git({"add", "-A", "."});
+    commit("third");
+    ASSERT_TRUE(subprocess::run_capture({"git", "rev-parse", "HEAD"},
+                                        whole.string(), out));
+    const std::string later = out.substr(0, out.find('\n'));
+    repo_ = part;
+    const std::vector<std::string> objects{
+        "git", "-c", "protocol.allow=never", "cat-file",
+        "--batch-all-objects", "--batch-check=%(objectname)"};
+    std::string before;
+    ASSERT_TRUE(subprocess::run_capture(objects, part.string(), before));
+    EXPECT_NE(show("Later", later).find("git knows no commit"), npos);
+    EXPECT_NE(changed("two..." + later).dump().find("no common ancestor"),
+              npos);
+    ASSERT_TRUE(subprocess::run_capture(objects, part.string(), out));
+    EXPECT_EQ(out, before);
+
+    // The analysis of changes still gets what it lacks, as git does.
+    git({"config", "--unset", "protocol.file.allow"});
+    git::Provider provider;
+    ASSERT_TRUE(git::Provider::create(part.string(), provider));
+    ASSERT_TRUE(provider.get_file_content("one", "app/move.go", out));
+    EXPECT_NE(out.find("old_way"), npos);
     std::error_code ec;
     fs::remove_all(whole, ec);
 }

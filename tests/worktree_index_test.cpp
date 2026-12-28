@@ -104,6 +104,8 @@ class WorktreeIndexTest : public ::testing::Test {
             for (const auto& s : symbols->get_file_enhanced_symbols(id)) {
                 std::string line = place(*s) + " in";
                 for (const auto& scope : s->scope_chain) line += " " + scope.name;
+                line += " refs " + std::to_string(s->incoming_ref_count) + "/" +
+                        std::to_string(s->outgoing_ref_count);
                 line += " <-";
                 std::set<std::string> callers;
                 for (SymbolID caller :

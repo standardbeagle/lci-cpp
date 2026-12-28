@@ -149,6 +149,13 @@ class Client {
                                             const nlohmann::json& body,
                                             std::string& error);
 
+    /// post_json for a request about the commit `at`; empty is the disk. An
+    /// answer that names no commit is an error then: it is that of the disk.
+    std::optional<nlohmann::json> post_at(const std::string& path,
+                                          nlohmann::json body,
+                                          const std::string& at,
+                                          std::string& error);
+
     /// GET request returning parsed JSON.
     std::optional<nlohmann::json> get_json(const std::string& path,
                                            std::string& error);

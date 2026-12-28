@@ -131,6 +131,8 @@ class MasterIndex {
     /// it on entry. If no run is active, marks the next run to abort
     /// at its earliest checkpoint.
     void request_stop();
+    /// Takes back a stop that was meant for a run that is over.
+    void forget_stop();
 
     /// Returns true if cancellation has been requested for the current or
     /// most recent indexing run. Cleared at the start of the next run.

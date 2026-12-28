@@ -352,6 +352,23 @@ TEST(ReferenceTrackerTest, Clear) {
     EXPECT_TRUE(rt.pin()->find_symbols_by_name("Foo").empty());
 }
 
+// A build that failed between the two calls of set_counts_wait is cleared.
+TEST(ReferenceTrackerTest, ClearEndsTheWaitForCounts) {
+    ReferenceTracker rt;
+    const std::vector<Symbol> foo = {
+        make_sym("Foo", SymbolType::Function, 1, 1, 10)};
+    const std::vector<Symbol> bar = {
+        make_sym("Bar", SymbolType::Function, 2, 1, 10)};
+    rt.set_counts_wait(true);
+    rt.clear();
+    rt.process_file(1, "a.go", foo, {}, {});
+    rt.process_file(2, "b.go", bar, {}, {});
+    rt.process_all_references();
+    ASSERT_EQ(rt.get_reference_stats().total_symbols, 2);
+    rt.remove_file(2);
+    EXPECT_EQ(rt.get_reference_stats().total_symbols, 1);
+}
+
 // ---------------------------------------------------------------------------
 // Type relationships
 // ---------------------------------------------------------------------------

@@ -605,6 +605,10 @@ void MasterIndex::request_stop() {
     }
 }
 
+void MasterIndex::forget_stop() {
+    stop_requested_.store(false, std::memory_order_release);
+}
+
 bool MasterIndex::has_active_pipeline() const {
     std::lock_guard<std::mutex> stop_lock(stop_mu_);
     return active_pipeline_ != nullptr;
@@ -1157,7 +1161,9 @@ bool MasterIndex::index_from(MasterIndex& sibling, const MakeTrue& make_true) {
 
     const auto t_copied = std::chrono::steady_clock::now();
     processed_files_.store(work->file_count(), std::memory_order_release);
+    ref_tracker_.set_counts_wait(true);
     const std::optional<size_t> changed = make_true(work);
+    ref_tracker_.set_counts_wait(false);
     if (!changed || stop_requested()) return false;
     const auto t_applied = std::chrono::steady_clock::now();
     if (*changed != 0 || !same_bindings) ref_tracker_.rebind_all_references();
@@ -1239,6 +1245,7 @@ bool MasterIndex::index_contents(
             }
             std::sort(gone.begin(), gone.end());
             for (const auto& path : gone) {
+                if (stop_requested()) return std::nullopt;
                 if (remove_file_locked(path, work)) ++changed;
             }
             return changed;

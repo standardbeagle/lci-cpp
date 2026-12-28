@@ -429,12 +429,15 @@ class IndexServer {
 
     /// This server is one of several in its process: whoever holds them keeps
     /// the process within its memory, a forced /shutdown ends the process only
-    /// if this server's own teardown hangs, and for eviction the servers of a
+    /// if this server's own teardown hangs while `running`, how many of them
+    /// are not being stopped, is zero, and for eviction the servers of a
     /// process count as one. Set before start().
-    void share_process() { shares_process_ = true; }
+    void share_process(std::shared_ptr<const std::atomic<int>> running) {
+        others_running_ = std::move(running);
+    }
 
-    /// Keeps few worker threads while idle and starts more, up to the usual
-    /// number, as requests come in. Set before start().
+    /// Starts with few worker threads and adds one, up to the usual number,
+    /// when a request finds none free; they stay. Set before start().
     void idle_with_few_workers() { few_idle_workers_ = true; }
 
     /// Installs the handler of POST /worktree: it gets the request body, has
@@ -665,7 +668,7 @@ class IndexServer {
     // POST /mcp dispatcher (see set_mcp_dispatcher). Set before start().
     std::function<std::string(const std::string&)> mcp_dispatcher_;
 
-    bool shares_process_{false};
+    std::shared_ptr<const std::atomic<int>> others_running_;  // see share_process
     bool few_idle_workers_{false};
     std::function<std::string(const std::string&)> worktree_adder_;
     std::function<std::shared_ptr<MasterIndex>()> sibling_index_;
