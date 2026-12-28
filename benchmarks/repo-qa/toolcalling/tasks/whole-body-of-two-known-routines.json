@@ -9,7 +9,7 @@
     "browse_file"
   ],
   "control": false,
-  "prompt": "I know the names of two routines. Give me the entire source of both, comments above them included, with the line numbers they have in their files, so that I can edit them.",
+  "prompt": "I know the names of two routines. Give me the entire source of both, comments above them included, and say which lines of their files they take up, so that I can edit them.",
   "rationale": "Whole bodies of named functions as text is this tool's contract. inspect_symbol and get_context return metadata with an excerpt of a few lines, and browse_file lists what a file declares without any bodies.",
   "answer_key_evidence": "the whole code of each target as plain text under its file and lines, doc comment included"
 }
