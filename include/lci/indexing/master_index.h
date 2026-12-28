@@ -108,7 +108,13 @@ class MasterIndex {
     /// Indexes all files in a directory tree using the pipeline.
     /// Blocks until indexing completes. Returns false if already indexing, or
     /// if the run was refused or cancelled; build_error() then says why.
-    bool index_directory(const std::string& root);
+    ///
+    /// `sibling` is the index of another worktree of the same repository. An
+    /// empty index starts from what that one holds, sharing it, and reads in
+    /// only the files whose bytes differ here. It builds from scratch all the
+    /// same when the two have other index rules or too little in common.
+    bool index_directory(const std::string& root,
+                         MasterIndex* sibling = nullptr);
 
     /// Why the last index_directory() call returned false.
     std::string build_error() const;
@@ -125,6 +131,8 @@ class MasterIndex {
     /// it on entry. If no run is active, marks the next run to abort
     /// at its earliest checkpoint.
     void request_stop();
+    /// Takes back a stop that was meant for a run that is over.
+    void forget_stop();
 
     /// Returns true if cancellation has been requested for the current or
     /// most recent indexing run. Cleared at the start of the next run.
@@ -289,6 +297,10 @@ class MasterIndex {
         side_effect_sink_ = analyzer;
     }
 
+    /// Fills the sink for an index that was built from a sibling's: that build
+    /// extracts nothing. Parses every file, once; nothing for other indexes.
+    void record_missing_side_effects();
+
     /// Runs `fn` holding bulk_mu_, so it can overlap neither an
     /// index_directory run (its whole clear->commit window) nor an
     /// incremental index_file/update_file/remove_file. For writers that live
@@ -448,6 +460,21 @@ class MasterIndex {
     FileSnapshot& draft_snapshot(std::shared_ptr<FileSnapshot>& work) const;
     FileID draft_lookup(const std::shared_ptr<FileSnapshot>& work,
                         const std::string& path) const;
+    /// What becomes of an indexed file that is there but cannot be read: its
+    /// last own text stays, a copied one does not.
+    enum class Unreadable { Keep, Remove };
+    size_t apply_file_changes_locked(const FileChangeBatch& batch,
+                                     Unreadable unreadable,
+                                     std::shared_ptr<FileSnapshot>& work,
+                                     bool& parsed);
+
+    /// index_directory from a sibling. Caller holds bulk_mu_. False when it
+    /// left the index empty, for a build from scratch.
+    bool index_from(MasterIndex& sibling);
+    /// The files to write into `work`, a copy of a sibling's file map under
+    /// this root, for it to be true of the files here.
+    std::optional<FileChangeBatch> changes_from(const FileSnapshot& work) const;
+
     /// Opens/closes the sub-indexes' staging windows for apply_file_changes.
     void set_write_staging(bool enabled);
 
@@ -484,6 +511,7 @@ class MasterIndex {
     std::atomic<bool> stop_requested_{false};
     Pipeline* active_pipeline_{nullptr};
     SideEffectAnalyzer* side_effect_sink_{nullptr};
+    bool side_effects_missing_{false};  // Guarded by bulk_mu_.
     std::function<void()> post_parse_hook_;
     std::function<void(BuildStep)> build_step_hook_;
     mutable std::mutex stop_mu_;

@@ -370,6 +370,16 @@ void TrigramIndex::mutate_snapshot(Fn&& fn) {
     snapshot_.store(std::move(next), std::memory_order_release);
 }
 
+void TrigramIndex::copy_from(const TrigramIndex& other) {
+    std::lock_guard<std::mutex> lk(write_mu_);
+    const auto theirs = other.load_snapshot();
+    if (staging_) {
+        staging_ = std::make_shared<Snapshot>(*theirs);
+    } else {
+        snapshot_.store(theirs, std::memory_order_release);
+    }
+}
+
 void TrigramIndex::clear() {
     mutate_snapshot([](Snapshot& snap) {
         snap.ascii_trigrams.clear();

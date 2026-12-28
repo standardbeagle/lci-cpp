@@ -4,10 +4,12 @@
 
 #include <iterator>
 #include <map>
+#include <memory>
 #include <new>
 #include <random>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <vector>
 
 namespace lci {
@@ -70,6 +72,38 @@ TEST(CowMapTest, TheOriginalCanStillBeWritten) {
     const CowMap<int, int> copy = original;
     original[1] = 2;
     EXPECT_EQ(copy.find(1)->second, 1);
+}
+
+TEST(CowMapTest, TheOriginalLeavesAloneWhatACopyMayStillRead) {
+    CowMap<int, std::string> map;
+    for (int i = 0; i < 400; ++i) map[i] = "before";
+    // Under the thread sanitizer: the copy is read and dropped in another
+    // thread while the original writes every chunk, and grows.
+    for (int round = 0; round < 20; ++round) {
+        auto copy = std::make_unique<CowMap<int, std::string>>(map);
+        const std::string expected = copy->find(0)->second;
+        std::thread reader([copy = std::move(copy), &expected] {
+            for (const auto& [key, value] : *copy) {
+                if (key < 400) EXPECT_EQ(value, expected);
+            }
+        });
+        for (int pass = 0; pass < 5; ++pass) {
+            for (int i = 0; i < 400; ++i) map[i] = "round " + std::to_string(round);
+            for (int i = 0; i < 200; ++i) map[1000 + 200 * round + i] = "grown";
+        }
+        reader.join();
+    }
+}
+
+TEST(CowMapTest, WritesWhatItAloneHoldsInPlace) {
+    CowMap<int, int> map;
+    for (int i = 0; i < 400; ++i) map[i] = i;
+    const int* const value = &map.find(7)->second;
+    map[7] = 8;
+    EXPECT_EQ(&map.find(7)->second, value);
+    CowMap<int, int> moved = std::move(map);
+    moved[7] = 9;
+    EXPECT_EQ(&moved.find(7)->second, value);
 }
 
 TEST(CowMapTest, FindsAStringByItsView) {

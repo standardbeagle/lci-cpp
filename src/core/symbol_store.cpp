@@ -442,6 +442,16 @@ void SymbolLocationIndex::remove_file(FileID file_id) {
     write_snapshot([&](Snapshot& s) { s.locations.erase(file_id); });
 }
 
+void SymbolLocationIndex::copy_from(const SymbolLocationIndex& other) {
+    std::lock_guard<std::mutex> lk(write_mu_);
+    const auto theirs = other.load_snapshot();
+    if (staging_) {
+        staging_ = std::make_shared<Snapshot>(*theirs);
+    } else {
+        snapshot_.store(theirs, std::memory_order_release);
+    }
+}
+
 void SymbolLocationIndex::clear() {
     std::lock_guard<std::mutex> lk(write_mu_);
     if (staging_) {

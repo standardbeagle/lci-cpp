@@ -70,6 +70,7 @@ additionally accept `GET` with no body. Responses are `application/json`.
 | `POST /browse-file` | Symbol outline for a file. With `"if_content_hash"` (XXH64 of the content, 16 hex digits) it answers with an error when the index holds other content, and else repeats the hash as `content_hash` |
 | `POST /show` | Whole code of functions and types (`lci show`): `{"targets": ["Name", "a.go:10-40"], "max_lines": 200}` answers `{"text", "not_found"}` |
 | `POST /callers` | Resolved call sites for a symbol |
+| `POST /worktree` | Has the server's process serve another worktree of the same repository on a socket of its own: `{"root": "/abs/path"}`, optional `config`, `include`, `exclude` as the CLI flags; `409` with the reason if it does not, `501` where a process serves one root only (Windows, `lci mcp` in-process) |
 | `POST /mcp` | Generic MCP JSON-RPC bridge (`lci mcp` forwards stdio frames here so bridged clients share this server's warmed index); `501` if this server has no MCP hosting enabled |
 | `GET /ping` | Liveness check, no body |
 | `GET /status` | Server status, no body |
@@ -118,11 +119,14 @@ On Windows, the same request goes over the loopback TCP port instead of
 A standalone server bounds its own lifetime under a `server` block in
 `.lci.kdl`: `idle_timeout_sec` (default `1800`) exits it after that long with
 no real request (`/ping` doesn't count); `max_instances` (default `8`) makes
-a starting server ask the least-recently-active servers beyond that cap to
-stop; `max_rss_mb` (default `4096`) is a self-cap — the server sheds cache
+a starting server ask the least-recently-active server processes beyond that
+cap to stop; `max_rss_mb` (default `4096`) is a self-cap — the server sheds cache
 and, if still over, exits rather than grow past that RSS (`0` disables); and
 independent of all three, a server always exits within about 500 ms of its
-indexed root being deleted. `lci shutdown` / `lci servers` read the instance
+indexed root being deleted. The worktrees of one repository share a process
+(not on Windows): there each worktree still idles out, is shut down and
+disappears by itself, and over the RSS cap the process stops serving the
+worktree used longest ago. `lci shutdown` / `lci servers` read the instance
 registry these policies publish into. The index server embedded in `lci mcp`
 registers there too, but with its idle timeout disabled — the MCP client
 owns that process's lifetime.

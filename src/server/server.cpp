@@ -33,6 +33,8 @@
 #include <lci/server/request_decode.h>
 #include <lci/version.h>
 
+#include "worker_pool.h"
+
 
 #ifdef _WIN32
 #include <windows.h>
@@ -281,6 +283,15 @@ std::string get_socket_path_for_root(const std::string& root) {
     std::snprintf(buf, sizeof(buf), "lci-%u-%08x.sock", uid, hash);
     return (std::filesystem::path(user_runtime_dir()) / buf).string();
 #endif
+}
+
+long own_memory_mb(int cap_mb) {
+#if defined(__GLIBC__)
+    if (read_own_rss_mb() > cap_mb) malloc_trim(0);
+#else
+    (void)cap_mb;
+#endif
+    return read_own_rss_mb();
 }
 
 // -- Build ID -----------------------------------------------------------------
@@ -719,10 +730,10 @@ bool IndexServer::start() {
         !engine_published()) {
         set_index_error({});  // A restart builds again.
         indexing_active_.store(true, std::memory_order_release);
-        swap_indexing_thread([this] {
+        swap_indexing_thread([this, delay = debug_index_delay()] {
             std::string error;
             const bool indexed = run_build(
-                [this] {
+                [this, delay] {
                     // Watch first, then scan: an edit made while the build
                     // runs is queued now and applied once the build has
                     // published.
@@ -733,14 +744,22 @@ bool IndexServer::start() {
                     // demand. Waits in short steps so shutdown and
                     // cancellation stay prompt.
                     const auto delay_end =
-                        std::chrono::steady_clock::now() + debug_index_delay();
+                        std::chrono::steady_clock::now() + delay;
                     while (std::chrono::steady_clock::now() < delay_end &&
                            running_.load(std::memory_order_acquire) &&
                            !indexer_->stop_requested()) {
                         std::this_thread::sleep_for(
                             std::chrono::milliseconds(50));
                     }
-                    return indexer_->index_directory(config_.project.root);
+                    const auto sibling =
+                        sibling_index_ ? sibling_index_() : nullptr;
+                    // The build forgets a stop from before it.
+                    if (!running_.load(std::memory_order_acquire) ||
+                        indexer_->stop_requested()) {
+                        return false;
+                    }
+                    return indexer_->index_directory(config_.project.root,
+                                                     sibling.get());
                 },
                 error);
 
@@ -1008,7 +1027,8 @@ bool IndexServer::shutdown_locked() {
         try {
             std::ifstream in(registry_path_);
             const auto entry = nlohmann::json::parse(in);
-            ours = entry.value("pid", uint32_t{0}) == current_process_id();
+            ours = entry.value("pid", uint32_t{0}) == current_process_id() &&
+                   entry.value("server", uint64_t{0}) == serial_;
         } catch (const nlohmann::json::exception&) {
             // Unreadable entry is litter regardless of owner.
         }
@@ -1025,6 +1045,7 @@ bool IndexServer::shutdown_locked() {
         shutdown_requested_ = true;
     }
     shutdown_cv_.notify_all();
+    torn_down_->store(true, std::memory_order_release);
 
     return true;
 }
@@ -1074,6 +1095,7 @@ void IndexServer::swap_indexing_thread(std::function<void()> body) {
         indexing_thread_.join();
     }
     if (!body || !running_.load(std::memory_order_acquire)) return;
+    if (indexer_ != nullptr) indexer_->forget_stop();
     // The prior run may have reported its failure after the caller said that a
     // build runs: that is not the new one's.
     {
@@ -1168,8 +1190,10 @@ bool IndexServer::write_registry_file() {
         return false;
     }
     nlohmann::json entry{{"pid", current_process_id()},
+                         {"server", serial_},
                          {"address", socket_path()},
                          {"root", config_.project.root}};
+    if (others_running_ != nullptr) entry["shares_process"] = true;
     // Write-then-rename so peers scanning the registry never read a torn
     // entry, through an exclusive temp file so a planted symlink is never
     // written through.
@@ -1193,14 +1217,33 @@ void IndexServer::evict_excess_peers() {
     // Least-recently-active first, so the eviction victims are the prefix.
     auto live = list_server_instances(registry_dir_, registry_path_);
 
-    // This server counts against the cap too (+1).
-    const int excess = static_cast<int>(live.size()) + 1 - max_instances;
-    if (excess <= 0) {
-        return;
+    // What counts is processes: the servers of one share their index. A
+    // process is as recent as the last used of its servers.
+    std::vector<std::vector<ServerInstance>> processes;
+    for (auto last = live.rbegin(); last != live.rend(); ++last) {
+        if (last->shares_process && others_running_ != nullptr &&
+            last->pid == current_process_id()) {
+            continue;
+        }
+        const auto same = std::find_if(
+            processes.begin(), processes.end(), [&](const auto& servers) {
+                return last->shares_process && servers[0].shares_process &&
+                       servers[0].pid == last->pid;
+            });
+        if (same != processes.end()) {
+            same->push_back(*last);
+        } else {
+            processes.push_back({*last});
+        }
     }
-    for (int i = 0; i < excess && i < static_cast<int>(live.size()); ++i) {
-        std::string err;
-        Client(live[i].address).shutdown(false, err);
+
+    // This one counts against the cap too.
+    for (size_t kept = static_cast<size_t>(max_instances) - 1;
+         kept < processes.size(); ++kept) {
+        for (const ServerInstance& victim : processes[kept]) {
+            std::string err;
+            Client(victim.address).shutdown(false, err);
+        }
         // The victim removes its own registry entry on shutdown. Eviction
         // runs only at server startup (reaper_loop's first act), so a victim
         // that ignores the request keeps its slot until some FUTURE server
@@ -1252,6 +1295,7 @@ ServerInstance registered_instance(const std::string& dir,
         if (entry.value("address", "") != address) return inst;
         inst.root = entry.value("root", "");
         inst.pid = entry.value("pid", uint32_t{0});
+        inst.shares_process = entry.value("shares_process", false);
         inst.entry_path = path;
     } catch (const nlohmann::json::exception&) {
         // Garbage in the entry: the address is still known.
@@ -1333,6 +1377,7 @@ std::vector<ServerInstance> list_server_instances(
             inst.address = entry.value("address", "");
             inst.root = entry.value("root", "");
             inst.pid = entry.value("pid", uint32_t{0});
+            inst.shares_process = entry.value("shares_process", false);
         } catch (const nlohmann::json::exception&) {
             // Torn/garbage entry: unreadable means unpingable, drop it.
         }
@@ -1468,7 +1513,7 @@ void IndexServer::reaper_loop() {
         // makes content alone at 50% of cap the whole ceiling, which is
         // arguably too tight for index+transients. Recommend 4096 stand until
         // a real corpus is measured against it.
-        if (config_.server.max_rss_mb > 0) {
+        if (config_.server.max_rss_mb > 0 && others_running_ == nullptr) {
             const long rss_mb = read_own_rss_mb();
             if (rss_mb > config_.server.max_rss_mb) {
 #if defined(__GLIBC__)
@@ -1547,12 +1592,12 @@ void IndexServer::register_handlers() {
     // in server.h. The /mcp handler parks its worker on the warmup latch for
     // the whole initial index; the default pool (8 workers, unbounded queue)
     // mutes /ping and /shutdown under >=8 concurrent bridge calls.
-    svr_.new_task_queue = [] {
-        // base == max: a fixed pool. httplib >= 0.4x takes (base, max, queue)
-        // and throws when max < base, so the queue cap must be the third arg.
+    svr_.new_task_queue = [few = few_idle_workers_] {
         const size_t workers = std::max<size_t>(
             std::thread::hardware_concurrency(), kMinServerWorkerThreads);
-        return new httplib::ThreadPool(workers, workers, kMaxQueuedRequests);
+        constexpr size_t kFewWorkers = 2;
+        return new WorkerPool(few ? kFewWorkers : workers, workers,
+                              kMaxQueuedRequests);
     };
 
     // /ping is excluded from activity stamping so liveness probes (client
@@ -1654,6 +1699,20 @@ void IndexServer::register_handlers() {
                       return;
                   }
                   s.set_content(out, "application/json");
+              });
+
+    svr_.Post("/worktree",
+              [this](const httplib::Request& r, httplib::Response& s) {
+                  if (!worktree_adder_) {
+                      error_response(s, 501, "this server takes no worktrees");
+                      return;
+                  }
+                  if (const std::string error = worktree_adder_(r.body);
+                      !error.empty()) {
+                      error_response(s, 409, error);
+                      return;
+                  }
+                  json_response(s, {{"success", true}});
               });
 
     // Also register GET handlers for endpoints that don't require a body

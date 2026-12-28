@@ -52,6 +52,8 @@ struct IndexConfig {
     bool respect_gitignore = true;
     bool watch_mode = true;
     int watch_debounce_ms = 300;
+
+    bool operator==(const IndexConfig&) const = default;
 };
 
 struct PerformanceConfig {

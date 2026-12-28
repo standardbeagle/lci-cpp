@@ -48,6 +48,8 @@ add_executable(lci_tests
     unified_extractor_test.cpp
     answer_completeness_test.cpp
     cow_containers_test.cpp
+    worktree_index_test.cpp
+    index_host_test.cpp
     show_source_test.cpp
     hook_test.cpp
     language_extraction_test.cpp
@@ -72,6 +74,7 @@ add_executable(lci_tests
     analysis_test.cpp
     call_graph_test.cpp
     server_test.cpp
+    worker_pool_test.cpp
     client_test.cpp
     mcp_server_test.cpp
     mcp_validation_pagination_test.cpp

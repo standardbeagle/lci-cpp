@@ -83,6 +83,8 @@ struct AttrDef {
     bool activates(Capability cap) const {
         return (capabilities & (1u << static_cast<uint8_t>(cap))) != 0;
     }
+
+    bool operator==(const AttrDef&) const = default;
 };
 
 /// One config pattern: attribute name -> pattern. The name is free text; an
@@ -91,6 +93,8 @@ struct AttrDef {
 struct PathAttrRule {
     std::string attr;
     std::string pattern;
+
+    bool operator==(const PathAttrRule&) const = default;
 };
 
 /// The attribute set in force: the shipped ruleset plus a project's

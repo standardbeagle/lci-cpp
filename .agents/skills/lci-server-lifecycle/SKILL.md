@@ -26,6 +26,10 @@ Every `lci` command needing an index talks to a per-user, per-project-root index
 | Config `server { }` block | `apply_server` `src/config/config.cpp:309`; `struct ServerConfig` `include/lci/config.h:62` | Keys `idle_timeout_sec`, `max_instances`, `max_rss_mb`. |
 | Docs | `docs/src/content/docs/http-socket-api.mdx` (Transport `:12`, Endpoints `:27`, Lifecycle `:67`); `README.md:130` "Server lifecycle" | See drift notes under traps. |
 
+## Worktrees share a process
+
+Not on Windows. `lci server` runs an `IndexHost` (`src/cli/index_host.h`): one `IndexServer` with its own socket, registry entry and idle timeout per worktree of a repository. `ensure_server_running` asks a running sibling with `POST /worktree` first and starts a process only when none takes the root on. The new index is a copy of the sibling's published generation (`MasterIndex::index_from`) that shares its memory; files whose bytes differ are parsed. It is built from scratch when over a tenth of the files differ, the index rules differ, or the sibling is empty or incomplete. Two CLIs that start at the same moment with no process there yet can still give two processes. Models: `worktree-lifecycle`, `worktree-copy-race` (`models/README.md`). Tests: `tests/index_host_test.cpp`, `tests/worktree_index_test.cpp`.
+
 ## Code map
 
 Walk: CLI verb -> `ensure_server_running` / `run_server` -> `IndexServer::start` -> handlers -> `MasterIndex` snapshots.
@@ -156,7 +160,7 @@ Comparison axes:
 |---|---|---|---|
 | Spawn model | CLI auto-spawns a detached per-root daemon; `spawn_detached` | watchman `watchman get-sockname` auto-starts; LSP is client-owned | lci and watchman are the only two with CLI-driven implicit start |
 | Transport | Unix socket, HTTP/1.1 JSON via httplib; TCP loopback only on Windows | Zoekt TCP HTTP; LSP stdio; watchman Unix socket BSER | lci has no TCP on Unix, so no network exposure question |
-| Multi-client sharing | One server per (uid, root); `lci mcp` bridges stdio clients through `/mcp` | LSP: none; Zoekt: yes over network | sharing is what removes per-process re-index |
+| Multi-client sharing | One socket per (uid, root), one process per repository's worktrees; `lci mcp` bridges stdio clients through `/mcp` | LSP: none; Zoekt: yes over network | sharing is what removes per-process re-index |
 | Lifetime bounding | idle timeout, root-gone, RSS cap, LRU instance cap | watchman idle exit (unverified); Zoekt/LSP none built in | lci's RSS self-cap is unusual |
 | Persistence | none; rebuild on every start (`http-socket-api.mdx:77-79`) | Zoekt shards on disk; ctags file; clangd `.cache/clangd` index | largest gap, see below |
 | Warm-up visibility | `/status.indexing_progress{phase,files_scanned,files_total,percent_complete}`; `lci status` | LSP `$/progress`; Zoekt none per query | |

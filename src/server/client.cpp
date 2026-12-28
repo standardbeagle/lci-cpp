@@ -138,6 +138,10 @@ bool Client::shutdown(bool force, std::string& error) {
     return true;
 }
 
+bool Client::add_worktree(const nlohmann::json& request, std::string& error) {
+    return post_json("/worktree", request, error).has_value();
+}
+
 bool Client::reindex(const std::string& path, std::string& error) {
     nlohmann::json body = {{"path", path}};
     auto j = post_json("/reindex", body, error);

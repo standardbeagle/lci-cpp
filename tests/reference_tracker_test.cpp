@@ -2208,6 +2208,55 @@ TEST(ReferenceTrackerTest, GoFieldAccessReceiverResolves) {
         << "e.App.Find must resolve through RequestEvent's App field";
 }
 
+TEST(ReferenceTrackerTest, FieldTypeGoesWithTheFileThatDeclaredIt) {
+    // `Event.Store.Find` is Zed's Find only while a file says that the field
+    // Store of Event is a Zed.
+    auto callee_scope = [](bool declare, bool remove) {
+        ReferenceTracker rt;
+        auto type = [](const char* name, int first, int last) {
+            ScopeInfo scope;
+            scope.type = ScopeType::Class;
+            scope.name = name;
+            scope.start_line = first;
+            scope.end_line = last;
+            return scope;
+        };
+        const std::vector<Symbol> types = {
+            make_sym("App", SymbolType::Class, 1, 1, 4),
+            make_sym("Find", SymbolType::Method, 1, 2, 3),
+            make_sym("Zed", SymbolType::Class, 1, 11, 14),
+            make_sym("Find", SymbolType::Method, 1, 12, 13),
+        };
+        const std::vector<ScopeInfo> scopes = {type("App", 1, 4),
+                                               type("Zed", 11, 14)};
+        rt.process_file(1, "core/types.go", types, {}, scopes);
+        if (declare) {
+            const std::vector<Symbol> event = {
+                make_sym("Event", SymbolType::Struct, 2, 1, 3)};
+            const std::vector<FieldType> fields = {{"Event", "Store", "Zed"}};
+            rt.process_file(2, "core/event.go", event, {}, {}, fields);
+        }
+        if (remove) rt.remove_file(2);
+        const std::vector<Symbol> handler = {
+            make_sym("handle", SymbolType::Function, 3, 1, 5)};
+        Reference call;
+        call.type = ReferenceType::Call;
+        call.referenced_name = "Event.Store.Find";
+        call.line = 3;
+        call.column = 4;
+        const std::vector<Reference> refs = {call};
+        rt.process_file(3, "apis/h.go", handler, refs, {});
+        rt.process_all_references();
+        const auto snap = rt.pin();
+        const auto callees =
+            rt.get_callee_symbols(snap->find_symbols_by_name("handle")[0]->id);
+        return callees.empty() ? 0 : snap->symbols.get(callees[0])->symbol.line;
+    };
+    EXPECT_EQ(callee_scope(true, false), 12);
+    EXPECT_NE(callee_scope(false, false), 12);
+    EXPECT_EQ(callee_scope(true, true), callee_scope(false, false));
+}
+
 TEST(ReferenceTrackerTest, RustMethodBareCallResolvesToShadowingFreeFunction) {
     // Rust methods are invoked via `self.`; a bare `trim(...)` inside method
     // `trim` is the same-named FREE function, never recursion.

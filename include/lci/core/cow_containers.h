@@ -24,29 +24,39 @@ namespace lci {
 
 namespace cow_detail {
 
-/// Names one container instance. A chunk may be written only by the container
-/// that made it; a copy is another instance, so it makes its own first.
+/// Names one container instance since it was last copied. A chunk may be
+/// written only under the name it was made with. A copy renames both sides,
+/// so neither writes what they share: whether the other one still reads it
+/// could only be told by waiting for it.
 class Owner {
   public:
     Owner() : id_(next()) {}
-    Owner(const Owner&) : id_(next()) {}
-    Owner(Owner&& other) noexcept : id_(std::exchange(other.id_, next())) {}
-    Owner& operator=(const Owner&) {
-        id_ = next();
+    Owner(const Owner& other) : id_(next()) { other.rename(); }
+    Owner(Owner&& other) noexcept : id_(other.rename()) {}
+    Owner& operator=(const Owner& other) {
+        if (this != &other) other.rename();
+        rename();
         return *this;
     }
     Owner& operator=(Owner&& other) noexcept {
-        id_ = std::exchange(other.id_, next());
+        if (this != &other) {
+            id_.store(other.rename(), std::memory_order_relaxed);
+        }
         return *this;
     }
-    uint64_t id() const { return id_; }
+    uint64_t id() const { return id_.load(std::memory_order_relaxed); }
 
   private:
     static uint64_t next() {
         static std::atomic<uint64_t> last{0};
         return last.fetch_add(1, std::memory_order_relaxed) + 1;
     }
-    uint64_t id_;
+    /// Returns the name it had.
+    uint64_t rename() const {
+        return id_.exchange(next(), std::memory_order_relaxed);
+    }
+    // Atomic: several threads may copy one published container at a time.
+    mutable std::atomic<uint64_t> id_;
 };
 
 template <typename Data>
@@ -58,13 +68,13 @@ struct Chunk {
 template <typename Data>
 using ChunkPtr = std::shared_ptr<Chunk<Data>>;
 
-/// The chunk's data, copied first unless `owner` alone holds it.
+/// The chunk's data, copied first unless `owner` made it for itself.
 template <typename Data>
 Data& writable(ChunkPtr<Data>& chunk, const Owner& owner) {
     if (chunk == nullptr) {
         chunk = std::make_shared<Chunk<Data>>();
         chunk->owner = owner.id();
-    } else if (chunk->owner != owner.id() || chunk.use_count() != 1) {
+    } else if (chunk->owner != owner.id()) {
         chunk = std::make_shared<Chunk<Data>>(owner.id(), chunk->data);
     }
     return chunk->data;
@@ -238,8 +248,7 @@ class CowMap {
         chunks_.assign(count, nullptr);
         for (ChunkPtr& chunk : before) {
             if (chunk == nullptr) continue;
-            const bool own =
-                chunk->owner == owner_.id() && chunk.use_count() == 1;
+            const bool own = chunk->owner == owner_.id();
             for (auto& [key, value] : chunk->data) {
                 Data& data = writable(chunks_[chunk_of(key)]);
                 // Copied first: flat_hash_map counts an entry whose

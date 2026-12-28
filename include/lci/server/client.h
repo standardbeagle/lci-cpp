@@ -56,6 +56,10 @@ class Client {
     /// Requests server shutdown.
     bool shutdown(bool force, std::string& error);
 
+    /// Asks the server's process to serve another worktree too: `request` has
+    /// its root and the flags its index is built with.
+    bool add_worktree(const nlohmann::json& request, std::string& error);
+
     /// Triggers a re-index.
     bool reindex(const std::string& path, std::string& error);
 
