@@ -281,15 +281,19 @@ int run_def(const GlobalFlags& flags, const std::string& symbol,
     // explains "external dependency" without a wire-format change: the import
     // line (e.g. `from joblib import effective_n_jobs`) names the module.
     std::string refs_err;
-    if (auto refs = client->get_references(symbol, 100, refs_err)) {
+    if (auto refs = client->get_references(symbol, 100000, refs_err)) {
         std::set<std::string> seen;
         int shown = 0;
+        int left_out = 0;
         constexpr int kMaxImportSites = 10;
         for (const auto& r : *refs) {
-            if (shown >= kMaxImportSites) break;
             if (!line_imports_symbol(r.context, symbol)) continue;
             std::string key = r.file_path + ":" + std::to_string(r.line);
             if (!seen.insert(key).second) continue;
+            if (shown >= kMaxImportSites) {
+                ++left_out;
+                continue;
+            }
             if (std::string mod = import_module_of(r.context); !mod.empty()) {
                 std::printf("  imported from %s at %s:%d\n", mod.c_str(),
                             r.file_path.c_str(), r.line);
@@ -300,6 +304,10 @@ int run_def(const GlobalFlags& flags, const std::string& symbol,
                             r.line, static_cast<int>(line.size()), line.data());
             }
             ++shown;
+        }
+        if (left_out > 0) {
+            std::printf("  ... and %d more; all uses: lci refs %s --max %zu\n",
+                        left_out, symbol.c_str(), refs->size());
         }
         if (shown > 0) {
             return 0;  // Named the import site(s); that is the answer.

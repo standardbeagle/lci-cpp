@@ -3302,6 +3302,18 @@ TEST(CliDefTest, SaysHowManyDefinitionsAreNotShown) {
     EXPECT_EQ(std::count(out.begin(), out.end(), '\n'), 103) << out;
     EXPECT_EQ(out.find("not shown"), std::string::npos) << out;
 
+    // Not defined here: says where it is imported.
+    for (int i = 0; i < 12; ++i) {
+        write_corpus_file(root, "m" + std::to_string(i) + ".py",
+                          "from joblib import dump\n");
+    }
+    shutdown_lci_server(lci_bin, root);
+    ASSERT_TRUE(run_lci_search(lci_bin, root,
+                               {lci_bin.string(), "def", "dump"}, out));
+    EXPECT_NE(out.find("... and 2 more; all uses: lci refs dump --max 12"),
+              std::string::npos)
+        << out;
+
     shutdown_lci_server(lci_bin, root);
     std::error_code ec;
     fs::remove_all(root, ec);
