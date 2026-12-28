@@ -85,6 +85,8 @@ binaries need glibc 2.38 or newer (Ubuntu 24.04 or equivalent). The `.deb` and
 | `lci search PATTERN` | substring + symbol-aware ranked search across the corpus |
 | `lci grep PATTERN` | literal text search over the corpus, grep-style output |
 | `lci show NAME[,NAME...]` | whole functions and types, by name, `File.cs:Name` or `File.cs:120-180` |
+| `lci dict WORD...` | what this project calls something, and the functions and types meant |
+| `lci name-check NAME` | is there a word or a function for this here already? |
 | `lci changed BASE..HEAD` | functions added, changed and removed, with their line counts; `--at REF` makes `show`, `browse` and `search` read a commit |
 | `lci hook posttooluse` | hook for Claude Code: a printed large code file reaches the agent as its outline |
 | `lci tree SYMBOL` | function call hierarchy with annotations |
@@ -100,9 +102,9 @@ Full CLI reference: `lci --help` or `lci <command> --help`.
 
 ### MCP tools
 
-`lci mcp` exposes 16 tools to AI assistants: `search`, `find_files`,
+`lci mcp` exposes 17 tools to AI assistants: `search`, `find_files`,
 `get_context`, `context`, `list_symbols`, `inspect_symbol`, `browse_file`,
-`show`, `callers`, `semantic_annotations`, `side_effects`, `code_insight`,
+`show`, `dict`, `callers`, `semantic_annotations`, `side_effects`, `code_insight`,
 `git_analysis`, `index_stats`, `debug_info`, and `info`. `code_insight`
 emits its report in LCF (LCI Compact Format), a token-dense, agent-oriented
 layout; `show` returns source text, and the other tools return structured JSON.
@@ -233,7 +235,7 @@ and skip cleanly when corpora are absent.
 | Surface | State |
 |---------|-------|
 | C++ binary install | TGZ / DEB / RPM via CPack |
-| MCP server | 16 tools, all engine-backed |
+| MCP server | 17 tools, all engine-backed |
 | Performance | synthetic benchmark suite gated in CI (fails when >1.5x slower than the previous commit or the last release); real-project benches run locally |
 
 ## License

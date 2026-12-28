@@ -20,8 +20,9 @@ Symbol navigation answers "where is X defined, who references it, who calls it, 
 | CLI `inspect` (alias `insp`) | `src/cli/main.cpp:920` -> `run_inspect` `src/cli/commands_query.cpp:519` | POST /inspect-symbol; `--type`, `-f`, `--include` |
 | CLI `browse` (alias `br`) | `src/cli/main.cpp:948` -> `run_browse` `src/cli/commands_query.cpp:661` | POST /browse-file; `--imports`, `--stats`, `-s` default `line` |
 | MCP `list_symbols` | `src/mcp/handlers_explore.cpp:1049` (handler `:661`) | `kind` required; `max` clamp [1,500] via `normalize_page` |
-| MCP `inspect_symbol` | `src/mcp/handlers_explore.cpp:1100` (handler `:740`) | `name` or `id`; `include` default `all` incl. `type_hierarchy` |
+| MCP `inspect_symbol` | `src/mcp/handlers_explore.cpp:1100` (handler `:740`) | `name` or `id`; `levels` default `tags,name,signature`; `include` is its older name |
 | CLI `show`, MCP `show`, HTTP POST `/show` | `run_show` `src/cli/commands_query.cpp`, `handle_show` `src/mcp/handlers_explore.cpp`, `IndexServer::handle_show` | all three pass on the text of `show_source` (`src/core/symbol_source.cpp`): whole bodies by name, `File:Name` or `File:120-180` |
+| CLI `dict`, `name-check`, MCP `dict`, HTTP POST `/dict` | `run_dict`, `run_name_check` `src/cli/commands_query.cpp`, `handle_dict` in `handlers_explore.cpp` and `server_endpoints_symbols.cpp` | `dictionary_answer` (`src/search/element_search.cpp`) for a word, `git::name_answer` (`src/git/name_check.cpp`) for a name |
 | MCP `browse_file` | `src/mcp/handlers_explore.cpp:1134` (handler `:861`) | `file` glob or `file_id`; `show_stats`; `ambiguous[]` on basename collision |
 | MCP `callers` | `src/mcp/handlers_explore.cpp:1169` (handler `:832`) | `name`; `max` clamp [1,1000]; shared report builder |
 | MCP `find_files` | `src/mcp/handlers_core.cpp:329` -> `handle_find_files` `src/mcp/handlers_find_files.cpp` | fuzzy + glob; `filter`, `flags` (`ci`,`exact`), `directory`, `include_hidden`; `max` clamp [1,200] |
@@ -57,6 +58,8 @@ Entry
 - `src/server/server_endpoints_symbols.cpp` — `/list-symbols`, `/inspect-symbol`, `/browse-file`; `parse_symbol_kinds`, `kind_matches`.
 
 Core
+- `include/lci/core/element_levels.h`, `src/core/element_levels.cpp` — `ElementLevels`: the one place that writes an element. `Level` (tags, name, signature, summary, body, parent, related, meta), `parse_levels`, `write` counts what every other level would add and `write_costs` says it. Every surface goes through it; add a field to a level here and nowhere else.
+- `include/lci/core/project_dictionary.h`, `src/core/project_dictionary.cpp` — `ProjectDictionary`: words of names, parents, `@lci:` tags and comments, and the terms of `CONTEXT.md`/`GLOSSARY.md`. Made once for a generation of the index by `MasterIndex::dictionary()`, when first asked for. Computed tags never stand among the author's.
 - `src/core/callers_report.cpp`, `include/lci/core/callers_report.h` — `build_callers_report`: one JSON builder for HTTP `/callers` and MCP `callers` (definitions, grouped confirmed callers, dynamic and unresolved sites split out).
 - `src/core/reference_tracker.cpp`, `include/lci/core/reference_tracker.h` — `ReferenceTracker` and its RCU `Snapshot` (`pin()` / `load_snapshot`): `find_symbols_by_name` (`:621`), `get_enhanced_symbol` (`:631`), `get_file_enhanced_symbols` (`:632`), `get_symbol_at_line` (`:641`), `collect_callers` (`:614`, `CallersResult` `:604`), `build_function_tree` (`:463`), `get_caller_names`, `get_callee_symbols`, type relationships (`get_implementors`, `get_base_types`). `resolve_reference_target` (`reference_tracker.cpp:1280`) is the name plus receiver-type call resolver; `derive_receiver_type` (`:637`) writes `receiver_type` at enrichment.
 - `include/lci/core/reference_tracker.h:90` `ImportResolver`, `src/core/import_resolver.cpp` — line-based import extraction per language family (Go, JS/TS, Python, Rust, C#, C-family, PHP, Zig), feeds import-aware disambiguation.

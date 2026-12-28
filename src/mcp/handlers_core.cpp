@@ -168,6 +168,7 @@ ToolResult handle_info(const nlohmann::json& params,
         "inspect_symbol - deep inspect a single symbol",
         "browse_file - file outline view with all symbols",
         "show - whole code of functions by name or line range",
+        "dict - the project's word for something, or a check of a name",
         "callers - resolved callers-of table for a symbol",
         "semantic_annotations - find code by semantic tags",
         "code_insight - comprehensive codebase analysis (includes git "

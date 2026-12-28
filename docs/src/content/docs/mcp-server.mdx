@@ -1,12 +1,12 @@
 ---
 title: MCP Server
-description: Connect lci to an AI assistant over the Model Context Protocol — 16 tools over stdio.
+description: Connect lci to an AI assistant over the Model Context Protocol — 17 tools over stdio.
 ---
 
 import { Aside } from '@astrojs/starlight/components';
 
 `lci mcp` runs a [Model Context Protocol](https://modelcontextprotocol.io)
-server over stdio. It exposes **16 tools** to AI assistants for searching and
+server over stdio. It exposes **17 tools** to AI assistants for searching and
 understanding a codebase without loading whole files into context.
 
 ## Starting the server
@@ -71,6 +71,7 @@ keep their own `--tools`.
 | `inspect_symbol` | JSON | Deep inspect one symbol |
 | `browse_file` | JSON | Symbol outline for a file |
 | `show` | text | Whole code of functions and types, by name or line range |
+| `dict` | JSON | What this project calls something, the elements meant, or what speaks against a name |
 | `callers` | JSON | Resolved call sites for a symbol |
 | `index_stats` | JSON | Index status + health |
 | `debug_info` | JSON | Deep diagnostics |
@@ -84,6 +85,12 @@ dashboard, entry points, complexity/coupling/cohesion statistics, module and
 feature breakdowns, naming vocabulary, and git change/hotspot analysis.
 
 ## Conventions
+
+- **Levels**: `list_symbols`, `inspect_symbol`, `browse_file`, `show`, `dict` and
+  the `elements` of `search` take `levels`: `tags`, `name`, `signature`,
+  `summary`, `body`, `parent`, `related`, `meta`, in any combination, or `all`
+  (every one but `body`). `costs` in the answer says how many characters the
+  others would add. `include` is the older name and still works.
 
 - **Invocation**: standard MCP `tools/call` with a `name` and an `arguments`
   object. Every tool returns its payload as the text of a single `content[]`

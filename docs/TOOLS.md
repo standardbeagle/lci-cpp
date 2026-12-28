@@ -448,7 +448,10 @@ for one with words of your own.
 
 | Param | Type | Default | Description |
 |-------|------|---------|-------------|
-| `word` | string | — | Required. One word or several. |
+| `word` | string | — | One word or several. Either this or `name`. |
+| `name` | string | — | A name to check before you use it. |
+| `kind` | string | (empty) | With `name`: what it is for, such as `function` or `class`. |
+| `file` | string | (empty) | With `name`: the file it is for. |
 | `levels` | string | `tags,name,signature` | What to say of each element; see [Levels](#levels-of-an-element). |
 | `path` | string | (empty) | Only elements under this folder. |
 | `max` | integer | 10 | Most elements, at most 100. |
@@ -465,7 +468,18 @@ for one with words of your own.
 
 `elements[]` are as in `search`.
 
-**Errors**: missing `word`; an unknown level.
+With `name`: `{name, findings[], elements[], costs}`. A finding has `issue_type`,
+`issue`, `suggestion` and an example in `similar_names`:
+
+- `synonym_split`: the project has another word for this
+- `mixed_terms`: the name has two words for one concept
+- `same_words`: an element has the same words in another form or order
+- `case_mismatch`: not the case of the language; a test may have the case of the
+  project's other tests
+- `hard_to_find`: for an element that exists: a search for what its comment says
+  shows others first
+
+**Errors**: neither or both of `word` and `name`; an unknown level.
 
 ---
 
@@ -748,7 +762,7 @@ project root and runs `git::Analyzer`. Emits the canonical report shape
 | `scope` | string | `staged` | `staged`, `wip` (all uncommitted), `commit`, `range`. |
 | `base_ref` | string | (empty) | Base ref for `commit`/`range` (e.g. `HEAD~1`, `main`). |
 | `target_ref` | string | (empty) | Target ref for `range` (defaults to HEAD). |
-| `focus` | array | (all) | Subset of `duplicates`, `naming`, `metrics`. |
+| `focus` | array | `duplicates`, `naming`, `metrics` | These three, or `words`: the changed names against the project's dictionary, with the findings of [`dict`](#dict). |
 | `similarity_threshold` | number | 0.8 | Duplicate-detection threshold (0–1). |
 | `max_findings` | integer | 20 | Max findings per category. |
 
