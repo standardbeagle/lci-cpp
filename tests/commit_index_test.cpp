@@ -527,6 +527,7 @@ TEST_F(CommitIndexTest, APartialCloneThatLacksFilesIsAnError) {
     EXPECT_EQ(out, before);
 
     // The analysis of changes still gets what it lacks, as git does.
+    git({"config", "--unset", "protocol.file.allow"});
     git::Provider provider;
     ASSERT_TRUE(git::Provider::create(part.string(), provider));
     ASSERT_TRUE(provider.get_file_content("one", "app/move.go", out));
