@@ -40,6 +40,8 @@ def fetch(work, name, repository):
     if not (folder / ".git").exists():
         folder.mkdir(parents=True, exist_ok=True)
         run(["git", "init", "-q"], folder)
+    if run(["git", "rev-parse", "-q", "--verify", "HEAD"], folder,
+           False).returncode != 0:
         run(["git", "fetch", "-q", "--depth=1", repository["url"],
              repository["commit"]], folder)
         run(["git", "checkout", "-q", "FETCH_HEAD"], folder)
@@ -96,8 +98,9 @@ class Mcp:
 
 
 def element_rows(answer):
-    """The elements that an answer names before its lines; main has none."""
-    return [(e["file"], e["line"], e["name"])
+    """The elements that an answer names before its lines; main has none.
+    They say where they start, so another one of the same name is no match."""
+    return [(e["file"], e["line"], None)
             for e in answer.get("elements", [])]
 
 
