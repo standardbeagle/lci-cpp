@@ -136,6 +136,7 @@ std::string MasterIndex::id_to_path(FileID file_id) const {
 
 std::string MasterIndex::reload_evicted_content(const FileSnapshot& snap,
                                                 FileID file_id) const {
+    if (!of_the_disk_) return {};
     std::string_view path_view = id_to_path(snap, file_id);
     if (path_view.empty()) return {};
     const std::string path(path_view);
@@ -325,7 +326,22 @@ bool MasterIndex::index_directory(const std::string& root,
         return build_failed("the directory to index does not exist: " + root);
     }
 
-    if (sibling != nullptr && index_from(*sibling)) {
+    const auto as_on_the_disk =
+        [this](std::shared_ptr<FileSnapshot>& work) -> std::optional<size_t> {
+        const auto changes = changes_from(*work);
+        // One file at a time is slower than a build from scratch when there
+        // are many of them.
+        if (!changes || stop_requested() ||
+            (changes->indexed.size() + changes->removed.size()) * 10 >
+                work->file_map.size()) {
+            return std::nullopt;
+        }
+        bool parsed = false;
+        // What cannot be read here would stay with the sibling's text.
+        return apply_file_changes_locked(*changes, Unreadable::Remove, work,
+                                         parsed);
+    };
+    if (sibling != nullptr && index_from(*sibling, as_on_the_disk)) {
         indexing_time_ns_.store(
             std::chrono::nanoseconds(std::chrono::steady_clock::now() - start)
                 .count(),
@@ -848,7 +864,13 @@ bool MasterIndex::update_file_locked(const std::string& path,
     if (static_cast<int64_t>(content.size()) > config_.index.max_file_size) {
         return false;
     }
+    return write_content_locked(path, content, work, parsed);
+}
 
+bool MasterIndex::write_content_locked(const std::string& path,
+                                       std::string_view content,
+                                       std::shared_ptr<FileSnapshot>& work,
+                                       bool& parsed) {
     const FileID old_id = draft_lookup(work, path);
     const bool existed = old_id != FileID{0};
     if (existed) remove_file_from_indexes(old_id, path);
@@ -1061,7 +1083,7 @@ std::optional<FileChangeBatch> MasterIndex::changes_from(
     return changes;
 }
 
-bool MasterIndex::index_from(MasterIndex& sibling) {
+bool MasterIndex::index_from(MasterIndex& sibling, const MakeTrue& make_true) {
     // Only an empty index starts from another, and never from an empty one:
     // so two of them cannot wait for each other's bulk_mu_.
     if (file_count() != 0 || sibling.file_count() == 0 ||
@@ -1117,20 +1139,11 @@ bool MasterIndex::index_from(MasterIndex& sibling) {
     their_writes.unlock();
 
     const auto t_copied = std::chrono::steady_clock::now();
-    const auto changes = changes_from(*work);
-    const auto t_compared = std::chrono::steady_clock::now();
-    // One file at a time is slower than a build from scratch when there are
-    // many of them.
-    const bool much_in_common =
-        changes && (changes->indexed.size() + changes->removed.size()) * 10 <=
-                       work->file_map.size();
-    if (!much_in_common || stop_requested()) return false;
     processed_files_.store(work->file_count(), std::memory_order_release);
-    bool parsed = false;
-    // What cannot be read here would stay with the sibling's text.
-    const size_t changed =
-        apply_file_changes_locked(*changes, Unreadable::Remove, work, parsed);
-    if (changed != 0 || !same_bindings) ref_tracker_.rebind_all_references();
+    const std::optional<size_t> changed = make_true(work);
+    if (!changed || stop_requested()) return false;
+    const auto t_applied = std::chrono::steady_clock::now();
+    if (*changed != 0 || !same_bindings) ref_tracker_.rebind_all_references();
     total_files_.store(work->file_count(), std::memory_order_release);
     side_effects_missing_ = true;
     committed = true;
@@ -1139,12 +1152,72 @@ bool MasterIndex::index_from(MasterIndex& sibling) {
         return std::chrono::duration<double, std::milli>(to - from).count();
     };
     std::fprintf(stderr,
-                 "lci: index stages: copy=%.1fms compare=%.1fms apply=%.1fms "
+                 "lci: index stages: copy=%.1fms changes=%.1fms bind=%.1fms "
                  "files=%d changed=%zu\n",
-                 ms(t_start, t_copied), ms(t_copied, t_compared),
-                 ms(t_compared, std::chrono::steady_clock::now()),
-                 file_count(), changed);
+                 ms(t_start, t_copied), ms(t_copied, t_applied),
+                 ms(t_applied, std::chrono::steady_clock::now()), file_count(),
+                 *changed);
     return true;
+}
+
+bool MasterIndex::index_contents(
+    MasterIndex& live,
+    const std::function<bool(const WantsFile&, const TakesFile&)>& read,
+    std::string& error) {
+    std::lock_guard<std::mutex> bulk_lock(bulk_mu_);
+    of_the_disk_ = false;
+    error = "the index of the files on the disk is not complete";
+    const FileScanner scanner(config_);
+    const std::filesystem::path root(config_.project.root);
+    const auto path_here = [&](const std::string& path) {
+        return (root / path).generic_string();
+    };
+    const auto wanted = [&](const std::string& path, int64_t size) {
+        return size > 0 && size <= config_.index.max_file_size &&
+               scanner.file_admitted(root / path, path);
+    };
+    return index_from(
+        live,
+        [&](std::shared_ptr<FileSnapshot>& work) -> std::optional<size_t> {
+            size_t changed = 0;
+            bool parsed = false;
+            bool written = true;
+            absl::flat_hash_set<std::string> here;
+            const auto take = [&](const std::string& path,
+                                  std::string_view content) {
+                if (binary_detector_.is_binary_by_magic_number(content)) return;
+                std::string full = path_here(path);
+                const FileID id = draft_lookup(work, full);
+                const auto held =
+                    id == FileID{0} ? nullptr : file_content_store_->get_file(id);
+                if (!held || held->view() != content) {
+                    written &= write_content_locked(full, content, work, parsed);
+                    ++changed;
+                }
+                here.insert(std::move(full));
+            };
+            if (!read(wanted, take)) {
+                error = "git did not give the files of the commit";
+                return std::nullopt;
+            }
+            std::vector<std::string> gone;
+            for (const auto& [path, id] : work->file_map) {
+                if (!here.contains(path)) gone.push_back(path);
+            }
+            std::sort(gone.begin(), gone.end());
+            for (const auto& path : gone) {
+                if (remove_file_locked(path, work)) ++changed;
+            }
+            // The disk cannot give back what the store let go of.
+            for (const auto& [path, id] : work->file_map) {
+                written &= file_content_store_->get_file(id) != nullptr;
+            }
+            if (!written) {
+                error = "the files of the commit do not fit the index's memory";
+                return std::nullopt;
+            }
+            return changed;
+        });
 }
 
 // -- Lifecycle ----------------------------------------------------------------

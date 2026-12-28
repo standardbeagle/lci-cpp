@@ -210,6 +210,40 @@ TEST_F(WorktreeIndexTest, LaterWritesStayInTheirOwnWorktree) {
     EXPECT_EQ(all_of(*second), second_before);
 }
 
+TEST_F(WorktreeIndexTest, ContentsThatAreNotOnTheDiskGiveTheSameIndex) {
+    const auto live = index("main");
+    const auto before = all_of(*live);
+    add_worktree("b");
+    write("b", "pkg/h1.go",
+          "package pkg\n\n// only_here\n\nfunc helper1() int {\n\treturn F7()\n}\n");
+    write("b", "pkg/new.go",
+          "package pkg\n\nfunc New() int {\n\treturn helper1()\n}\n");
+    fs::remove(tree("b") / "pkg/f4.go");
+    Config config;
+    config.project.root = tree("main").string();
+    MasterIndex got(config);
+    std::string error;
+    ASSERT_TRUE(got.index_contents(
+        *live,
+        [&](const auto& wants, const auto& take) {
+            for (const auto& file : fs::recursive_directory_iterator(tree("b"))) {
+                if (!file.is_regular_file()) continue;
+                const std::string path =
+                    file.path().lexically_relative(tree("b")).generic_string();
+                std::ifstream in(file.path(), std::ios::binary);
+                const std::string text{std::istreambuf_iterator<char>(in), {}};
+                if (wants(path, static_cast<int64_t>(text.size()))) {
+                    take(path, text);
+                }
+            }
+            return true;
+        },
+        error))
+        << error;
+    expect_like_built_alone("b", got);
+    EXPECT_EQ(all_of(*live), before);
+}
+
 TEST_F(WorktreeIndexTest, BuildsFromScratchWhenThereIsLittleToShare) {
     const auto first = index("main");
     add_worktree("b");

@@ -118,6 +118,7 @@ add_library(lci_lib STATIC
     git/types.cpp
     git/provider.cpp
     git/worktree.cpp
+    git/commit_files.cpp
     git/analyzer.cpp
     git/serialize.cpp
     git/frequency_analyzer.cpp

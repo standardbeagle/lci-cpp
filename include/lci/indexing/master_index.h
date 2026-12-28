@@ -295,6 +295,21 @@ class MasterIndex {
         side_effect_sink_ = analyzer;
     }
 
+    /// Fills an empty index with file contents that are not on the disk, such
+    /// as those of a commit, starting from what `live`, of the same root,
+    /// holds. `read` asks the first function about each file and hands the
+    /// wanted ones to the second; paths are relative to the root. False with
+    /// the reason, and still empty, when that fails.
+    using WantsFile = std::function<bool(const std::string& path, int64_t size)>;
+    using TakesFile =
+        std::function<void(const std::string& path, std::string_view content)>;
+    bool index_contents(
+        MasterIndex& live,
+        const std::function<bool(const WantsFile&, const TakesFile&)>& read,
+        std::string& error);
+    /// False for an index of contents: the files on the disk are others.
+    bool is_of_the_disk() const { return of_the_disk_; }
+
     /// Fills the sink for an index that was built from a sibling's: that build
     /// extracts nothing. Parses every file, once; nothing for other indexes.
     void record_missing_side_effects();
@@ -468,10 +483,18 @@ class MasterIndex {
 
     /// index_directory from a sibling. Caller holds bulk_mu_. False when it
     /// left the index empty, for a build from scratch.
-    bool index_from(MasterIndex& sibling);
-    /// The files to write into `work`, a copy of a sibling's file map under
-    /// this root, for it to be true of the files here.
+    /// `make_true` changes the copy in the staging windows and `work`, its file
+    /// map under this root, into the files here. It returns how many it
+    /// changed, or nothing to give up.
+    using MakeTrue = std::function<std::optional<size_t>(
+        std::shared_ptr<FileSnapshot>& work)>;
+    bool index_from(MasterIndex& sibling, const MakeTrue& make_true);
+    /// The files to write into `work` for it to be true of the disk.
     std::optional<FileChangeBatch> changes_from(const FileSnapshot& work) const;
+    /// Writes one file of any path into the staging windows and `work`.
+    bool write_content_locked(const std::string& path, std::string_view content,
+                              std::shared_ptr<FileSnapshot>& work,
+                              bool& parsed);
 
     /// Opens/closes the sub-indexes' staging windows for apply_file_changes.
     void set_write_staging(bool enabled);
@@ -509,6 +532,7 @@ class MasterIndex {
     std::atomic<bool> stop_requested_{false};
     Pipeline* active_pipeline_{nullptr};
     SideEffectAnalyzer* side_effect_sink_{nullptr};
+    bool of_the_disk_{true};  // Set before the first generation.
     bool side_effects_missing_{false};  // Guarded by bulk_mu_.
     std::function<void()> post_parse_hook_;
     std::function<void(BuildStep)> build_step_hook_;
