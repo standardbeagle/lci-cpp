@@ -1,0 +1,801 @@
+{
+  "repositories": {
+    "beagle-term": {
+      "url": "https://github.com/standardbeagle/beagle-term",
+      "commit": "e0d9ec0968743e68383ad17a5b35a736bad7c58d",
+      "ours": true
+    },
+    "flask": {
+      "url": "https://github.com/pallets/flask",
+      "commit": "49943b5a94413a530761350f04e896f76e8d620e",
+      "ours": false
+    },
+    "agnt": {
+      "url": "https://github.com/standardbeagle/agnt",
+      "commit": "7eeb39142bcfed4f0755ac8c063a99fc118fa4ac",
+      "ours": true
+    }
+  },
+  "questions": [
+    {
+      "id": "bt-01",
+      "repository": "beagle-term",
+      "kind": "name",
+      "split": "dev",
+      "query": "worktree folder",
+      "answers": [
+        {
+          "file": "src/BeagleTerm.SessionServer/Backlog/BacklogWorktrees.cs",
+          "name": "FolderFor",
+          "line": 87
+        }
+      ],
+      "need": "Where the folder that holds the worktrees of a checkout is worked out."
+    },
+    {
+      "id": "bt-02",
+      "repository": "beagle-term",
+      "kind": "name",
+      "split": "test",
+      "query": "key from jwk",
+      "answers": [
+        {
+          "file": "src/BeagleTerm.Web/Auth/DeviceKeys.cs",
+          "name": "FromJwk",
+          "line": 92
+        }
+      ],
+      "need": "How a device public key is read from its JSON web key."
+    },
+    {
+      "id": "bt-03",
+      "repository": "beagle-term",
+      "kind": "name",
+      "split": "dev",
+      "query": "drop stash entry",
+      "answers": [
+        {
+          "file": "src/BeagleTerm.Services/Git/GitDagService.cs",
+          "name": "DropStash",
+          "line": 177
+        },
+        {
+          "file": "src/BeagleTerm.Services/Git/GitService.cs",
+          "name": "DropStash",
+          "line": 146
+        }
+      ],
+      "need": "How a git stash entry is deleted without applying it."
+    },
+    {
+      "id": "bt-04",
+      "repository": "beagle-term",
+      "kind": "name",
+      "split": "test",
+      "query": "rewrite proxied cookie",
+      "answers": [
+        {
+          "file": "src/BeagleTerm/App/Browser/BrowserProxy.cs",
+          "name": "RewriteCookie",
+          "line": 344
+        }
+      ],
+      "need": "How a cookie set by the proxied site is changed so the browser accepts it."
+    },
+    {
+      "id": "bt-05",
+      "repository": "beagle-term",
+      "kind": "doc",
+      "split": "dev",
+      "query": "token split by color",
+      "answers": [
+        {
+          "file": "src/BeagleTerm.SessionServer/Secrets/SecretRedactor.cs",
+          "name": "RedactRows",
+          "line": 189
+        }
+      ],
+      "need": "How secrets read off the screen are masked even when a colour change or line end breaks them."
+    },
+    {
+      "id": "bt-06",
+      "repository": "beagle-term",
+      "kind": "doc",
+      "split": "test",
+      "query": "keywords in last folder",
+      "answers": [
+        {
+          "file": "src/BeagleTerm.SessionServer/SmartCd/FrecencyStore.cs",
+          "name": "Matches",
+          "line": 198
+        }
+      ],
+      "need": "How typed words are tested against a remembered directory path."
+    },
+    {
+      "id": "bt-07",
+      "repository": "beagle-term",
+      "kind": "doc",
+      "split": "dev",
+      "query": "conpty jump blanks",
+      "answers": [
+        {
+          "file": "src/BeagleTerm.SessionServer/Checks/CheckLineAssembler.cs",
+          "name": "CursorMove",
+          "line": 127
+        }
+      ],
+      "need": "How a cursor jump in terminal output is turned into spaces when assembling lines."
+    },
+    {
+      "id": "bt-08",
+      "repository": "beagle-term",
+      "kind": "doc",
+      "split": "test",
+      "query": "computer started again",
+      "answers": [
+        {
+          "file": "src/BeagleTerm.SessionServer/Shutdown/BootIdentity.cs",
+          "name": "EndedEverything",
+          "line": 45
+        }
+      ],
+      "need": "How it is decided that a reboot or sign-out ended all earlier work."
+    },
+    {
+      "id": "bt-09",
+      "repository": "beagle-term",
+      "kind": "synonym",
+      "split": "dev",
+      "query": "checkout directory",
+      "answers": [
+        {
+          "file": "src/BeagleTerm.SessionServer/Backlog/BacklogWorktrees.cs",
+          "name": "FolderFor",
+          "line": 87
+        }
+      ],
+      "need": "Where the folder that holds the worktrees of a checkout is worked out."
+    },
+    {
+      "id": "bt-10",
+      "repository": "beagle-term",
+      "kind": "synonym",
+      "split": "test",
+      "query": "discard held passwords",
+      "answers": [
+        {
+          "file": "src/BeagleTerm.SessionServer/Secrets/SecretLeaseCache.cs",
+          "name": "Revoke",
+          "line": 90
+        },
+        {
+          "file": "src/BeagleTerm.SessionServer/Secrets/SecretRpcHandler.cs",
+          "name": "HandleRevoke",
+          "line": 303
+        }
+      ],
+      "need": "How the daemon forgets secrets it has in memory."
+    },
+    {
+      "id": "bt-11",
+      "repository": "beagle-term",
+      "kind": "synonym",
+      "split": "dev",
+      "query": "resurface deferred notifications",
+      "answers": [
+        {
+          "file": "src/BeagleTerm.SessionServer/Posts/PostStore.Snooze.cs",
+          "name": "WakeDue",
+          "line": 73
+        }
+      ],
+      "need": "What brings snoozed posts back when their time is up."
+    },
+    {
+      "id": "bt-12",
+      "repository": "beagle-term",
+      "kind": "synonym",
+      "split": "test",
+      "query": "read trailing journal lines",
+      "answers": [
+        {
+          "file": "src/BeagleTerm/App/Crash/CrashReport.cs",
+          "name": "LogTail",
+          "line": 132
+        }
+      ],
+      "need": "How the end of a log file is read for a crash report."
+    },
+    {
+      "id": "bt-13",
+      "repository": "beagle-term",
+      "kind": "parent",
+      "split": "dev",
+      "query": "event log retention",
+      "answers": [
+        {
+          "file": "src/BeagleTerm.SessionServer/Events/EventLog.cs",
+          "name": "Prune",
+          "line": 163
+        }
+      ],
+      "need": "How old event log files are removed to stay within limits."
+    },
+    {
+      "id": "bt-14",
+      "repository": "beagle-term",
+      "kind": "parent",
+      "split": "test",
+      "query": "webauth device removal",
+      "answers": [
+        {
+          "file": "src/BeagleTerm.Web/Auth/WebAuth.cs",
+          "name": "Revoke",
+          "line": 62
+        }
+      ],
+      "need": "How a paired browser device loses its access and open connections."
+    },
+    {
+      "id": "bt-15",
+      "repository": "beagle-term",
+      "kind": "parent",
+      "split": "dev",
+      "query": "pty host attach",
+      "answers": [
+        {
+          "file": "src/BeagleTerm.PtyHost/PtyHostServer.cs",
+          "name": "Attach",
+          "line": 609
+        },
+        {
+          "file": "src/BeagleTerm.SessionServer/PtyHost/PtyHostClient.cs",
+          "name": "AttachAsync",
+          "line": 317
+        }
+      ],
+      "need": "How a client takes over a terminal session held by the pty host."
+    },
+    {
+      "id": "bt-16",
+      "repository": "beagle-term",
+      "kind": "parent",
+      "split": "test",
+      "query": "smart cd quoting",
+      "answers": [
+        {
+          "file": "src/BeagleTerm.SessionServer/SmartCd/SmartCdCompletions.cs",
+          "name": "Quote",
+          "line": 109
+        }
+      ],
+      "need": "How a completed directory path is quoted for the shell."
+    },
+    {
+      "id": "fl-01",
+      "repository": "flask",
+      "kind": "name",
+      "split": "dev",
+      "query": "find best application",
+      "answers": [
+        {
+          "file": "src/flask/cli.py",
+          "name": "find_best_app",
+          "line": 41
+        }
+      ],
+      "need": "How the CLI picks the app object out of an imported module."
+    },
+    {
+      "id": "fl-02",
+      "repository": "flask",
+      "kind": "name",
+      "split": "test",
+      "query": "session cookie domain",
+      "answers": [
+        {
+          "file": "src/flask/sessions.py",
+          "name": "get_cookie_domain",
+          "line": 175
+        }
+      ],
+      "need": "Which domain is set on the session cookie."
+    },
+    {
+      "id": "fl-03",
+      "repository": "flask",
+      "kind": "name",
+      "split": "dev",
+      "query": "register error handler",
+      "answers": [
+        {
+          "file": "src/flask/sansio/scaffold.py",
+          "name": "register_error_handler",
+          "line": 650
+        },
+        {
+          "file": "src/flask/sansio/scaffold.py",
+          "name": "errorhandler",
+          "line": 606
+        },
+        {
+          "file": "src/flask/sansio/blueprints.py",
+          "name": "app_errorhandler",
+          "line": 656
+        }
+      ],
+      "need": "How a function is attached to handle an HTTP code or exception."
+    },
+    {
+      "id": "fl-04",
+      "repository": "flask",
+      "kind": "name",
+      "split": "test",
+      "query": "read flashed messages",
+      "answers": [
+        {
+          "file": "src/flask/helpers.py",
+          "name": "get_flashed_messages",
+          "line": 360
+        }
+      ],
+      "need": "How messages flashed in an earlier request are retrieved."
+    },
+    {
+      "id": "fl-05",
+      "repository": "flask",
+      "kind": "doc",
+      "split": "dev",
+      "query": "redirect loses form body",
+      "answers": [
+        {
+          "file": "src/flask/debughelpers.py",
+          "name": "FormDataRoutingRedirect",
+          "line": 50
+        },
+        {
+          "file": "src/flask/app.py",
+          "name": "raise_routing_exception",
+          "line": 566
+        }
+      ],
+      "need": "Where debug mode complains that a routing redirect would drop submitted data."
+    },
+    {
+      "id": "fl-06",
+      "repository": "flask",
+      "kind": "doc",
+      "split": "test",
+      "query": "background task sees request",
+      "answers": [
+        {
+          "file": "src/flask/ctx.py",
+          "name": "copy_current_request_context",
+          "line": 154
+        }
+      ],
+      "need": "How a function run on another thread or greenlet still gets the current request."
+    },
+    {
+      "id": "fl-07",
+      "repository": "flask",
+      "kind": "doc",
+      "split": "dev",
+      "query": "subset options by prefix",
+      "answers": [
+        {
+          "file": "src/flask/config.py",
+          "name": "get_namespace",
+          "line": 323
+        }
+      ],
+      "need": "How to get only the config values that share a prefix."
+    },
+    {
+      "id": "fl-08",
+      "repository": "flask",
+      "kind": "doc",
+      "split": "test",
+      "query": "refresh cookie every request",
+      "answers": [
+        {
+          "file": "src/flask/sessions.py",
+          "name": "should_set_cookie",
+          "line": 233
+        }
+      ],
+      "need": "What decides whether a Set-Cookie header is sent for the session."
+    },
+    {
+      "id": "fl-09",
+      "repository": "flask",
+      "kind": "synonym",
+      "split": "dev",
+      "query": "settings from prefixed variables",
+      "answers": [
+        {
+          "file": "src/flask/config.py",
+          "name": "from_prefixed_env",
+          "line": 126
+        }
+      ],
+      "need": "How configuration is loaded from environment variables with a common prefix."
+    },
+    {
+      "id": "fl-10",
+      "repository": "flask",
+      "kind": "synonym",
+      "split": "test",
+      "query": "launch local webserver",
+      "answers": [
+        {
+          "file": "src/flask/app.py",
+          "name": "run",
+          "line": 641
+        },
+        {
+          "file": "src/flask/cli.py",
+          "name": "run_command",
+          "line": 934
+        }
+      ],
+      "need": "How the development server is started."
+    },
+    {
+      "id": "fl-11",
+      "repository": "flask",
+      "kind": "synonym",
+      "split": "dev",
+      "query": "html escaping by extension",
+      "answers": [
+        {
+          "file": "src/flask/sansio/app.py",
+          "name": "select_jinja_autoescape",
+          "line": 534
+        }
+      ],
+      "need": "What decides from the template file name whether output is escaped."
+    },
+    {
+      "id": "fl-12",
+      "repository": "flask",
+      "kind": "synonym",
+      "split": "test",
+      "query": "cookie encryption keys",
+      "answers": [
+        {
+          "file": "src/flask/sessions.py",
+          "name": "get_signing_serializer",
+          "line": 303
+        }
+      ],
+      "need": "Where the keys that protect the session cookie are set up, including old ones for rotation."
+    },
+    {
+      "id": "fl-13",
+      "repository": "flask",
+      "kind": "parent",
+      "split": "dev",
+      "query": "json provider response",
+      "answers": [
+        {
+          "file": "src/flask/json/provider.py",
+          "name": "response",
+          "line": 189
+        },
+        {
+          "file": "src/flask/json/provider.py",
+          "name": "response",
+          "line": 89
+        }
+      ],
+      "need": "How the JSON provider builds an HTTP response from data."
+    },
+    {
+      "id": "fl-14",
+      "repository": "flask",
+      "kind": "parent",
+      "split": "test",
+      "query": "test client session",
+      "answers": [
+        {
+          "file": "src/flask/testing.py",
+          "name": "session_transaction",
+          "line": 136
+        }
+      ],
+      "need": "How a test reads or changes the session through the test client."
+    },
+    {
+      "id": "fl-15",
+      "repository": "flask",
+      "kind": "parent",
+      "split": "dev",
+      "query": "blueprint one time setup",
+      "answers": [
+        {
+          "file": "src/flask/sansio/blueprints.py",
+          "name": "record_once",
+          "line": 233
+        }
+      ],
+      "need": "How a blueprint runs a setup function only on its first registration."
+    },
+    {
+      "id": "fl-16",
+      "repository": "flask",
+      "kind": "parent",
+      "split": "test",
+      "query": "method view dispatch",
+      "answers": [
+        {
+          "file": "src/flask/views.py",
+          "name": "dispatch_request",
+          "line": 182
+        }
+      ],
+      "need": "How a class based view picks the handler for the HTTP verb."
+    },
+    {
+      "id": "ag-01",
+      "repository": "agnt",
+      "kind": "name",
+      "split": "dev",
+      "query": "parse netstat listeners",
+      "answers": [
+        {
+          "file": "internal/config/netstat_parse.go",
+          "name": "parseNetstatExeAllListeners",
+          "line": 81
+        }
+      ],
+      "need": "How the listening ports and their owners are read from netstat output."
+    },
+    {
+      "id": "ag-02",
+      "repository": "agnt",
+      "kind": "name",
+      "split": "test",
+      "query": "forge none algorithm",
+      "answers": [
+        {
+          "file": "internal/secaudit/probes.go",
+          "name": "forgeAlgNone",
+          "line": 590
+        }
+      ],
+      "need": "How the security audit builds an unsigned JWT to test the server."
+    },
+    {
+      "id": "ag-03",
+      "repository": "agnt",
+      "kind": "name",
+      "split": "dev",
+      "query": "ping backoff delay",
+      "answers": [
+        {
+          "file": "internal/incident/coalesce.go",
+          "name": "NextPingDelay",
+          "line": 33
+        }
+      ],
+      "need": "How long to wait before pinging again about a repeating incident."
+    },
+    {
+      "id": "ag-04",
+      "repository": "agnt",
+      "kind": "name",
+      "split": "test",
+      "query": "reflected xss probe",
+      "answers": [
+        {
+          "file": "internal/secaudit/probes_api.go",
+          "name": "reflectedXSSProbe",
+          "line": 108
+        }
+      ],
+      "need": "How the audit checks that a query parameter is echoed back as script."
+    },
+    {
+      "id": "ag-05",
+      "repository": "agnt",
+      "kind": "doc",
+      "split": "dev",
+      "query": "hide token in logs",
+      "answers": [
+        {
+          "file": "internal/publish/share_store.go",
+          "name": "ScrubSharePath",
+          "line": 932
+        }
+      ],
+      "need": "How a public share link is redacted before it is logged."
+    },
+    {
+      "id": "ag-06",
+      "repository": "agnt",
+      "kind": "doc",
+      "split": "test",
+      "query": "strip timestamps and uuids",
+      "answers": [
+        {
+          "file": "internal/incident/fingerprint.go",
+          "name": "Canonicalize",
+          "line": 57
+        }
+      ],
+      "need": "How error messages are normalised so repeats of one error compare equal."
+    },
+    {
+      "id": "ag-07",
+      "repository": "agnt",
+      "kind": "doc",
+      "split": "dev",
+      "query": "any credentials accepted dropped",
+      "answers": [
+        {
+          "file": "internal/outbox/smtp.go",
+          "name": "auth",
+          "line": 245
+        }
+      ],
+      "need": "How the local mail catcher handles SMTP login."
+    },
+    {
+      "id": "ag-08",
+      "repository": "agnt",
+      "kind": "doc",
+      "split": "test",
+      "query": "remove from environment inheritance",
+      "answers": [
+        {
+          "file": "internal/progresume/token.go",
+          "name": "TakeToken",
+          "line": 18
+        }
+      ],
+      "need": "How the terminal keeps its resume token from being passed to child programs."
+    },
+    {
+      "id": "ag-09",
+      "repository": "agnt",
+      "kind": "synonym",
+      "split": "dev",
+      "query": "clean filename traversal",
+      "answers": [
+        {
+          "file": "internal/pathutil/sanitize.go",
+          "name": "SafePathComponent",
+          "line": 11
+        },
+        {
+          "file": "internal/proxy/audit_storage.go",
+          "name": "sanitizeFilename",
+          "line": 85
+        },
+        {
+          "file": "internal/chromedp/screenshot.go",
+          "name": "sanitizeFilename",
+          "line": 168
+        }
+      ],
+      "need": "How a string is made safe to use as a file name."
+    },
+    {
+      "id": "ag-10",
+      "repository": "agnt",
+      "kind": "synonym",
+      "split": "test",
+      "query": "survive crashing cache cleaner",
+      "answers": [
+        {
+          "file": "internal/memgov/memgov.go",
+          "name": "safeReclaim",
+          "line": 271
+        }
+      ],
+      "need": "How memory housekeeping is protected from a cache release that panics."
+    },
+    {
+      "id": "ag-11",
+      "repository": "agnt",
+      "kind": "synonym",
+      "split": "dev",
+      "query": "purge old warnings",
+      "answers": [
+        {
+          "file": "internal/alert/store.go",
+          "name": "ClearProcessBefore",
+          "line": 166
+        },
+        {
+          "file": "internal/incident/inbox.go",
+          "name": "ClearProcessBefore",
+          "line": 667
+        },
+        {
+          "file": "internal/incident/bus.go",
+          "name": "ClearProcessBefore",
+          "line": 336
+        }
+      ],
+      "need": "How stored alerts of a process from before a time are removed."
+    },
+    {
+      "id": "ag-12",
+      "repository": "agnt",
+      "kind": "synonym",
+      "split": "test",
+      "query": "insert monitoring script page",
+      "answers": [
+        {
+          "file": "internal/proxy/injector.go",
+          "name": "InjectInstrumentation",
+          "line": 302
+        }
+      ],
+      "need": "How the proxy adds its JavaScript to HTML it serves."
+    },
+    {
+      "id": "ag-13",
+      "repository": "agnt",
+      "kind": "parent",
+      "split": "dev",
+      "query": "outbox mark read",
+      "answers": [
+        {
+          "file": "internal/outbox/box.go",
+          "name": "MarkRead",
+          "line": 216
+        }
+      ],
+      "need": "How a caught email is marked as opened."
+    },
+    {
+      "id": "ag-14",
+      "repository": "agnt",
+      "kind": "parent",
+      "split": "test",
+      "query": "mutation store add",
+      "answers": [
+        {
+          "file": "internal/secaudit/store.go",
+          "name": "Accept",
+          "line": 118
+        }
+      ],
+      "need": "How accepted security mutation tests are saved without duplicates."
+    },
+    {
+      "id": "ag-15",
+      "repository": "agnt",
+      "kind": "parent",
+      "split": "dev",
+      "query": "session output subscribers",
+      "answers": [
+        {
+          "file": "internal/sessionhost/sessionhost.go",
+          "name": "fanOutLocked",
+          "line": 361
+        }
+      ],
+      "need": "How terminal output of a daemon session is sent to everyone attached."
+    },
+    {
+      "id": "ag-16",
+      "repository": "agnt",
+      "kind": "parent",
+      "split": "test",
+      "query": "crawl receipt monitor",
+      "answers": [
+        {
+          "file": "internal/crawlsafe/receipt.go",
+          "name": "Watch",
+          "line": 104
+        }
+      ],
+      "need": "How a change in the crawl safety receipt stops a running crawl."
+    }
+  ]
+}
