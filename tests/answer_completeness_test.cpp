@@ -19,6 +19,8 @@
 #include <lci/core/reference_tracker.h>
 #include <lci/core/symbol_filter.h>
 #include <lci/indexing/master_index.h>
+#include <lci/mcp/handlers_context.h>
+#include <lci/mcp/handlers_core.h>
 #include <lci/mcp/handlers_explore.h>
 
 #include "unique_temp.h"
@@ -601,6 +603,112 @@ TEST_F(AnswerCompletenessTest, CallersWithoutAnySiteStillSaysNone) {
     write("LayoutService.cs", kLayoutService);
     index();
     EXPECT_EQ(callers("MoveProcess")["summary"], "0 callers, 0 call sites");
+}
+
+TEST_F(AnswerCompletenessTest, ACppMemberIsFoundByItsBareName) {
+    write("a.cc",
+          "namespace n {\nvoid Log::Open() {}\nvoid Store::Open() {}\n"
+          "void Store::Close() {}\n}\n");
+    index();
+    const auto lines = [](const nlohmann::json& found) {
+        std::set<int> out;
+        for (const auto& s : found) out.insert(s["line"].get<int>());
+        return out;
+    };
+    auto result = mcp::handle_inspect_symbol({{"name", "Open"}}, *index_);
+    ASSERT_FALSE(result.is_error) << result.text;
+    EXPECT_EQ(lines(nlohmann::json::parse(result.text)["symbols"]),
+              (std::set<int>{2, 3}));
+
+    result = mcp::handle_get_context({{"name", "Close"}}, *index_);
+    ASSERT_FALSE(result.is_error) << result.text;
+    EXPECT_EQ(lines(nlohmann::json::parse(result.text)["contexts"]),
+              (std::set<int>{4}));
+}
+
+TEST_F(AnswerCompletenessTest, ACallOnAnEmbeddedTypeFindsItsMethod) {
+    write("model.go",
+          "package p\n\ntype Model struct{ data map[string]string }\n\n"
+          "func (m *Model) Set(k, v string) { m.data[k] = v }\n");
+    write("other.go",
+          "package p\n\ntype Other struct{}\n\n"
+          "func (o *Other) Set(k, v string) {}\n");
+    write("origin.go",
+          "package p\n\ntype Origin struct {\n\t*Model\n}\n\n"
+          "func (o *Origin) SetName(v string) { o.Set(\"name\", v) }\n");
+    index();
+    auto snap = index_->ref_tracker().pin();
+    for (const auto& sym : snap->find_symbols_by_name("Set")) {
+        const auto path = index_->get_file_path(sym->symbol.file_id);
+        EXPECT_EQ(sym->incoming_ref_count, path.ends_with("model.go") ? 1 : 0)
+            << path;
+    }
+}
+
+TEST_F(AnswerCompletenessTest, AMemberDoesNotStandBeforeTheNameItself) {
+    write("a.cc", "void Store::Open() {}\nvoid Log::Open() {}\n");
+    write("z.cc", "void Open() {}\nvoid File::Open() {}\n");
+    index();
+    SearchOptions one;
+    one.declaration_only = true;
+    one.max_results = 1;
+    const auto found = index_->search_with_options("Open", one);
+    ASSERT_EQ(found.size(), 1u);
+    EXPECT_EQ(found[0].match_text, "Open");
+
+    const auto file = root_ / "manifest.json";
+    std::ofstream(file) << R"({"r":[{"f":"z.cc","s":"Open"},{"s":"Open"}]})";
+    auto result = mcp::handle_context(
+        {{"operation", "load"}, {"from_file", "manifest.json"}}, *index_,
+        root_.string());
+    ASSERT_FALSE(result.is_error) << result.text;
+    const auto loaded = nlohmann::json::parse(result.text);
+    ASSERT_EQ(loaded["refs"].size(), 2u) << result.text;
+    for (const auto& ref : loaded["refs"]) {
+        EXPECT_EQ(ref["source"], "void Open() {}") << result.text;
+    }
+}
+
+TEST_F(AnswerCompletenessTest, AMemberDoesNotTakeTheUsesOfItsNamesake) {
+    write("base.go", "package p\n\ntype Base struct{}\n");
+    write("service.go",
+          "package p\n\ntype Service struct {\n\tBase\n}\n\n"
+          "func Use(b *Base) {}\n");
+    write("other.go", "package p\n\nfunc Other(b *Base) {}\n");
+    write("c/act.cc",
+          "enum Action { Reset, Stop };\nvoid Reset() {}\n"
+          "void run() { Reset(); }\n");
+    write("reader.go", "package p\n\ntype Reader struct{ copy int }\n");
+    write("args.go", "package p\n\nfunc Args(a, b []int) { copy(a, b) }\n");
+    index();
+    auto snap = index_->ref_tracker().pin();
+    const auto uses = [&](const std::string& name, SymbolType type) {
+        int count = -1;
+        for (const auto& sym : snap->find_symbols_by_name(name)) {
+            if (sym->symbol.type == type) count = sym->incoming_ref_count;
+        }
+        return count;
+    };
+    EXPECT_EQ(uses("Base", SymbolType::Struct), 3);
+    EXPECT_EQ(uses("Base", SymbolType::Field), 0);
+    EXPECT_EQ(uses("Reset", SymbolType::Function), 1);
+    EXPECT_EQ(uses("Reset", SymbolType::EnumMember), 0);
+    EXPECT_EQ(uses("copy", SymbolType::Field), 0);
+}
+
+TEST_F(AnswerCompletenessTest, APatternThatDeclaresIsNoUse) {
+    write("a.ts",
+          "for (const [key, value] of pairs) {}\n"
+          "for (const one in map) {}\nconst [left, right] = pair;\n");
+    write("a.py", "(first, *rest) = parts\n[third, (fourth, fifth)] = more\n");
+    index();
+    auto snap = index_->ref_tracker().pin();
+    for (const char* name : {"key", "value", "one", "left", "right", "first",
+                             "rest", "third", "fourth", "fifth"}) {
+        const auto found = snap->find_symbols_by_name(name);
+        ASSERT_EQ(found.size(), 1u) << name;
+        EXPECT_EQ(found[0]->incoming_ref_count, 0) << name;
+    }
 }
 
 TEST_F(AnswerCompletenessTest, AUseCountsOnceAndADeclarationIsNoUse) {

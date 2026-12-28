@@ -144,7 +144,7 @@ bool single_implementation(const Snapshot& snap, std::string_view name,
     if (result.dynamic.empty()) return false;
     std::vector<Snapshot::SymbolHandle> others;
     const std::string_view last = last_name(name);
-    if (last != name) others = snap.find_callables_by_last_name(last);
+    if (last != name) others = snap.find_callables_by_name(last);
     const auto& all = last != name ? others : result.definitions;
 
     absl::flat_hash_map<LangFamily, int> implementations;

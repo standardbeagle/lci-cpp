@@ -5,6 +5,17 @@
 
 namespace lci {
 
+namespace {
+
+/// "name" of "Type::name", and empty for a name without a type in front.
+std::string_view member_last_name(std::string_view name) {
+    const auto pos = name.rfind("::");
+    if (pos == std::string_view::npos) return {};
+    return name.substr(pos + 2);
+}
+
+}  // namespace
+
 // ---------------------------------------------------------------------------
 // SymbolStore
 // ---------------------------------------------------------------------------
@@ -111,6 +122,7 @@ void SymbolStore::clear() {
     reverse_index_.clear();
     symbols_by_file_.clear();
     symbols_by_name_.clear();
+    members_by_last_name_.clear();
     stats_ = {};
 }
 
@@ -127,6 +139,13 @@ std::span<const SymbolID> SymbolStore::get_symbols_by_file(FileID file_id) const
 std::span<const SymbolID> SymbolStore::get_symbols_by_name(std::string_view name) const {
     auto it = symbols_by_name_.find(name);
     if (it == symbols_by_name_.end()) return {};
+    return it->second;
+}
+
+std::span<const SymbolID> SymbolStore::get_members_by_last_name(
+    std::string_view name) const {
+    auto it = members_by_last_name_.find(name);
+    if (it == members_by_last_name_.end()) return {};
     return it->second;
 }
 
@@ -178,6 +197,7 @@ const SymbolStoreStats& SymbolStore::stats() const {
 void SymbolStore::rebuild_indices() {
     symbols_by_file_.clear();
     symbols_by_name_.clear();
+    members_by_last_name_.clear();
     stats_ = {};
 
     for (size_t i = 0; i < data_.size(); ++i) {
@@ -215,6 +235,9 @@ void SymbolStore::add_to_secondary_indices(SymbolID id,
                                            const EnhancedSymbol& sym) {
     symbols_by_file_[sym.symbol.file_id].push_back(id);
     symbols_by_name_[sym.symbol.name].push_back(id);
+    if (const auto last = member_last_name(sym.symbol.name); !last.empty()) {
+        members_by_last_name_[last].push_back(id);
+    }
 
     if (symbols_by_file_[sym.symbol.file_id].size() == 1) {
         ++stats_.files_indexed;
@@ -242,6 +265,13 @@ void SymbolStore::remove_from_secondary_indices(SymbolID id,
         if (name_it->second.empty()) {
             symbols_by_name_.erase(name_it);
         }
+    }
+
+    auto member_it =
+        members_by_last_name_.find(member_last_name(sym.symbol.name));
+    if (member_it != members_by_last_name_.end()) {
+        erase_id(member_it->second);
+        if (member_it->second.empty()) members_by_last_name_.erase(member_it);
     }
 }
 

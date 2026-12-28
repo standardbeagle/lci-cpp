@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <string>
 #include <string_view>
+#include <tuple>
 #include <vector>
 
 #include <lci/core/callers_report.h>
@@ -310,21 +311,19 @@ std::vector<SearchResult> MasterIndex::execute_search(
     // atomic load or string copy (path is copied into SearchResult::path
     // exactly once).
 
+    // Symbols of that very name before members like `Store::Open`: the limit
+    // on results must not cut off what was asked for.
+    const auto by_place = [&pattern](const auto& lhs, const auto& rhs) {
+        const auto key = [&pattern](const auto& sym) {
+            return std::tuple(sym->symbol.name != pattern, sym->symbol.file_id,
+                              sym->symbol.line, sym->symbol.column, sym->id);
+        };
+        return key(lhs) < key(rhs);
+    };
+
     if (options.declaration_only) {
         auto symbols = refs_snap->find_symbols_by_name(pattern);
-        std::sort(symbols.begin(), symbols.end(),
-                  [](const auto& lhs, const auto& rhs) {
-                      if (lhs->symbol.file_id != rhs->symbol.file_id) {
-                          return lhs->symbol.file_id < rhs->symbol.file_id;
-                      }
-                      if (lhs->symbol.line != rhs->symbol.line) {
-                          return lhs->symbol.line < rhs->symbol.line;
-                      }
-                      if (lhs->symbol.column != rhs->symbol.column) {
-                          return lhs->symbol.column < rhs->symbol.column;
-                      }
-                      return lhs->id < rhs->id;
-                  });
+        std::sort(symbols.begin(), symbols.end(), by_place);
 
         std::vector<SearchResult> results;
         results.reserve(symbols.size());
@@ -375,19 +374,7 @@ std::vector<SearchResult> MasterIndex::execute_search(
 
     if (options.usage_only) {
         auto symbols = refs_snap->find_symbols_by_name(pattern);
-        std::sort(symbols.begin(), symbols.end(),
-                  [](const auto& lhs, const auto& rhs) {
-                      if (lhs->symbol.file_id != rhs->symbol.file_id) {
-                          return lhs->symbol.file_id < rhs->symbol.file_id;
-                      }
-                      if (lhs->symbol.line != rhs->symbol.line) {
-                          return lhs->symbol.line < rhs->symbol.line;
-                      }
-                      if (lhs->symbol.column != rhs->symbol.column) {
-                          return lhs->symbol.column < rhs->symbol.column;
-                      }
-                      return lhs->id < rhs->id;
-                  });
+        std::sort(symbols.begin(), symbols.end(), by_place);
 
         std::vector<SearchResult> results;
         for (const auto& sym : symbols) {

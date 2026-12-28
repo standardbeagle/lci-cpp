@@ -599,8 +599,11 @@ void UnifiedExtractor::process_go_reference(TSNode node,
     } else if (node_type == "type_identifier" ||
                node_type == "field_identifier") {
         if (!is_handled(node)) {
-            references_.push_back(
-                create_reference(node, ReferenceType::Usage, RefStrength::Loose));
+            Reference ref =
+                create_reference(node, ReferenceType::Usage, RefStrength::Loose);
+            // `Base` as a type is not the field that embedding Base declares.
+            ref.type_position = node_type == "type_identifier";
+            references_.push_back(std::move(ref));
         }
     } else if (node_type == "identifier") {
         // Function-value use: a bare identifier in a value position (a call
@@ -1710,27 +1713,13 @@ void UnifiedExtractor::note_declared_name(TSNode node,
             node, field.data(), static_cast<uint32_t>(field.size()));
         if (!ts_node_is_null(name)) note(name);
     };
-    // A bare name or a list of them; `a.b = 1` and `a[0] = 1` use `a`.
     const auto note_targets = [&](std::string_view field) {
-        const TSNode left = ts_node_child_by_field_name(
+        const TSNode targets = ts_node_child_by_field_name(
             node, field.data(), static_cast<uint32_t>(field.size()));
-        if (ts_node_is_null(left)) return;
-        if (std::string_view(ts_node_type(left)) == "identifier") {
-            note(left);
-            return;
-        }
-        const uint32_t n = ts_node_named_child_count(left);
-        const std::string_view type = ts_node_type(left);
-        if (type != "expression_list" && type != "pattern_list" &&
-            type != "tuple_pattern") {
-            return;
-        }
-        for (uint32_t i = 0; i < n; ++i) {
-            const TSNode child = ts_node_named_child(left, i);
-            if (std::string_view(ts_node_type(child)) == "identifier") {
-                note(child);
-            }
-        }
+        if (ts_node_is_null(targets)) return;
+        std::vector<TSNode> names;
+        pattern_names(targets, visit_depth_, names);
+        for (TSNode name : names) note(name);
     };
     if (node_type.ends_with("_definition") ||
         node_type.ends_with("_declaration") || node_type.ends_with("_spec") ||
@@ -1751,6 +1740,14 @@ void UnifiedExtractor::note_declared_name(TSNode node,
         (node_type == "short_var_declaration" ||
          (node_type == "range_clause" && declares()))) {
         note_targets("left");
+    } else if (family_ == LangFamily::kJsTs) {
+        if (node_type == "variable_declarator") {
+            note_targets("name");
+        } else if (node_type == "for_in_statement" &&
+                   !ts_node_is_null(ts_node_child_by_field_name(
+                       node, "kind", 4))) {
+            note_targets("left");
+        }
     } else if (lang_ == LangId::Python) {
         if (node_type == "global_statement" ||
             node_type == "nonlocal_statement") {

@@ -379,7 +379,7 @@ void UnifiedExtractor::visit_node(TSNode node) {
     bool is_func = false;
     if (is_function_node(node_type)) {
         is_func = true;
-        TSPoint start = ts_node_start_point(node);
+        TSPoint start = declaration_start(node);
         func_key = {static_cast<int>(start.row) + 1,
                      static_cast<int>(start.column) + 1};
         complexity_stack_.push_back(1);  // base complexity = 1
@@ -723,6 +723,37 @@ std::string UnifiedExtractor::build_full_qualified_name(
     return result;
 }
 
+TSNode UnifiedExtractor::first_declaring_child(TSNode node) {
+    bool after_attribute = false;
+    const uint32_t count = ts_node_child_count(node);
+    for (uint32_t i = 0; i < count; ++i) {
+        TSNode child = ts_node_child(node, i);
+        const std::string_view type = get_node_type(child);
+        if (type == "attribute_list" || type == "attribute_declaration" ||
+            type == "annotation" || type == "marker_annotation" ||
+            type == "decorator") {
+            after_attribute = true;
+            continue;
+        }
+        if (after_attribute && type.ends_with("comment")) continue;
+        if (type == "modifiers") {
+            TSNode keyword = first_declaring_child(child);
+            if (ts_node_is_null(keyword)) {
+                after_attribute = true;
+                continue;
+            }
+            return keyword;
+        }
+        return child;
+    }
+    return TSNode{};
+}
+
+TSPoint UnifiedExtractor::declaration_start(TSNode node) {
+    TSNode child = first_declaring_child(node);
+    return ts_node_start_point(ts_node_is_null(child) ? node : child);
+}
+
 std::string_view UnifiedExtractor::node_text(TSNode node) const {
     uint32_t start = ts_node_start_byte(node);
     uint32_t end = ts_node_end_byte(node);
@@ -890,7 +921,7 @@ bool UnifiedExtractor::process_scope_node(TSNode node,
         if (!ts_node_is_null(n)) name = std::string(node_text(n));
         if (!name.empty()) {
             int start_line =
-                static_cast<int>(ts_node_start_point(node).row) + 1;
+                static_cast<int>(declaration_start(node).row) + 1;
             int end_line = static_cast<int>(get_lines().size());
             if (end_line < start_line) end_line = start_line;
 
@@ -924,7 +955,7 @@ bool UnifiedExtractor::process_scope_node(TSNode node,
         return false;
     }
 
-    int start_line = static_cast<int>(ts_node_start_point(node).row) + 1;
+    int start_line = static_cast<int>(declaration_start(node).row) + 1;
     int end_line = static_cast<int>(ts_node_end_point(node).row) + 1;
 
     ScopeInfo scope;
@@ -1072,6 +1103,38 @@ void UnifiedExtractor::process_symbol_node(TSNode node,
         if (!cpp_specifier_has_body(node)) return;  // fwd decl / usage
         extract_enum_specifier(node);
 
+    } else if (node_type == "enum_member_declaration" ||  // C#
+               node_type == "enum_constant" ||            // Java
+               node_type == "enum_variant" ||             // Rust
+               node_type == "enumerator" ||               // C, C++
+               node_type == "enum_case" ||                // PHP
+               node_type == "enum_assignment") {          // TypeScript
+        add_enum_member(ts_node_child_by_field_name(
+            node, "name", static_cast<uint32_t>(std::strlen("name"))));
+
+    } else if (node_type == "enum_entry") {  // Kotlin
+        const uint32_t count = ts_node_named_child_count(node);
+        for (uint32_t i = 0; i < count; ++i) {
+            TSNode child = ts_node_named_child(node, i);
+            const std::string_view type = get_node_type(child);
+            if (type == "simple_identifier" || type == "identifier") {
+                add_enum_member(child);
+                break;
+            }
+        }
+
+    } else if (node_type == "enum_body" &&
+               family_ == LangFamily::kJsTs) {
+        // `enum State { Ready, Done }`: a member without a value has no node
+        // of its own around the name.
+        const uint32_t count = ts_node_named_child_count(node);
+        for (uint32_t i = 0; i < count; ++i) {
+            TSNode child = ts_node_named_child(node, i);
+            if (get_node_type(child) == "property_identifier") {
+                add_enum_member(child);
+            }
+        }
+
     // === RECORDS (C#, Java) ===
     } else if (node_type == "record_declaration") {
         extract_record(node);
@@ -1138,6 +1201,17 @@ void UnifiedExtractor::process_symbol_node(TSNode node,
             grandparent_type == "event_field_declaration";
         if (!owned_by_field && !is_arrow_function_declarator(node)) {
             extract_variable(node);
+        }
+
+    } else if (node_type == "for_in_statement") {
+        // `for (const [key, value] of pairs)` declares key and value;
+        // without const, let or var it assigns to names declared before.
+        TSNode kind = ts_node_child_by_field_name(
+            node, "kind", static_cast<uint32_t>(std::strlen("kind")));
+        TSNode left = ts_node_child_by_field_name(
+            node, "left", static_cast<uint32_t>(std::strlen("left")));
+        if (!ts_node_is_null(kind) && !ts_node_is_null(left)) {
+            extract_pattern_variables(left);
         }
 
     } else if (node_type == "assignment") {
@@ -1255,6 +1329,13 @@ void UnifiedExtractor::process_symbol_node(TSNode node,
     } else if (node_type == "field_declaration") {
         if (lang_ == LangId::CSharp) {
             extract_csharp_field(node);
+        } else if (is_c_family()) {
+            extract_cpp_fields(node);
+        } else if (lang_ == LangId::Go &&
+                   ts_node_is_null(ts_node_child_by_field_name(
+                       node, "name",
+                       static_cast<uint32_t>(std::strlen("name"))))) {
+            extract_go_embedded_field(node);
         } else {
             extract_field(node);
         }

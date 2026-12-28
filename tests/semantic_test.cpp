@@ -458,6 +458,22 @@ TEST(SemanticAnnotatorTest, StringLiteralMarkerIsNotAnnotation) {
     EXPECT_EQ(sa.total_annotations(), 0);
 }
 
+TEST(SemanticAnnotatorTest, AnAnnotationAboveAttributesBelongsToTheSymbol) {
+    SemanticAnnotator sa;
+    std::string content =
+        "// @lci:labels[entry]\n"
+        "[Fact]\n"
+        "[Trait(\"a\", \"b\")]\n"
+        "public void Runs() { }\n"
+        "// @lci:labels[field]\n"
+        "@Inject Clock clock;\n"
+        "void next() { }\n";
+    sa.extract_annotations(1, "f.cs", content,
+                           {make_symbol("Runs", 4), make_symbol("next", 7)});
+    EXPECT_NE(sa.get_annotation(1, key_for(4)), nullptr);
+    EXPECT_EQ(sa.get_annotation(1, key_for(7)), nullptr);
+}
+
 // Criterion 1b: the comment form of the same marker IS an annotation.
 TEST(SemanticAnnotatorTest, CommentMarkerIsAnnotation) {
     SemanticAnnotator sa;

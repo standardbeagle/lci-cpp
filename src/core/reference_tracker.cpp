@@ -240,18 +240,11 @@ bool call_site_less(const ReferenceTracker::Snapshot::CallSite& a,
 }  // namespace
 
 std::vector<ReferenceTracker::Snapshot::SymbolHandle>
-ReferenceTracker::Snapshot::find_callables_by_last_name(
+ReferenceTracker::Snapshot::find_callables_by_name(
     std::string_view name) const {
-    std::vector<SymbolHandle> out;
-    if (name.empty()) return out;
-    symbols.range([&](SymbolID id, const EnhancedSymbol& s) {
-        const std::string_view full = s.symbol.name;
-        if (!full.ends_with(name) || !is_callable_definition(s.symbol.type))
-            return true;
-        const std::string_view head = full.substr(0, full.size() - name.size());
-        if (!head.empty() && !head.ends_with("::")) return true;
-        if (auto h = get_enhanced_symbol(id)) out.push_back(std::move(h));
-        return true;
+    auto out = find_symbols_by_name(name);
+    std::erase_if(out, [](const SymbolHandle& h) {
+        return !is_callable_definition(h->symbol.type);
     });
     return out;
 }
@@ -264,18 +257,7 @@ ReferenceTracker::Snapshot::collect_callers(std::string_view name) const {
     // Definition candidates: exact name matches that are callable. Resolution
     // already decided targets, so confirmed matching is by target ID.
     absl::flat_hash_set<SymbolID> def_ids;
-    // C++ out-of-line member definitions are stored QUALIFIED
-    // (MasterIndex::update_file), so a bare name needs a walk over all symbols
-    // to find them. An exact match elsewhere does not make them fewer: one
-    // class may define the name in its body and another out of line.
-    if (name.find(':') == std::string_view::npos) {
-        out.definitions = find_callables_by_last_name(name);
-    } else {
-        for (auto& h : find_symbols_by_name(name)) {
-            if (is_callable_definition(h->symbol.type))
-                out.definitions.push_back(std::move(h));
-        }
-    }
+    out.definitions = find_callables_by_name(name);
     for (const auto& h : out.definitions) def_ids.insert(h->id);
     std::sort(out.definitions.begin(), out.definitions.end(),
               [](const SymbolHandle& a, const SymbolHandle& b) {
@@ -392,12 +374,15 @@ std::vector<Reference> ReferenceTracker::Snapshot::get_references_by_id(
 
 std::vector<ReferenceTracker::Snapshot::SymbolHandle>
 ReferenceTracker::Snapshot::find_symbols_by_name(std::string_view name) const {
-    auto ids = symbols.get_symbols_by_name(name);
+    const auto exact = symbols.get_symbols_by_name(name);
+    const auto members = symbols.get_members_by_last_name(name);
     std::vector<SymbolHandle> result;
-    result.reserve(ids.size());
-    for (SymbolID id : ids) {
-        if (const auto* s = symbols.get(id)) {
-            result.emplace_back(shared_from_this(), s);
+    result.reserve(exact.size() + members.size());
+    for (const auto ids : {exact, members}) {
+        for (SymbolID id : ids) {
+            if (const auto* s = symbols.get(id)) {
+                result.emplace_back(shared_from_this(), s);
+            }
         }
     }
     return result;
@@ -819,6 +804,9 @@ void ReferenceTracker::process_all_references() {
             if (source_id == 0) {
                 source_id = find_symbol_at_location(s, owner_fid, ref.line,
                                                      ref.column);
+                if (ref.type == ReferenceType::Extends) {
+                    source_id = extending_type(s, source_id);
+                }
                 if (source_id != 0) ref.source_symbol = source_id;
             }
             if (target_id == 0) {
@@ -1253,6 +1241,47 @@ SymbolID ReferenceTracker::find_symbol_at_location(
     return 0;
 }
 
+namespace {
+
+/// Symbols a TYPE-position reference may resolve to.
+bool is_type_like_symbol(SymbolType t) {
+    switch (t) {
+        case SymbolType::Class:
+        case SymbolType::Struct:
+        case SymbolType::Interface:
+        case SymbolType::Type:
+        case SymbolType::Enum:
+        case SymbolType::Record:
+        case SymbolType::Delegate:
+            return true;
+        default:
+            return false;
+    }
+}
+
+}  // namespace
+
+SymbolID ReferenceTracker::extending_type(const Snapshot& s,
+                                          SymbolID at_location) {
+    const auto* field = s.symbols.get(at_location);
+    if (field == nullptr || field->symbol.type != SymbolType::Field) {
+        return at_location;
+    }
+    SymbolID innermost = at_location;
+    int innermost_line = 0;
+    for (SymbolID id : s.symbols.get_symbols_by_file(field->symbol.file_id)) {
+        const auto* sym = s.symbols.get(id);
+        if (sym != nullptr && is_type_like_symbol(sym->symbol.type) &&
+            sym->symbol.line > innermost_line &&
+            sym->symbol.line <= field->symbol.line &&
+            sym->symbol.end_line >= field->symbol.end_line) {
+            innermost = id;
+            innermost_line = sym->symbol.line;
+        }
+    }
+    return innermost;
+}
+
 uint64_t ReferenceTracker::fnv1a_hash_name(std::string_view name) {
     uint64_t h = kFnvOffset64;
     for (char c : name) {
@@ -1400,26 +1429,6 @@ std::string file_stem_of_path(std::string_view path) {
 }
 }  // namespace
 
-namespace {
-
-/// Symbols a TYPE-position reference may resolve to.
-bool is_type_like_symbol(SymbolType t) {
-    switch (t) {
-        case SymbolType::Class:
-        case SymbolType::Struct:
-        case SymbolType::Interface:
-        case SymbolType::Type:
-        case SymbolType::Enum:
-        case SymbolType::Record:
-        case SymbolType::Delegate:
-            return true;
-        default:
-            return false;
-    }
-}
-
-}  // namespace
-
 SymbolID ReferenceTracker::resolve_reference_target(
     const Snapshot& s, const StoredRef& ref, FileID owner_fid,
     std::string_view full_name, std::span<const SymbolID> file_symbol_ids) {
@@ -1450,6 +1459,8 @@ SymbolID ReferenceTracker::resolve_reference_target(
     // Type-position refs resolve against a different candidate set, so they
     // must not share cache entries with same-named value/call refs.
     if (ref.type_position) name_hash ^= 0xd6e8feb86659fd93ULL;
+    // Neither do calls: they never resolve to a member of an enum.
+    if (ref.type == ReferenceType::Call) name_hash ^= 0xe7037ed1a0b428dbULL;
     // Arity-preferring resolution: a known call-site argument count changes
     // the answer among same-name overloads, so it gets its own cache slot.
     const uint8_t call_args = ref.stored_arg_count();
@@ -1633,6 +1644,11 @@ SymbolID ReferenceTracker::resolve_reference_target(
         }
     }
 
+    // `Reset()` is the function, not the `Reset` of an enum beside it.
+    const auto is_uncallable = [&ref](SymbolType type) {
+        return ref.type == ReferenceType::Call && type == SymbolType::EnumMember;
+    };
+
     bool exclude_source = false;
     // Check same-file symbols first (fast path). A foreign-receiver call of
     // unknown type takes NO name-only match at all — not the calling symbol
@@ -1652,6 +1668,7 @@ SymbolID ReferenceTracker::resolve_reference_target(
                 if (ref.type_position &&
                     !is_type_like_symbol(sym->symbol.type))
                     continue;
+                if (is_uncallable(sym->symbol.type)) continue;
                 if (first_match == 0) first_match = id;
                 if (id != ref.source_symbol && other_match == 0)
                     other_match = id;
@@ -1731,6 +1748,12 @@ SymbolID ReferenceTracker::resolve_reference_target(
             // use into an ambiguous no-edge.
             if (ref.type_position && !is_type_like_symbol(sym->symbol.type))
                 continue;
+            if (is_uncallable(sym->symbol.type)) continue;
+            // `copy(a, b)` in another file is not the field `copy` of a type.
+            if (ref.type == ReferenceType::Call &&
+                sym->symbol.type == SymbolType::Field) {
+                continue;
+            }
             LangFamily family = LangFamily::kUnknown;
             bool low_quality = false;
             uint64_t dir_hash = 0;

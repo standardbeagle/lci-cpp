@@ -172,6 +172,30 @@ TEST(SymbolStoreTest, SymbolsByName) {
     EXPECT_EQ(static_cast<int>(main_syms.size()), 1);
 }
 
+TEST(SymbolStoreTest, MembersByLastName) {
+    SymbolStore store;
+    const auto method = [](SymbolID id, const char* name) {
+        return make_symbol(id, name, SymbolType::Method, 1, 1, 0, 5, 0);
+    };
+    store.set(1, method(1, "Plan::Reset"));
+    store.set(2, method(2, "Clock::Reset"));
+    store.set(3, method(3, "Reset"));
+
+    const auto ids = [&store] {
+        const auto found = store.get_members_by_last_name("Reset");
+        return std::vector<SymbolID>(found.begin(), found.end());
+    };
+    EXPECT_EQ(ids(), (std::vector<SymbolID>{1, 2}));
+    EXPECT_TRUE(store.get_members_by_last_name("set").empty());
+
+    store.set(1, method(1, "Plan::Start"));
+    EXPECT_EQ(ids(), (std::vector<SymbolID>{2}));
+    EXPECT_EQ(store.get_members_by_last_name("Start").size(), 1u);
+
+    store.remove(2);
+    EXPECT_TRUE(ids().empty());
+}
+
 // ---------------------------------------------------------------------------
 // SymbolStore - statistics
 // ---------------------------------------------------------------------------

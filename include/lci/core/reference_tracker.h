@@ -694,10 +694,8 @@ class ReferenceTracker {
         /// ("Type::name").
         CallersResult collect_callers(std::string_view name) const;
 
-        /// Callable symbols named `name` or "Type::name" (how C++
-        /// out-of-line members are stored). Walks all symbols; query paths
-        /// only.
-        std::vector<SymbolHandle> find_callables_by_last_name(
+        /// find_symbols_by_name without the symbols no call can reach.
+        std::vector<SymbolHandle> find_callables_by_name(
             std::string_view name) const;
 
         /// Number of live Call refs whose SOURCE is `symbol_id` that dispatch
@@ -705,6 +703,8 @@ class ReferenceTracker {
         /// function makes whose target is not statically known.
         int count_dynamic_calls_out(SymbolID symbol_id) const;
 
+        /// Symbols named `name`, then the C++ members defined out of line as
+        /// "Type::name".
         std::vector<SymbolHandle> find_symbols_by_name(
             std::string_view name) const;
         std::vector<Reference> get_symbol_references(
@@ -811,6 +811,10 @@ class ReferenceTracker {
     ScopeChain build_symbol_scope_chain(
         const Symbol& symbol, std::span<const ScopeInfo> scopes);
 
+
+    /// Embedding a type in a Go struct declares a field in the same place; the
+    /// struct is what extends the type, not the field.
+    static SymbolID extending_type(const Snapshot& s, SymbolID at_location);
 
     SymbolID find_symbol_at_location(const Snapshot& s, FileID file_id,
                                      int line, int col) const;
