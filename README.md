@@ -85,6 +85,7 @@ binaries need glibc 2.38 or newer (Ubuntu 24.04 or equivalent). The `.deb` and
 | `lci search PATTERN` | substring + symbol-aware ranked search across the corpus |
 | `lci grep PATTERN` | literal text search over the corpus, grep-style output |
 | `lci show NAME[,NAME...]` | whole functions and types with line numbers, by name, `File.cs:Name` or `File.cs:120-180` |
+| `lci changed BASE..HEAD` | functions added, changed and removed, with their line counts; `--at REF` makes `show`, `browse` and `search` read a commit |
 | `lci tree SYMBOL` | function call hierarchy with annotations |
 | `lci def SYMBOL` / `lci refs SYMBOL` | definition + reference lookup |
 | `lci git-analyze` | analyze working-set changes for duplicates, naming, complexity |

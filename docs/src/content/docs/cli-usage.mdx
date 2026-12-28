@@ -64,12 +64,36 @@ lci show Mover.Move,Stop           # several, one of them by its type too
 lci show src/Mover.cs:Move         # the one in this file
 lci show src/Mover.cs:120-180      # these lines and the functions they touch
 lci show Move --max-lines 500      # up to 500 lines of it (200 by default)
+lci show Move --at main            # as it is on main, without a checkout
 ```
 
 The comment and attributes above a function come with it, and each line has its
 number in the file. A definition over the limit answers with its head, an
 outline of the rest and the command for more. The exit status is 1 when a
 target names nothing.
+
+### Code at a commit
+
+`--at` makes `lci show`, `lci browse` and `lci search` read a commit, branch or
+tag instead of the files on the disk. Nothing is checked out.
+
+```sh
+lci show Mover.Move --at main      # the function as it is on main
+lci browse src/Mover.cs --at v1.2  # the outline of the file at a tag
+lci search retry --at HEAD~3       # text and symbols of an older commit
+lci changed main...HEAD            # functions this branch added, changed, removed
+lci changed HEAD                   # the same for edits that are not committed
+```
+
+The first question about a commit reads the files that differ from yours out of
+git; the server keeps the last four commits. Which files belong to the index
+is decided by the configuration and `.gitignore` files on the disk. With `--at`,
+`lci search` refuses `--invert-match`, `--rank-by recency` and a regex without a
+literal of three characters: they read the disk.
+
+`lci changed` lists each function with its line and its length before and after.
+One that only moved within its file is not listed. A file that changed outside
+of functions is named at the end.
 
 ## Git analysis
 
