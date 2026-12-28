@@ -43,6 +43,11 @@ CASES = {
         "oracle_command": "rg -l '^func \\(pb \\*PocketBase\\) Start' --glob '*.go'",
         "answer": ["pocketbase.go"],
     },
+    "dict": {
+        "question": "Which function makes the command that manages superusers?",
+        "oracle_command": "rg -n '^func NewSuperuserCommand' cmd/superuser.go",
+        "answer": ["NewSuperuserCommand", "cmd/superuser.go"],
+    },
     "find_files": {
         "question": "Which Go files have record_upsert in their path?",
         "oracle_command": "find . -type f -name '*record_upsert*.go' -printf '%P\\n' | LC_ALL=C sort",

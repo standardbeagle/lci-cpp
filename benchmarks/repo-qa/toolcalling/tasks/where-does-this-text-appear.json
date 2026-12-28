@@ -7,7 +7,8 @@
     "find_files",
     "get_context",
     "callers",
-    "semantic_annotations"
+    "semantic_annotations",
+    "dict"
   ],
   "control": false,
   "prompt": "Somewhere in this project a literal phrase appears in the source text. Find every place that phrase occurs.",

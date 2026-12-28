@@ -20,6 +20,7 @@ ARGS = {
     "code_insight": {"analysis": "overview", "max_results": 10},
     "context": {"operation": "save", "refs": [{"f": "pocketbase.go", "l": {"start": 160, "end": 181}}], "to_string": True},
     "debug_info": {"mode": "files", "file_path": "pocketbase.go", "max_results": 10},
+    "dict": {"word": "superuser command", "max": 5},
     "find_files": {"pattern": "record_upsert", "filter": "go", "max": 10},
     "get_context": {"name": "Start", "mode": "compact"},
     "git_analysis": {"scope": "commit", "base_ref": "HEAD", "max_findings": 5},
