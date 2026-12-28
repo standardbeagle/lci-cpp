@@ -863,6 +863,14 @@ ToolResult handle_browse_file(const nlohmann::json& params,
             " symbols are not shown. Repeat the call with max=" +
             std::to_string(total) + " for all of them.";
     }
+    if (const int bodiless =
+            count_declarations_without_body(indexer, target_fid);
+        bodiless > 0) {
+        response["declarations_without_body"] = bodiless;
+        response["declarations_hint"] =
+            "function declarations without a body have no symbol and are not "
+            "listed; read the file for them.";
+    }
     if (outline.locals_left_out > 0) {
         response["locals_left_out"] = outline.locals_left_out;
         response["locals_hint"] =

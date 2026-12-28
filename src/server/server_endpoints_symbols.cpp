@@ -636,6 +636,11 @@ void IndexServer::handle_browse_file(const httplib::Request& req,
     j["total"] = total;
     j["showing"] = static_cast<int>(entries.size());
     j["has_more"] = static_cast<int>(entries.size()) < total;
+    if (const int bodiless =
+            count_declarations_without_body(*indexer_, target_fid);
+        bodiless > 0) {
+        j["declarations_without_body"] = bodiless;
+    }
     if (outline.locals_left_out > 0) {
         j["locals_left_out"] = outline.locals_left_out;
     }

@@ -331,10 +331,13 @@ Symbol outline for a single file, with optional stats.
 | `show_stats` | boolean | false | Append file-level stats. |
 
 **Output**: `{file{path,file_id,language}, symbols[], total, showing,
-has_more, more_hint?, locals_left_out?, locals_hint?, stats?}`. A cut list says
+has_more, more_hint?, declarations_without_body?, declarations_hint?,
+locals_left_out?, locals_hint?, stats?}`. A cut list says
 so: `total` counts every match, `showing` the listed ones, and `more_hint`
 names the `max` that lists them all. `locals_left_out` counts the matches that
-only `locals=true` lists. `stats`:
+only `locals=true` lists. `declarations_without_body` counts the C and C++
+prototypes and TypeScript overload signatures of the file, which have no
+symbol. `stats`:
 `symbol_count`, `function_count`, `type_count`, `exported_count`,
 `max_complexity`, `avg_complexity` (computed over the whole file, not the
 filtered subset).

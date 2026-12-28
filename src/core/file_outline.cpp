@@ -1,11 +1,20 @@
 #include <lci/core/file_outline.h>
 
 #include <algorithm>
+#include <filesystem>
+#include <fstream>
+#include <iterator>
 #include <string>
+#include <vector>
 
 #include <absl/strings/ascii.h>
 
+#include <tree_sitter/api.h>
+
+#include <lci/core/file_content_store.h>
 #include <lci/core/symbol_filter.h>
+#include <lci/indexing/master_index.h>
+#include <lci/parser/parser.h>
 
 namespace lci {
 
@@ -120,6 +129,99 @@ FileOutlineStats file_outline_stats(
             static_cast<double>(total_complexity) / with_complexity;
     }
     return out;
+}
+
+namespace {
+
+TSNode child_by_field(TSNode node, std::string_view field) {
+    return ts_node_child_by_field_name(node, field.data(),
+                                       static_cast<uint32_t>(field.size()));
+}
+
+/// `*Find(int)` declares a function, `(*done)(int)` a variable that holds one.
+bool declares_function(TSNode declarator) {
+    while (!ts_node_is_null(declarator)) {
+        const std::string_view type = ts_node_type(declarator);
+        TSNode inner = child_by_field(declarator, "declarator");
+        if (type == "function_declarator") {
+            return ts_node_is_null(inner) ||
+                   std::string_view(ts_node_type(inner)) !=
+                       "parenthesized_declarator";
+        }
+        if (type == "reference_declarator" && ts_node_is_null(inner) &&
+            ts_node_named_child_count(declarator) > 0) {
+            inner = ts_node_named_child(declarator, 0);
+        }
+        declarator = inner;
+    }
+    return false;
+}
+
+int declarations_without_body_at(TSNode node) {
+    const std::string_view type = ts_node_type(node);
+    if (type == "function_signature") return 1;
+    if (type == "method_signature") {
+        const TSNode parent = ts_node_parent(node);
+        return !ts_node_is_null(parent) &&
+               std::string_view(ts_node_type(parent)) == "class_body";
+    }
+    if (type != "declaration" && type != "field_declaration") return 0;
+    int found = 0;
+    const uint32_t count = ts_node_child_count(node);
+    for (uint32_t i = 0; i < count; ++i) {
+        const char* field = ts_node_field_name_for_child(node, i);
+        if (field != nullptr && std::string_view(field) == "declarator" &&
+            declares_function(ts_node_child(node, i))) {
+            ++found;
+        }
+    }
+    return found;
+}
+
+}  // namespace
+
+int count_declarations_without_body(std::string_view content,
+                                    std::string_view extension) {
+    parser::Language language{};
+    if (!parser::language_from_extension(extension, language) ||
+        (language != parser::Language::Cpp && language != parser::Language::C &&
+         language != parser::Language::TypeScript)) {
+        return 0;
+    }
+    auto ts_parser = parser::make_parser(language);
+    if (!ts_parser) return 0;
+    parser::UniqueTree tree(
+        ts_parser_parse_string(ts_parser.get(), nullptr, content.data(),
+                               static_cast<uint32_t>(content.size())));
+    if (!tree) return 0;
+
+    int found = 0;
+    std::vector<TSNode> open = {ts_tree_root_node(tree.get())};
+    while (!open.empty()) {
+        const TSNode node = open.back();
+        open.pop_back();
+        const std::string_view type = ts_node_type(node);
+        // `Foo bar(x);` in a body is a variable more often than a prototype.
+        if (type == "compound_statement" || type == "statement_block") continue;
+        found += declarations_without_body_at(node);
+        const uint32_t count = ts_node_named_child_count(node);
+        for (uint32_t i = 0; i < count; ++i) {
+            open.push_back(ts_node_named_child(node, i));
+        }
+    }
+    return found;
+}
+
+int count_declarations_without_body(const MasterIndex& index, FileID file_id) {
+    const std::string path = index.get_file_path(file_id);
+    const std::string extension =
+        std::filesystem::path(path).extension().string();
+    if (const auto held = index.file_content_store().get_file(file_id)) {
+        return count_declarations_without_body(held->view(), extension);
+    }
+    std::ifstream in(path, std::ios::binary);
+    const std::string content{std::istreambuf_iterator<char>(in), {}};
+    return count_declarations_without_body(content, extension);
 }
 
 }  // namespace lci

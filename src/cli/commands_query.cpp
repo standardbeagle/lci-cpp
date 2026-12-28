@@ -733,6 +733,13 @@ void print_browse_left_out(const nlohmann::json& result,
                     "--max %d\n",
                     left_out, total, command.c_str(), total);
     }
+    if (const int bodiless = result.value("declarations_without_body", 0);
+        bodiless > 0) {
+        std::printf("  ... %d function declaration%s without a body not "
+                    "listed; read the file for %s\n",
+                    bodiless, bodiless == 1 ? "" : "s",
+                    bodiless == 1 ? "it" : "them");
+    }
     if (locals > 0) {
         std::printf("  ... %d local variable%s left out; with them: %s "
                     "--locals --max %d\n",

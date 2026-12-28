@@ -644,6 +644,42 @@ TEST_F(AnswerCompletenessTest, ACallOnAnEmbeddedTypeFindsItsMethod) {
     }
 }
 
+TEST_F(AnswerCompletenessTest, TreeHoldsTheCallsOfFunctionLiterals) {
+    write("a.go",
+          "package a\n\nfunc Next() {}\n\nfunc Log() {}\n\n"
+          "func Handler() func() {\n\treturn func() {\n"
+          "\t\tdefer func() { Log() }()\n\t\tNext()\n\t}\n}\n");
+    index();
+    auto handler = index_->ref_tracker().pin()->find_symbol_by_name("Handler");
+    ASSERT_NE(handler, nullptr);
+    const auto tree =
+        index_->ref_tracker().build_function_tree(handler->id, 1, {});
+    std::set<std::string> calls;
+    for (const auto& child : tree.children) calls.insert(child.name);
+    EXPECT_EQ(calls, (std::set<std::string>{"Log", "Next"}));
+}
+
+TEST_F(AnswerCompletenessTest, BrowseCountsTheDeclarationsWithoutABody) {
+    write("util.h",
+          "#define NORETURN\nNORETURN void Fatal(const char* msg, ...);\n"
+          "int size, *Find(int), (*done)(int);\n"
+          "struct Plan {\n  bool more() const;\n  int left;\n"
+          "  void stop() { Plan other(left); }\n};\n");
+    write("a.ts",
+          "export function size(x: string): number;\n"
+          "export function size(x: number): number;\n"
+          "export function size(x: any): number { return 1; }\n"
+          "interface Shape { area(): number }\n");
+    write("a.go", "package a\n\nfunc Run() {}\n");
+    index();
+    EXPECT_EQ(browse({{"file", "util.h"}}).value("declarations_without_body", 0),
+              3);
+    EXPECT_EQ(browse({{"file", "a.ts"}}).value("declarations_without_body", 0),
+              2);
+    EXPECT_FALSE(
+        browse({{"file", "a.go"}}).contains("declarations_without_body"));
+}
+
 TEST_F(AnswerCompletenessTest, AUseCountsOnceAndADeclarationIsNoUse) {
     write("a.py",
           "LIMIT = 3\n\n\ndef load(size):\n    return size\n\n\n"
