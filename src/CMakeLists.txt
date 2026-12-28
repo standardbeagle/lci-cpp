@@ -10,6 +10,7 @@ add_library(lci_lib STATIC
     core/file_outline.cpp
     core/symbol_filter.cpp
     core/symbol_source.cpp
+    core/changed_functions.cpp
     core/reference_tracker.cpp
     core/import_resolver.cpp
     core/portable.cpp

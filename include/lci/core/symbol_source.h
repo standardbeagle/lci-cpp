@@ -36,9 +36,11 @@ struct ShownSource {
 ///   path/File.cs:Name             those in this file
 ///   path/File.cs:120-180          these lines and the functions they touch
 /// A target gets at most `max_lines` lines. A longer definition answers with
-/// its head and an outline of the rest.
+/// its head and an outline of the rest. `at` is the commit, as the caller
+/// named it, that `index` holds; the commands in the answer repeat it.
 ShownSource show_source(const MasterIndex& index,
                         const std::vector<std::string>& targets,
-                        int max_lines = kShowMaxLines);
+                        int max_lines = kShowMaxLines,
+                        const std::string& at = {});
 
 }  // namespace lci

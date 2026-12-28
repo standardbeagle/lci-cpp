@@ -167,6 +167,11 @@ std::string why_not_indexed(const std::string& root, const std::string& asked) {
     return "file not found: " + asked;
 }
 
+std::string not_in_commit(std::string_view asked, const std::string& at) {
+    return "no file " + std::string(asked) + " in " + at +
+           ", or the index leaves it out";
+}
+
 std::optional<FileChoice> choose_file(std::vector<FileCandidate> candidates) {
     if (candidates.empty()) return std::nullopt;
     std::sort(candidates.begin(), candidates.end(),

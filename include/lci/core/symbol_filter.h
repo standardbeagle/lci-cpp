@@ -71,6 +71,8 @@ bool path_matches_glob(std::string_view path, std::string_view pattern);
 /// The error for a file that the index does not have. One that is on disk was
 /// left out, which is not the same as not being there.
 std::string why_not_indexed(const std::string& root, const std::string& asked);
+/// The same for a commit, named as the caller did.
+std::string not_in_commit(std::string_view asked, const std::string& at);
 
 /// Nothing when there is no candidate.
 std::optional<FileChoice> choose_file(std::vector<FileCandidate> candidates);

@@ -82,7 +82,8 @@ class SourceFile {
           held_(index.file_content_store().get_file(id)),
           on_disk_(index.reload_evicted_content(*index.load_snapshot(), id)) {
         std::string_view rest = held_ ? held_->view() : on_disk_;
-        stale_ = held_ && held_->view() != on_disk_;
+        stale_ = held_ && index.is_of_the_disk() &&
+                 held_->view() != on_disk_;
         while (!rest.empty()) {
             const size_t end = rest.find('\n');
             std::string_view line = rest.substr(0, end);
@@ -188,11 +189,6 @@ std::string to_text(LineSpan span) {
     return std::to_string(span.first) + "-" + std::to_string(span.last);
 }
 
-/// The command for these lines of the file.
-std::string show_lines_command(const SourceFile& file, LineSpan span) {
-    return "lci show " + shell_quoted(file.path() + ":" + to_text(span));
-}
-
 std::string described(const EnhancedSymbol& sym) {
     std::string out(to_string(sym.symbol.type));
     out += ' ';
@@ -219,11 +215,12 @@ bool is_code_with_body(const EnhancedSymbol& sym) {
 
 class SourceAnswer {
   public:
-    SourceAnswer(const MasterIndex& index, int max_lines)
+    SourceAnswer(const MasterIndex& index, int max_lines, const std::string& at)
         : index_(index),
           root_(index.config().project.root),
           symbols_(index.ref_tracker().pin()),
-          max_lines_(std::max(1, max_lines)) {}
+          max_lines_(std::max(1, max_lines)),
+          at_(at) {}
 
     void add(std::string_view target);
     ShownSource take() && { return std::move(out_); }
@@ -258,10 +255,25 @@ class SourceAnswer {
         return std::string(relative_to_root(index_.get_file_path(id), root_));
     }
 
+    /// `lci <verb>` for one thing in the version of the code shown here.
+    std::string command(const char* verb, const std::string& target) const {
+        return std::string("lci ") + verb +
+               (at_.empty() ? "" : " --at " + shell_quoted(at_)) + " " +
+               shell_quoted(target);
+    }
+    std::string show_lines_command(const SourceFile& file, LineSpan span) const {
+        return command("show", file.path() + ":" + to_text(span));
+    }
+    std::string no_such_file(std::string_view asked) const {
+        return at_.empty() ? why_not_indexed(root_, std::string(asked))
+                           : not_in_commit(asked, at_);
+    }
+
     const MasterIndex& index_;
     std::string root_;
     std::shared_ptr<const ReferenceTracker::Snapshot> symbols_;
     int max_lines_;
+    std::string at_;
     ShownSource out_;
 };
 
@@ -328,7 +340,7 @@ void SourceAnswer::add_range(std::string_view asked_file, LineSpan asked,
     const auto choice = find_indexed_file(index_, asked_file,
                                           /*wildcards=*/false);
     if (!choice) {
-        return miss(target, why_not_indexed(root_, std::string(asked_file)));
+        return miss(target, no_such_file(asked_file));
     }
     const SourceFile file(index_, choice->id);
     if (asked.first < 1 || asked.last < asked.first ||
@@ -509,15 +521,15 @@ std::string SourceAnswer::nothing_named(std::string_view asked_file,
     if (asked_file.empty()) {
         if (const auto file = find_indexed_file(index_, name, false)) {
             const std::string path(relative_to_root(file->path, root_));
-            return path + " is a file. Its functions: lci browse " +
-                   shell_quoted(path) + "; its lines: lci show " +
-                   shell_quoted(path + ":1-" + std::to_string(max_lines_));
+            return path + " is a file. Its functions: " +
+                   command("browse", path) + "; its lines: " +
+                   command("show", path + ":1-" + std::to_string(max_lines_));
         }
         return "no symbol named " + shown +
-               " in the index. As text: lci search " + shell_quoted(shown);
+               " in the index. As text: " + command("search", shown);
     }
     const auto file = find_indexed_file(index_, asked_file, false);
-    if (!file) return why_not_indexed(root_, std::string(asked_file));
+    if (!file) return no_such_file(asked_file);
     const std::string path(relative_to_root(file->path, root_));
     const FileGaps gaps = find_file_gaps(index_, file->id);
     if (!gaps.symbols_unknown.empty()) {
@@ -526,7 +538,7 @@ std::string SourceAnswer::nothing_named(std::string_view asked_file,
                "): ask for its lines, as in " + shell_quoted(path + ":1-200");
     }
     return "no symbol named " + shown + " in " + path +
-           ". What it has: lci browse " + shell_quoted(path);
+           ". What it has: " + command("browse", path);
 }
 
 void SourceAnswer::add_symbols(std::string_view asked_file,
@@ -597,7 +609,9 @@ void SourceAnswer::add_symbols(std::string_view asked_file,
         }
         if (listed.size() > kMostListed) {
             note("and " + std::to_string(listed.size() - kMostListed) +
-                 " more: lci def " + shell_quoted(last_name(name)));
+                 " more" +
+                 (at_.empty() ? ": lci def " + shell_quoted(last_name(name))
+                              : std::string()));
         }
     }
     if (locals > 0) {
@@ -674,9 +688,9 @@ void SourceAnswer::print_outline(const SourceFile& file,
 
 ShownSource show_source(const MasterIndex& index,
                         const std::vector<std::string>& targets,
-                        int max_lines) {
+                        int max_lines, const std::string& at) {
     return index.read_one_generation([&] {
-        SourceAnswer answer(index, max_lines);
+        SourceAnswer answer(index, max_lines, at);
         for (std::string_view list : targets) {
             while (true) {
                 const size_t comma = list.find(',');
