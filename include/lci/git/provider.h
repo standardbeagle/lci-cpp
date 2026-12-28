@@ -87,8 +87,13 @@ class Provider {
     bool run_git(const std::vector<std::string>& args, std::string& out,
                  const subprocess::CaptureLimits& limits = {}) const;
 
+    /// In a partial clone git downloads whatever object it is asked for and
+    /// lacks, also for a rev-parse. After this it is an error instead.
+    void forbid_downloads() { downloads_ = false; }
+
   private:
     std::string repo_root_;
+    bool downloads_{true};
 
     bool get_staged_files(std::vector<ChangedFile>& out) const;
     bool get_wip_files(std::vector<ChangedFile>& out) const;

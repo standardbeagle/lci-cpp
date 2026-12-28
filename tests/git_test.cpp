@@ -929,7 +929,7 @@ TEST(GitFrequency, FilePatternReachesGitAsOnePathspecArg) {
         "-c user.email=fixture@lci.test -c user.name=lci-fixture "
         "-c commit.gpgsign=false commit -q -m fixture"));
 
-    // Fake git: logs the first argument + argc + every argument, then execs the
+    // Fake git: logs subcommand + argc + every argument, then execs the
     // real git so results stay real.
     std::string real_git;
     ASSERT_TRUE(lci::subprocess::run_capture({"which", "git"}, "", real_git));
@@ -975,7 +975,7 @@ TEST(GitFrequency, FilePatternReachesGitAsOnePathspecArg) {
     std::string line;
     bool found_log = false;
     while (std::getline(log, line)) {
-        if (line.find(" [log] ") != std::string::npos) {
+        if (line.rfind("log ", 0) == 0) {
             found_log = true;
             EXPECT_NE(line.find("[*.go]"), std::string::npos)
                 << "pattern must be one verbatim pathspec arg: " << line;

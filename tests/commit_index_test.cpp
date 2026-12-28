@@ -21,6 +21,7 @@
 #include <lci/config.h>
 #include <lci/core/line_endings.h>
 #include <lci/core/subprocess.h>
+#include <lci/git/provider.h>
 #include <lci/indexing/master_index.h>
 #include <lci/search/search_engine.h>
 #include <lci/server/client.h>
@@ -499,6 +500,7 @@ TEST_F(CommitIndexTest, APartialCloneThatLacksFilesIsAnError) {
         {"git", "clone", "-q", "--filter=blob:none", url, part.string()}, "",
         out));
     repo_ = part;
+    git({"config", "protocol.file.allow", "always"});
     ASSERT_NO_FATAL_FAILURE(serve("app"));
     EXPECT_NE(show("Move", "one").find("partial clone"), npos);
     EXPECT_NE(show("Move", "two").find("new_way"), npos);
@@ -523,6 +525,12 @@ TEST_F(CommitIndexTest, APartialCloneThatLacksFilesIsAnError) {
               npos);
     ASSERT_TRUE(subprocess::run_capture(objects, part.string(), out));
     EXPECT_EQ(out, before);
+
+    // The analysis of changes still gets what it lacks, as git does.
+    git::Provider provider;
+    ASSERT_TRUE(git::Provider::create(part.string(), provider));
+    ASSERT_TRUE(provider.get_file_content("one", "app/move.go", out));
+    EXPECT_NE(out.find("old_way"), npos);
     std::error_code ec;
     fs::remove_all(whole, ec);
 }
