@@ -13,7 +13,8 @@ SCRIPT = Path(__file__).resolve().parents[2] / "scripts" / "bench_compare.py"
 # Stands in for lci_benchmarks. The machine's speed is a file that every run
 # changes, so a program's time depends on when it runs, as on a real machine.
 FAKE = """#!{python}
-import json, sys
+import json, re, sys
+only = next(a.split("=", 1)[1] for a in sys.argv if a.startswith("--benchmark_filter="))
 out = next(a.split("=", 1)[1] for a in sys.argv if a.startswith("--benchmark_out="))
 times, state, speeds, per_round = {times!r}, {state!r}, {speeds!r}, {per_round!r}
 n = int(open(state).read())
@@ -21,7 +22,8 @@ own = {own!r}
 open(state, "w").write(str(n + 1))
 slow = speeds[(n // per_round) % len(speeds)] * own[(n // per_round) % len(own)]
 json.dump({{"benchmarks": [{{"name": k, "real_time": v * slow, "time_unit": "ns"}}
-                           for k, v in times.items()]}}, open(out, "w"))
+                           for k, v in times.items()
+                           if only[0] == "-" or re.search(only, k)]}}, open(out, "w"))
 sys.exit({code})
 """
 
@@ -93,6 +95,30 @@ class BenchCompare(unittest.TestCase):
         self.assertEqual(code, 1, out)
         self.assertIn("BM_A: 1.60x of previous", out)
 
+    def test_a_slow_first_measurement_must_be_confirmed(self):
+        # Two programs, five rounds each time: slow in the first five rounds only.
+        slow_once = (1.6,) * 5 + (1.0,) * 5
+        old = self.program("old", {"BM_A": 100, "BM_B": 7})
+        code, out = self.gate(self.program("new", {"BM_A": 100, "BM_B": 7}, own=slow_once), old)
+        self.assertEqual(code, 0, out)
+        self.assertIn("BM_A: 1.60x of previous, then 1.00x  not confirmed", out)
+        self.assertIn("bench_compare: OK", out)
+
+    def test_a_slow_second_measurement_fails(self):
+        # The first time says 1.6, the second 1.7: the second is reported.
+        code, out = self.gate(self.program("new", {"BM_A": 100}, own=(1.6,) * 5 + (1.7,) * 5),
+                              self.program("old", {"BM_A": 100}))
+        self.assertEqual(code, 1, out)
+        self.assertIn("BM_A: 1.70x of previous", out)
+
+    def test_only_the_benchmarks_beyond_the_limit_are_measured_again(self):
+        new = self.program("new", {"BM_A/10": 200, "BM_A/100": 100, "BM_B<int>(x)": 200})
+        old = self.program("old", {"BM_A/10": 100, "BM_A/100": 100, "BM_B<int>(x)": 100})
+        code, out = self.gate(new, old)
+        self.assertEqual(code, 1, out)
+        again = json.loads((self.dir / "out" / "current-5.json").read_text())["benchmarks"]
+        self.assertEqual([b["name"] for b in again], ["BM_A/10", "BM_B<int>(x)"])
+
     def test_results_of_an_earlier_run_are_not_used(self):
         a = self.program("a", {"BM_A": 1})
         self.assertEqual(self.gate(a, a)[0], 0)
@@ -129,10 +155,15 @@ class BenchCompare(unittest.TestCase):
 
     def test_a_loaded_machine_reports_and_enforces_nothing(self):
         code, out = self.gate(self.program("new", {"BM_A": 200}), self.program("old", {"BM_A": 100}),
-                              load="5.0")
+                              load="6.1")
         self.assertEqual(code, 0, out)
         self.assertIn("SKIPPED", out)
         self.assertNotIn("bench_compare: OK", out)
+
+    def test_the_usual_load_of_the_shared_runner_is_judged(self):
+        code, out = self.gate(self.program("new", {"BM_A": 200}), self.program("old", {"BM_A": 100}),
+                              load="5.9")
+        self.assertEqual(code, 1, out)
 
 
 if __name__ == "__main__":
