@@ -1262,6 +1262,7 @@ TEST(GitProviderParse, RefsBeginningWithDashAreRejected) {
     EXPECT_FALSE(is_safe_ref("--output=/tmp/pwned"));
     EXPECT_FALSE(is_safe_ref("-n"));
     EXPECT_FALSE(is_safe_ref(""));
+    EXPECT_FALSE(is_safe_ref(std::string_view("HEAD\0", 5)));
     EXPECT_TRUE(is_safe_ref("HEAD"));
     EXPECT_TRUE(is_safe_ref("v1.2.3"));
     EXPECT_TRUE(is_safe_ref("feature/my-branch"));

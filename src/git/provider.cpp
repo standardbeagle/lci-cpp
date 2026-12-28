@@ -40,7 +40,9 @@ void split_fields(std::string_view line, std::vector<std::string_view>& fields) 
 }  // namespace
 
 bool is_safe_ref(std::string_view ref) {
-    return !ref.empty() && ref.front() != '-';
+    // An argument ends at a NUL, and with it a "^{commit}" put after it.
+    return !ref.empty() && ref.front() != '-' &&
+           ref.find('\0') == ref.npos;
 }
 
 bool Provider::run_git(const std::vector<std::string>& args,
