@@ -33,6 +33,9 @@ ToolResult handle_inspect_symbol(const nlohmann::json& params,
 ToolResult handle_browse_file(const nlohmann::json& params,
                               MasterIndex& indexer);
 
+/// Handles "show": the code of functions, types and line ranges as text.
+ToolResult handle_show(const nlohmann::json& params, MasterIndex& indexer);
+
 /// Handles "callers": resolved callers-of table for a symbol, grouped by
 /// enclosing caller; dynamic/unresolved call sites listed separately.
 ToolResult handle_callers(const nlohmann::json& params, MasterIndex& indexer);

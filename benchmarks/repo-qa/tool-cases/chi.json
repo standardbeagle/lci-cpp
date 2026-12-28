@@ -157,6 +157,12 @@
       "expect": {"contains": ["\"annotations\":[]", "\"total_count\":0"], "max_latency_ms": 500}
     },
     {
+      "id": "show-whole-body",
+      "tool": "show",
+      "args": {"targets": "NewRouter"},
+      "expect": {"contains": ["chi.go", "func NewRouter() *Mux", "return NewMux()"], "max_latency_ms": 500}
+    },
+    {
       "id": "context-save-inline",
       "tool": "context",
       "args": {"operation": "save", "task": "Inspect NewRouter", "refs": [{"f": "chi.go", "s": "NewRouter", "role": "contract"}], "to_string": true},

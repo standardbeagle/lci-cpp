@@ -267,6 +267,25 @@ TEST_F(InsightApiServerTest, StatusRoutesAreAllRegistered) {
     }
 }
 
+// The other direction: a route added to register_handlers alone would be
+// invisible to a client that reads `routes`.
+TEST(HttpRoutesTest, EveryRegisteredPostRouteIsAdvertised) {
+    const auto source = std::filesystem::path(__FILE__).parent_path()
+                            .parent_path() / "src" / "server" / "server.cpp";
+    std::ifstream in(source, std::ios::binary);
+    ASSERT_TRUE(in.good()) << source;
+    const std::string text{std::istreambuf_iterator<char>(in), {}};
+    const std::string call = "svr_.Post(\"";
+    std::set<std::string> registered;
+    for (size_t at = text.find(call); at != std::string::npos;
+         at = text.find(call, at)) {
+        at += call.size();
+        registered.insert(text.substr(at, text.find('"', at) - at));
+    }
+    EXPECT_EQ(registered,
+              std::set<std::string>(kHttpRoutes.begin(), kHttpRoutes.end()));
+}
+
 TEST_F(InsightApiServerTest, SummaryShape) {
     auto r = post("/summary", nlohmann::json::object());
     ASSERT_EQ(r.status, 200) << r.body.dump();

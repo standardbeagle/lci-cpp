@@ -420,7 +420,9 @@ int SemanticAnnotator::load_manifest(const MasterIndex& index,
         std::vector<fs::path> files;
         for (const auto& entry : fs::directory_iterator(path, ec)) {
             if (ec) break;
-            if (!entry.is_regular_file()) continue;
+            // error_code: a link that loops must not throw out of the warmup.
+            std::error_code entry_ec;
+            if (!entry.is_regular_file(entry_ec)) continue;
             if (entry.path().extension() == ".json") files.push_back(entry.path());
         }
         std::sort(files.begin(), files.end());
@@ -627,6 +629,18 @@ SemanticAnnotation* SemanticAnnotator::extract_symbol_annotation(
                t.front() == '*' || t.front() == '#' ||
                t.rfind("--", 0) == 0 || t.front() == ';';
     };
+    // An attribute, annotation or decorator on a line of its own. `@Inject
+    // Foo foo;` is a declaration, and `[a, b] = pair;` a statement.
+    auto is_attribute = [](std::string_view t) {
+        while (!t.empty() && (t.back() == ' ' || t.back() == '\t' ||
+                              t.back() == '\r')) {
+            t.remove_suffix(1);
+        }
+        if (t.size() < 2) return false;
+        if (t.front() == '[') return t.back() == ']';
+        return t.front() == '@' && t.back() != ';' && t.back() != '{' &&
+               t.back() != '}';
+    };
     // end_search (symbol.line - 1) is the symbol's OWN declaration line in the
     // 0-indexed `lines`; start scanning from the line just above it.
     for (int i = end_search - 1; i >= start_search &&
@@ -639,6 +653,8 @@ SemanticAnnotation* SemanticAnnotator::extract_symbol_annotation(
         }
         if (is_annotation_line(trimmed, lang)) {
             annotation_lines.push_back(trimmed);
+        } else if (annotation_lines.empty() && is_attribute(trimmed)) {
+            continue;  // `[Fact]` and `@Override` belong to the symbol below
         } else if (!is_comment_or_blank(trimmed)) {
             break;  // reached the previous symbol / code — boundary
         }

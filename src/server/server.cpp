@@ -1,5 +1,7 @@
 #include <lci/server/server.h>
 
+#include "commit_indexes.h"
+
 #include <algorithm>
 #include <charconv>
 #include <chrono>
@@ -32,6 +34,8 @@
 #include <lci/server/client.h>
 #include <lci/server/request_decode.h>
 #include <lci/version.h>
+
+#include "worker_pool.h"
 
 
 #ifdef _WIN32
@@ -283,6 +287,15 @@ std::string get_socket_path_for_root(const std::string& root) {
 #endif
 }
 
+long own_memory_mb(int cap_mb) {
+#if defined(__GLIBC__)
+    if (read_own_rss_mb() > cap_mb) malloc_trim(0);
+#else
+    (void)cap_mb;
+#endif
+    return read_own_rss_mb();
+}
+
 // -- Build ID -----------------------------------------------------------------
 
 std::string build_id() {
@@ -330,7 +343,8 @@ std::chrono::milliseconds debug_index_delay() {
 IndexServer::IndexServer(const Config& config)
     : config_(config),
       owned_indexer_(std::make_unique<MasterIndex>(config)),
-      indexer_(owned_indexer_.get()) {
+      indexer_(owned_indexer_.get()),
+      commits_(std::make_unique<CommitIndexes>(*indexer_)) {
     portable::prime_ctype_narrow_cache();
 }
 
@@ -339,7 +353,13 @@ IndexServer::IndexServer(const Config& config,
                          SearchEngine* search_engine)
     : config_(config),
       indexer_(&indexer),
-      search_engine_(search_engine) {
+      commits_(std::make_unique<CommitIndexes>(indexer)) {
+    if (search_engine != nullptr) {
+        // The caller owns the engine: hold it without ownership.
+        search_engine_.store(std::shared_ptr<SearchEngine>(
+                                 search_engine, [](SearchEngine*) {}),
+                             std::memory_order_release);
+    }
     portable::prime_ctype_narrow_cache();
 }
 
@@ -349,14 +369,16 @@ IndexServer::~IndexServer() {
 
 // -- Watch pipeline ------------------------------------------------------------
 
-/// Starts the watch path once the index is built and live (search engine
-/// published). No-op when watch_mode is off or a pipeline is already
-/// running. Never starts while a bulk index run is in flight — the
-/// WatchPipeline itself defers rebuilds during a bulk window, but starting
-/// one mid-run would serve no purpose.
+/// Starts the watch path. No-op when watch_mode is off, a pipeline is already
+/// running, or shutdown() has closed the path. It starts BEFORE the startup build reads its first file:
+/// a file changed after the scan read it would otherwise have no event left
+/// to correct the index (models/README.md F1). Events that arrive while a
+/// bulk run holds the index are queued; the pipeline plans and applies them
+/// once the run has published (WatchPipeline::on_rebuild).
 void IndexServer::start_watch_pipeline() {
     if (!config_.index.watch_mode) return;
-    if (watch_pipeline_) return;
+    std::lock_guard lock(watch_mu_);
+    if (watch_closed_ || watch_pipeline_) return;
     auto pipeline = std::make_unique<WatchPipeline>(config_, *indexer_);
     if (!pipeline->start()) return;
     watch_pipeline_ = std::move(pipeline);
@@ -364,7 +386,17 @@ void IndexServer::start_watch_pipeline() {
 
 /// Stops and destroys the watch pipeline, if any.
 void IndexServer::stop_watch_pipeline() {
-    watch_pipeline_.reset();
+    std::unique_ptr<WatchPipeline> pipeline;
+    {
+        std::lock_guard lock(watch_mu_);
+        pipeline = std::move(watch_pipeline_);
+    }
+    // Destroyed outside the lock: the destructor joins the pipeline's threads.
+}
+
+bool IndexServer::is_watching() const {
+    std::lock_guard lock(watch_mu_);
+    return watch_pipeline_ != nullptr;
 }
 
 // -- Configuration ------------------------------------------------------------
@@ -388,16 +420,110 @@ void IndexServer::enable_instance_registry(const std::string& dir) {
     registry_dir_ = dir;
 }
 
+void IndexServer::publish_engine(std::shared_ptr<SearchEngine> engine) {
+    // Over a half-written index the reason stands: nothing is served.
+    // Asked under the lock: a build marks the index first and reports after, so
+    // its reason comes either after this or with the mark already set.
+    if (engine != nullptr) {
+        std::lock_guard lock(index_error_mu_);
+        if (!indexer_->incomplete()) {
+            index_error_.clear();
+            index_failed_at_ns_.store(0, std::memory_order_release);
+        }
+    }
+    std::unique_lock engine_lock(mu_);
+    search_engine_.store(std::move(engine), std::memory_order_release);
+}
+
+std::string IndexServer::index_error() const {
+    const auto reason = [this] {
+        std::lock_guard lock(index_error_mu_);
+        return index_error_;
+    };
+    std::string error = reason();
+    if (error.empty() && indexer_->incomplete() &&
+        !indexing_active_.load(std::memory_order_acquire)) {
+        // A build that broke off since the first look wrote its reason before
+        // it stopped being active.
+        error = reason();
+        // Looked at again: a repeated build may just have succeeded.
+        if (error.empty() && indexer_->incomplete()) {
+            error = "the index build failed and left the index incomplete";
+        }
+    }
+    return error;
+}
+
+void IndexServer::set_index_error(std::string reason) {
+    const bool failed = !reason.empty();
+    if (failed) {
+        std::fprintf(stderr, "lci-server: %s\n", reason.c_str());
+    }
+    {
+        std::lock_guard lock(index_error_mu_);
+        index_error_ = std::move(reason);
+        index_failed_at_ns_.store(
+            failed
+                ? std::chrono::steady_clock::now().time_since_epoch().count()
+                : 0,
+            std::memory_order_release);
+    }
+    // After the reason is readable: a caller that sees no build running must
+    // also see why.
+    if (failed) indexing_active_.store(false, std::memory_order_release);
+}
+
+void IndexServer::report_first_build_failure(std::string reason) {
+    // swap_indexing_thread holds this lock from the cancel to the new thread.
+    std::lock_guard<std::mutex> lock(indexing_thread_mu_);
+    if (indexing_thread_.joinable()) return;
+    set_index_error(std::move(reason));
+}
+
+bool IndexServer::index_is_whole(std::string& error) const {
+    if (!indexer_->incomplete()) return true;
+    error = index_error();
+    if (error.empty()) error = "index not ready - still indexing";
+    return false;
+}
+
+bool IndexServer::run_build(const std::function<bool()>& build,
+                            std::string& error) {
+    try {
+        if (build()) return true;
+        error = "the index build failed: " + indexer_->build_error();
+    } catch (const std::exception& e) {
+        error = std::string("the index build failed: ") + e.what();
+    }
+    return false;
+}
+
 void IndexServer::set_search_engine(SearchEngine* engine) {
-    search_engine_.store(engine, std::memory_order_release);
+    // The caller owns the engine: hold it without ownership.
+    publish_engine(engine == nullptr
+                       ? nullptr
+                       : std::shared_ptr<SearchEngine>(engine,
+                                                       [](SearchEngine*) {}));
     // Publishing a live engine means the external index build finished;
-    // clearing one means a rebuild is in flight again.
-    indexing_active_.store(engine == nullptr, std::memory_order_release);
+    // clearing one means a rebuild is in flight again. A build of the server's
+    // own (a /reindex since) says itself when it is over.
+    {
+        std::lock_guard<std::mutex> lock(build_end_mu_);
+        engine_waits_for_build_ = engine != nullptr && own_build_running_;
+        if (!engine_waits_for_build_) {
+            indexing_active_.store(engine == nullptr,
+                                   std::memory_order_release);
+        }
+    }
     if (engine != nullptr) {
         // External build just went live: the watch path starts now (and
         // only now — incremental writes must never race the build).
         start_watch_pipeline();
     }
+}
+
+bool IndexServer::serving() const {
+    return engine_published() && !indexer_->incomplete();
 }
 
 bool IndexServer::is_running() const {
@@ -490,6 +616,11 @@ bool IndexServer::start() {
         shutdown_requested_ = false;
     }
     shutdown_triggered_.store(false, std::memory_order_release);
+    {
+        std::lock_guard lock(watch_mu_);
+        watch_closed_ = false;
+    }
+    commits_->open();
 
     auto sock = socket_path();
 
@@ -601,20 +732,41 @@ bool IndexServer::start() {
     // /reindex thread is responsible for clearing it; a clean shutdown
     // clears the flag so /status reports accurately.
     if (owned_indexer_ &&
-        search_engine_.load(std::memory_order_acquire) == nullptr) {
+        !engine_published()) {
+        set_index_error({});  // A restart builds again.
         indexing_active_.store(true, std::memory_order_release);
-        swap_indexing_thread(std::thread([this] {
-            // Manual-testing hook: hold the initial build back so the
-            // "listening, index not ready" window can be observed on demand.
-            // Waits in short steps so shutdown and cancellation stay prompt.
-            const auto delay = debug_index_delay();
-            const auto delay_end = std::chrono::steady_clock::now() + delay;
-            while (std::chrono::steady_clock::now() < delay_end &&
-                   running_.load(std::memory_order_acquire) &&
-                   !indexer_->stop_requested()) {
-                std::this_thread::sleep_for(std::chrono::milliseconds(50));
-            }
-            indexer_->index_directory(config_.project.root);
+        swap_indexing_thread([this, delay = debug_index_delay()] {
+            std::string error;
+            const bool indexed = run_build(
+                [this, delay] {
+                    // Watch first, then scan: an edit made while the build
+                    // runs is queued now and applied once the build has
+                    // published.
+                    start_watch_pipeline();
+
+                    // Manual-testing hook: hold the initial build back so the
+                    // "listening, index not ready" window can be observed on
+                    // demand. Waits in short steps so shutdown and
+                    // cancellation stay prompt.
+                    const auto delay_end =
+                        std::chrono::steady_clock::now() + delay;
+                    while (std::chrono::steady_clock::now() < delay_end &&
+                           running_.load(std::memory_order_acquire) &&
+                           !indexer_->stop_requested()) {
+                        std::this_thread::sleep_for(
+                            std::chrono::milliseconds(50));
+                    }
+                    const auto sibling =
+                        sibling_index_ ? sibling_index_() : nullptr;
+                    // The build forgets a stop from before it.
+                    if (!running_.load(std::memory_order_acquire) ||
+                        indexer_->stop_requested()) {
+                        return false;
+                    }
+                    return indexer_->index_directory(config_.project.root,
+                                                     sibling.get());
+                },
+                error);
 
             if (indexer_->stop_requested()) {
                 return;
@@ -623,28 +775,24 @@ bool IndexServer::start() {
                 indexing_active_.store(false, std::memory_order_release);
                 return;
             }
-
-            auto engine = std::make_unique<SearchEngine>(*indexer_);
-            {
-                std::unique_lock engine_lock(mu_);
-                owned_search_engine_ = std::move(engine);
-                search_engine_.store(owned_search_engine_.get(),
-                                     std::memory_order_release);
+            if (!indexed) {
+                // No engine: one over the empty index answered every query
+                // with "no matches", which reads as an answer.
+                set_index_error(std::move(error));
+                return;
             }
-            indexing_active_.store(false, std::memory_order_release);
 
-            // Initial bulk build is live: start the watch path so later
-            // file changes are served without a manual /reindex. The
-            // pipeline defers its own rebuilds while any bulk run (a
-            // /reindex) is in flight.
-            start_watch_pipeline();
-        }));
-    } else if (search_engine_.load(std::memory_order_acquire) == nullptr) {
+            publish_engine(std::make_shared<SearchEngine>(*indexer_));
+            indexing_active_.store(false, std::memory_order_release);
+        });
+    } else if (!engine_published()) {
         // Externally-owned index with no engine yet: the owner is building
         // the index and will publish via set_search_engine(). Report the
         // build as active so /status is truthful and the idle reaper does
-        // not count the build as idleness.
+        // not count the build as idleness. The watch path starts now, before
+        // that build reads its files (see start_watch_pipeline).
         indexing_active_.store(true, std::memory_order_release);
+        start_watch_pipeline();
     } else {
         // Externally-managed index, already built: the watch path can
         // start immediately.
@@ -728,6 +876,19 @@ bool IndexServer::start() {
             return;
         }
 
+        // Record which inode we bound, at once, so shutdown unlinks OUR
+        // socket and only ours: a restart race can put a successor server's
+        // freshly bound socket at the same path before this server's
+        // teardown reaches the unlink, and a server that never bound must
+        // not unlink at all.
+        {
+            struct stat st{};
+            if (::stat(sock.c_str(), &st) == 0) {
+                bound_socket_ino_.store(static_cast<uint64_t>(st.st_ino),
+                                        std::memory_order_release);
+            }
+        }
+
         // The socket mode is the only guard keeping other local users off
         // this server (the socket lives in a world-writable temp dir). If it
         // cannot be restricted, refuse to serve rather than silently serving
@@ -739,16 +900,6 @@ bool IndexServer::start() {
             running_.store(false, std::memory_order_release);
             listener_bind_failed_.store(true, std::memory_order_release);
             return;
-        }
-
-        // Record which inode we bound so shutdown only unlinks OUR socket:
-        // a restart race can put a successor server's freshly bound socket
-        // at the same path before this server's teardown reaches the
-        // unlink.
-        struct stat st{};
-        if (::stat(sock.c_str(), &st) == 0) {
-            bound_socket_ino_.store(static_cast<uint64_t>(st.st_ino),
-                                    std::memory_order_release);
         }
 
         svr_.listen_after_bind();
@@ -787,6 +938,8 @@ bool IndexServer::start() {
     return true;
 }
 
+void IndexServer::forget_commits() { commits_->forget(); }
+
 void IndexServer::wait() {
     std::unique_lock lock(shutdown_mu_);
     shutdown_cv_.wait(lock, [this] { return shutdown_requested_; });
@@ -794,6 +947,13 @@ void IndexServer::wait() {
 
 bool IndexServer::shutdown() {
     std::lock_guard lifecycle_lock(lifecycle_mu_);
+    {
+        // Only here, not in shutdown_locked(): after a failed start() the
+        // owner may still publish its engine and have its index watched.
+        std::lock_guard lock(watch_mu_);
+        watch_closed_ = true;
+    }
+    commits_->close();
     return shutdown_locked();
 }
 
@@ -838,17 +998,19 @@ bool IndexServer::shutdown_locked() {
     }
 
 #ifndef _WIN32
-    // Remove the socket file (Unix domain socket only) — but only if the
-    // path still holds the inode this server bound. During a stale-server
-    // restart a successor can bind the same path before this teardown runs;
-    // unlinking blindly would orphan the successor (running but
-    // unreachable).
+    // Remove the socket file (Unix domain socket only) — but only if this
+    // server bound one and the path still holds that inode. During a
+    // stale-server restart a successor can bind the same path before this
+    // teardown runs; unlinking blindly would orphan the successor (running
+    // but unreachable). A server that never bound (its start was refused
+    // because another server holds the path) owns no socket file: removing
+    // the path then orphaned the live server (models/README.md F5).
     {
         const std::string sock = socket_path();
         struct stat st{};
         const uint64_t bound = bound_socket_ino_.load(std::memory_order_acquire);
-        if (::stat(sock.c_str(), &st) == 0 &&
-            (bound == 0 || static_cast<uint64_t>(st.st_ino) == bound)) {
+        if (bound != 0 && ::stat(sock.c_str(), &st) == 0 &&
+            static_cast<uint64_t>(st.st_ino) == bound) {
             std::error_code ec;
             std::filesystem::remove(sock, ec);
         }
@@ -873,7 +1035,8 @@ bool IndexServer::shutdown_locked() {
         try {
             std::ifstream in(registry_path_);
             const auto entry = nlohmann::json::parse(in);
-            ours = entry.value("pid", uint32_t{0}) == current_process_id();
+            ours = entry.value("pid", uint32_t{0}) == current_process_id() &&
+                   entry.value("server", uint64_t{0}) == serial_;
         } catch (const nlohmann::json::exception&) {
             // Unreadable entry is litter regardless of owner.
         }
@@ -890,39 +1053,45 @@ bool IndexServer::shutdown_locked() {
         shutdown_requested_ = true;
     }
     shutdown_cv_.notify_all();
+    torn_down_->store(true, std::memory_order_release);
 
     return true;
 }
 
 void IndexServer::cancel_indexing_thread() {
-    swap_indexing_thread(std::thread{});
+    swap_indexing_thread(nullptr);
 }
 
-void IndexServer::swap_indexing_thread(std::thread new_thread) {
+void IndexServer::swap_indexing_thread(std::function<void()> body) {
     // Atomic cancel-and-replace: serialised on `indexing_thread_mu_`
     // so two concurrent callers cannot race to overwrite a joinable
-    // thread (overwriting a joinable thread calls std::terminate) and
-    // so the new thread does not start its real work until the prior
-    // run has been fully joined. Without joining under the lock, the
-    // displaced thread keeps running concurrently with the new one and
-    // both contend on `index_directory()` — the second loses the
-    // is_indexing_ CAS and returns silently, leaving the index in the
-    // state produced by the cancelled run.
+    // thread (overwriting a joinable thread calls std::terminate), and
+    // the new run starts only after the prior run has been fully joined.
+    // Without joining under the lock, the displaced thread keeps running
+    // concurrently with the new one and both contend on
+    // `index_directory()` — the second loses the is_indexing_ CAS and
+    // returns silently, leaving the index in the state produced by the
+    // cancelled run.
     //
-    // The lambda body does not acquire `indexing_thread_mu_`, so
-    // holding it across the join cannot deadlock. Reindex requests
-    // queued behind a long-running prior run wait their turn here,
-    // which is the desired behaviour: the user's intent is "discard
-    // the in-flight run, run again from scratch", and that requires
-    // ordering.
+    // The new run's thread is created HERE, after the cancel. Callers used
+    // to hand in an already-started std::thread, so the cancel meant for
+    // the prior run could land on the new one: a /reindex right after
+    // another one finished cancelled itself mid-run, left indexing_active_
+    // set for a successor that never came, and the server answered "not
+    // ready" for good.
+    //
+    // The body does not acquire `indexing_thread_mu_`, so holding it
+    // across the join cannot deadlock. Reindex requests queued behind a
+    // long-running prior run wait their turn here, which is the desired
+    // behaviour: the user's intent is "discard the in-flight run, run
+    // again from scratch", and that requires ordering.
     //
     // Shutdown safety: if `running_` is false the server is shutting
-    // down (or already torn down). Refuse to install a new thread —
-    // doing so would leave a joinable thread alive past `~IndexServer`
-    // and trigger `std::terminate` from the member destructor. This
-    // closes the race where an in-flight handler's call here lands
-    // after shutdown's `cancel_indexing_thread()` has already drained
-    // the slot.
+    // down (or already torn down). Refuse to start a new run — it would
+    // leave a joinable thread alive past `~IndexServer` and trigger
+    // `std::terminate` from the member destructor. This closes the race
+    // where an in-flight handler's call here lands after shutdown's
+    // `cancel_indexing_thread()` has already drained the slot.
     std::lock_guard<std::mutex> lock(indexing_thread_mu_);
     if (indexing_thread_.joinable()) {
         // Forward cooperative cancellation into the active pipeline
@@ -933,18 +1102,26 @@ void IndexServer::swap_indexing_thread(std::thread new_thread) {
         }
         indexing_thread_.join();
     }
-    if (!running_.load(std::memory_order_acquire) && new_thread.joinable()) {
-        // Caller raced with shutdown. Cancel and drain the
-        // just-launched thread under the lock so it cannot outlive
-        // the server. Joining here is safe because the lambda body
-        // never acquires `indexing_thread_mu_`.
-        if (indexer_ != nullptr) {
-            indexer_->request_stop();
-        }
-        new_thread.join();
-        return;
+    if (!body || !running_.load(std::memory_order_acquire)) return;
+    if (indexer_ != nullptr) indexer_->forget_stop();
+    // The prior run may have reported its failure after the caller said that a
+    // build runs: that is not the new one's.
+    {
+        std::lock_guard<std::mutex> build_lock(build_end_mu_);
+        engine_waits_for_build_ = false;
+        own_build_running_ = true;
+        indexing_active_.store(true, std::memory_order_release);
     }
-    indexing_thread_ = std::move(new_thread);
+    set_index_error({});
+    indexing_thread_ = std::thread([this, body = std::move(body)] {
+        body();
+        std::lock_guard<std::mutex> build_lock(build_end_mu_);
+        own_build_running_ = false;
+        if (engine_waits_for_build_) {
+            engine_waits_for_build_ = false;
+            indexing_active_.store(false, std::memory_order_release);
+        }
+    });
 }
 
 // -- Lifecycle reaper ---------------------------------------------------------
@@ -955,6 +1132,9 @@ constexpr auto kReaperTick = std::chrono::milliseconds(500);
 // Registry-file mtime is the cross-process LRU key for eviction; refreshing
 // it on every request would be an fs write per request, so throttle.
 constexpr int64_t kRegistryTouchIntervalNs = 60'000'000'000;  // 60s
+// How long a server outlives its failed startup build. Clients that wait for
+// the index poll /status every 100 ms.
+constexpr int64_t kFailedBuildLingerNs = 5'000'000'000;  // 5s
 
 int64_t steady_now_ns() {
     return std::chrono::steady_clock::now().time_since_epoch().count();
@@ -989,16 +1169,23 @@ void IndexServer::touch_activity() {
     }
 }
 
+namespace {
+
+std::string registry_entry_path(const std::string& dir,
+                                const std::string& address) {
+    char name[64];
+    std::snprintf(name, sizeof(name), "lci-srv-%u-%08x.json",
+                  current_user_id(), hash_project_root(address));
+    return (std::filesystem::path(dir) / name).string();
+}
+
+}  // namespace
+
 void IndexServer::publish_registry_entry() {
     if (registry_dir_.empty()) {
         return;
     }
-    const std::string address = socket_path();
-    char name[64];
-    std::snprintf(name, sizeof(name), "lci-srv-%u-%08x.json",
-                  current_user_id(), hash_project_root(address));
-    registry_path_ =
-        (std::filesystem::path(registry_dir_) / name).string();
+    registry_path_ = registry_entry_path(registry_dir_, socket_path());
     if (!write_registry_file()) {
         registry_path_.clear();
         return;
@@ -1011,8 +1198,10 @@ bool IndexServer::write_registry_file() {
         return false;
     }
     nlohmann::json entry{{"pid", current_process_id()},
+                         {"server", serial_},
                          {"address", socket_path()},
                          {"root", config_.project.root}};
+    if (others_running_ != nullptr) entry["shares_process"] = true;
     // Write-then-rename so peers scanning the registry never read a torn
     // entry, through an exclusive temp file so a planted symlink is never
     // written through.
@@ -1036,18 +1225,125 @@ void IndexServer::evict_excess_peers() {
     // Least-recently-active first, so the eviction victims are the prefix.
     auto live = list_server_instances(registry_dir_, registry_path_);
 
-    // This server counts against the cap too (+1).
-    const int excess = static_cast<int>(live.size()) + 1 - max_instances;
-    if (excess <= 0) {
-        return;
+    // What counts is processes: the servers of one share their index. A
+    // process is as recent as the last used of its servers.
+    std::vector<std::vector<ServerInstance>> processes;
+    for (auto last = live.rbegin(); last != live.rend(); ++last) {
+        if (last->shares_process && others_running_ != nullptr &&
+            last->pid == current_process_id()) {
+            continue;
+        }
+        const auto same = std::find_if(
+            processes.begin(), processes.end(), [&](const auto& servers) {
+                return last->shares_process && servers[0].shares_process &&
+                       servers[0].pid == last->pid;
+            });
+        if (same != processes.end()) {
+            same->push_back(*last);
+        } else {
+            processes.push_back({*last});
+        }
     }
-    for (int i = 0; i < excess && i < static_cast<int>(live.size()); ++i) {
-        std::string err;
-        Client(live[i].address).shutdown(false, err);
+
+    // This one counts against the cap too.
+    for (size_t kept = static_cast<size_t>(max_instances) - 1;
+         kept < processes.size(); ++kept) {
+        for (const ServerInstance& victim : processes[kept]) {
+            std::string err;
+            Client(victim.address).shutdown(false, err);
+        }
         // The victim removes its own registry entry on shutdown. Eviction
         // runs only at server startup (reaper_loop's first act), so a victim
         // that ignores the request keeps its slot until some FUTURE server
         // start scans the registry and reaps the entry on ping failure.
+    }
+}
+
+namespace {
+
+/// True when the process behind an entry that does not answer is still up: a
+/// server publishes its entry before its socket accepts, so a scan in that
+/// window meets a server that is starting, not a dead one.
+bool entry_owner_alive(const ServerInstance& inst) {
+#ifdef _WIN32
+    HANDLE process =
+        ::OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, inst.pid);
+    if (process == nullptr) return false;
+    DWORD code = 0;
+    const bool alive =
+        ::GetExitCodeProcess(process, &code) != 0 && code == STILL_ACTIVE;
+    ::CloseHandle(process);
+    return alive;
+#else
+    // A server holds its socket's sidecar lock from before it publishes until
+    // it exits. Unlike the pid, the lock cannot be reused by another process.
+    if (inst.address.empty()) return false;
+    int fd = ::open((inst.address + ".lock").c_str(),
+                    O_RDWR | O_CLOEXEC | O_NOFOLLOW);
+    if (fd < 0) return false;
+    const bool held =
+        ::flock(fd, LOCK_EX | LOCK_NB) != 0 && errno == EWOULDBLOCK;
+    ::close(fd);
+    return held;
+#endif
+}
+
+}  // namespace
+
+ServerInstance registered_instance(const std::string& dir,
+                                   const std::string& address) {
+    ServerInstance inst;
+    inst.address = address;
+    const std::string path = registry_entry_path(dir, address);
+    std::ifstream in(path);
+    const auto entry =
+        nlohmann::json::parse(in, nullptr, /*allow_exceptions=*/false);
+    if (!entry.is_object()) return inst;
+    try {
+        if (entry.value("address", "") != address) return inst;
+        inst.root = entry.value("root", "");
+        inst.pid = entry.value("pid", uint32_t{0});
+        inst.shares_process = entry.value("shares_process", false);
+        inst.entry_path = path;
+    } catch (const nlohmann::json::exception&) {
+        // Garbage in the entry: the address is still known.
+    }
+    return inst;
+}
+
+bool wait_for_server_exit(const ServerInstance& inst,
+                          std::chrono::steady_clock::time_point asked,
+                          std::chrono::milliseconds limit) {
+    using Clock = std::chrono::steady_clock;
+    using std::chrono::milliseconds;
+    const auto deadline = asked + limit;
+    Client client(inst.address);
+    for (;;) {
+        const auto now = Clock::now();
+        const auto left =
+            std::chrono::duration_cast<milliseconds>(deadline - now);
+        client.set_timeout(
+            std::clamp(left, milliseconds{100}, milliseconds{1000}));
+        std::string err;
+        if (const auto ping = client.ping(err)) {
+            // A server that was there when it was asked is up for at least the
+            // time from then to this ping, however late the answer is read.
+            const std::chrono::duration<double> since = now - asked;
+            if (ping->uptime_seconds < since.count()) return true;
+        } else if (!entry_owner_alive(inst)) {
+            return true;
+        }
+#ifdef _WIN32
+        // No lock to look at here, and a host process can outlive its server:
+        // the registry entry is what teardown removes last.
+        else if (std::error_code ec;
+                 !inst.entry_path.empty() &&
+                 !std::filesystem::exists(inst.entry_path, ec)) {
+            return true;
+        }
+#endif
+        if (Clock::now() >= deadline) return false;
+        std::this_thread::sleep_for(milliseconds{50});
     }
 }
 
@@ -1089,10 +1385,14 @@ std::vector<ServerInstance> list_server_instances(
             inst.address = entry.value("address", "");
             inst.root = entry.value("root", "");
             inst.pid = entry.value("pid", uint32_t{0});
+            inst.shares_process = entry.value("shares_process", false);
         } catch (const nlohmann::json::exception&) {
             // Torn/garbage entry: unreadable means unpingable, drop it.
         }
         if (inst.address.empty() || !Client(inst.address).is_server_running()) {
+            // Not reachable, so not listed. The entry stays while its server
+            // is alive: removing it would hide a server that is starting.
+            if (entry_owner_alive(inst)) continue;
             // Dead server (crashed or reaped): its entry is registry litter.
             std::error_code rm_ec;
             std::filesystem::remove(dirent.path(), rm_ec);
@@ -1129,6 +1429,7 @@ void IndexServer::request_self_stop(const char* reason) {
     }
     std::fprintf(stderr, "Index server exiting: %s\n", reason);
     running_.store(false, std::memory_order_release);
+    commits_->close();
     // Stop accepting immediately: an owner that never polls is_running()
     // (the embedded MCP server) must not keep serving as a half-dead
     // zombie after deciding to exit. Full teardown still happens in the
@@ -1221,9 +1522,10 @@ void IndexServer::reaper_loop() {
         // makes content alone at 50% of cap the whole ceiling, which is
         // arguably too tight for index+transients. Recommend 4096 stand until
         // a real corpus is measured against it.
-        if (config_.server.max_rss_mb > 0) {
+        if (config_.server.max_rss_mb > 0 && others_running_ == nullptr) {
             const long rss_mb = read_own_rss_mb();
             if (rss_mb > config_.server.max_rss_mb) {
+                commits_->forget();
 #if defined(__GLIBC__)
                 malloc_trim(0);  // freed arena back to the OS first
 #endif
@@ -1243,6 +1545,21 @@ void IndexServer::reaper_loop() {
                              "(cap %d MB)\n",
                              rss_mb, after_mb, config_.server.max_rss_mb);
             }
+        }
+
+        // A server whose startup build failed has nothing to serve, and it
+        // never reads the project's config again: staying would keep the
+        // failure after the person fixed it. It lingers only so that whoever
+        // waits for the index reads the reason. An external index is its
+        // owner's business.
+        if (const int64_t failed_at =
+                index_failed_at_ns_.load(std::memory_order_acquire);
+            failed_at != 0 && owned_indexer_ != nullptr &&
+            !engine_published() &&
+            !indexing_active_.load(std::memory_order_acquire) &&
+            steady_now_ns() - failed_at >= kFailedBuildLingerNs) {
+            request_self_stop("index build failed");
+            return;
         }
 
         // Idle exit is suppressed while indexing: a big initial index (or
@@ -1285,12 +1602,12 @@ void IndexServer::register_handlers() {
     // in server.h. The /mcp handler parks its worker on the warmup latch for
     // the whole initial index; the default pool (8 workers, unbounded queue)
     // mutes /ping and /shutdown under >=8 concurrent bridge calls.
-    svr_.new_task_queue = [] {
-        // base == max: a fixed pool. httplib >= 0.4x takes (base, max, queue)
-        // and throws when max < base, so the queue cap must be the third arg.
+    svr_.new_task_queue = [few = few_idle_workers_] {
         const size_t workers = std::max<size_t>(
             std::thread::hardware_concurrency(), kMinServerWorkerThreads);
-        return new httplib::ThreadPool(workers, workers, kMaxQueuedRequests);
+        constexpr size_t kFewWorkers = 2;
+        return new WorkerPool(few ? kFewWorkers : workers, workers,
+                              kMaxQueuedRequests);
     };
 
     // /ping is excluded from activity stamping so liveness probes (client
@@ -1376,6 +1693,14 @@ void IndexServer::register_handlers() {
               [this](const httplib::Request& r, httplib::Response& s) {
                   handle_browse_file(r, s);
               });
+    svr_.Post("/show",
+              [this](const httplib::Request& r, httplib::Response& s) {
+                  handle_show(r, s);
+              });
+    svr_.Post("/changed",
+              [this](const httplib::Request& r, httplib::Response& s) {
+                  handle_changed(r, s);
+              });
 
     // Generic MCP bridge endpoint: `lci mcp` forwards each stdio JSON-RPC
     // frame here so every stdio client shares this server's warmed index
@@ -1398,6 +1723,20 @@ void IndexServer::register_handlers() {
                   s.set_content(out, "application/json");
               });
 
+    svr_.Post("/worktree",
+              [this](const httplib::Request& r, httplib::Response& s) {
+                  if (!worktree_adder_) {
+                      error_response(s, 501, "this server takes no worktrees");
+                      return;
+                  }
+                  if (const std::string error = worktree_adder_(r.body);
+                      !error.empty()) {
+                      error_response(s, 409, error);
+                      return;
+                  }
+                  json_response(s, {{"success", true}});
+              });
+
     // Also register GET handlers for endpoints that don't require a body
     svr_.Get("/ping",
              [this](const httplib::Request& r, httplib::Response& s) {
@@ -1415,9 +1754,21 @@ void IndexServer::register_handlers() {
 
 // -- Response helpers ---------------------------------------------------------
 
+namespace {
+/// Replies carry source lines, and a source file need not be UTF-8: a Latin-1
+/// comment is enough. dump()'s default handler throws on the first such byte,
+/// and httplib turned that into a 500 with an empty body, so one line in one
+/// file failed every search that had it in a hit or in a hit's context. Such
+/// a byte is sent as U+FFFD instead, as the MCP replies do.
+std::string to_reply_text(const nlohmann::json& body) {
+    return body.dump(-1, ' ', /*ensure_ascii=*/false,
+                     nlohmann::json::error_handler_t::replace);
+}
+}  // namespace
+
 void IndexServer::json_response(httplib::Response& res,
                                 const nlohmann::json& body) {
-    res.set_content(body.dump(), "application/json");
+    res.set_content(to_reply_text(body), "application/json");
     res.status = 200;
 }
 
@@ -1425,7 +1776,7 @@ void IndexServer::error_response(httplib::Response& res, int status,
                                  const std::string& message) {
     nlohmann::json j;
     j["error"] = message;
-    res.set_content(j.dump(), "application/json");
+    res.set_content(to_reply_text(j), "application/json");
     res.status = status;
 }
 
@@ -1433,8 +1784,11 @@ bool IndexServer::require_ready(httplib::Response& res) {
     // Lock-free readiness gate: the engine pointer is an atomic
     // publication flag; index reads below it go through MasterIndex's RCU
     // snapshots (see /callers), so no handler on the read path takes mu_.
-    if (search_engine_.load(std::memory_order_acquire) == nullptr) {
-        error_response(res, 503, "index not ready - still indexing");
+    if (!serving()) {
+        const std::string failed = index_error();
+        error_response(res, 503,
+                       failed.empty() ? "index not ready - still indexing"
+                                      : failed);
         return false;
     }
     return true;

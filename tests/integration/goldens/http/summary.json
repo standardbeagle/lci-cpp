@@ -5,15 +5,15 @@
   "entryPoints": [
     {
       "kind": "api",
-      "line": 1,
-      "name": "add",
-      "path": "b.py"
-    },
-    {
-      "kind": "api",
       "line": 3,
       "name": "Add",
       "path": "a.go"
+    },
+    {
+      "kind": "api",
+      "line": 1,
+      "name": "add",
+      "path": "b.py"
     },
     {
       "kind": "api",
@@ -62,11 +62,11 @@
       "loc": 7,
       "name": "(root)",
       "path": ".",
-      "summary": "4 files (cpp, go, python, rust), 6 symbols; key: add, Add",
+      "summary": "4 files (cpp, go, python, rust), 6 symbols; key: Add, add",
       "symbols": 6
     }
   ],
   "path": ".",
   "symbols": 6,
-  "text": "multi-lang: 4 files, 6 symbols, 7 lines. Languages: cpp (1 file), go (1 file), python (1 file), rust (1 file). Entry points (heuristic): add, Add."
+  "text": "multi-lang: 4 files, 6 symbols, 7 lines. Languages: cpp (1 file), go (1 file), python (1 file), rust (1 file). Entry points (heuristic): Add, add."
 }

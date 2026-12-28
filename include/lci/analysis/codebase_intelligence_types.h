@@ -145,6 +145,8 @@ struct QualityMetrics {
 struct PuritySummary {
     int total_functions{};
     int pure_functions{};
+    /// Pure ones that call something whose effects are not known.
+    int pure_with_unknown_calls{};
     int impure_functions{};
     double purity_ratio{};
     int with_param_writes{};

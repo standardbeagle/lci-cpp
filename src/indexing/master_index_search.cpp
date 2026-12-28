@@ -1,9 +1,13 @@
 #include <lci/indexing/master_index.h>
 
 #include <algorithm>
+#include <limits>
 #include <string>
 #include <string_view>
+#include <tuple>
 #include <vector>
+
+#include <lci/core/callers_report.h>
 
 namespace lci {
 
@@ -88,11 +92,13 @@ std::vector<SearchResult> MasterIndex::search_with_options(
 
     // Pin once: the candidate list and every id->path lookup in the scan
     // read the same generation, and the sorted id vector is used in place
-    // instead of copied.
-    auto file_snap = load_snapshot();
-    if (file_snap->searchable_ids.empty()) return {};
-
-    auto results = execute_search(pattern, file_snap, opts);
+    // instead of copied. The trigram narrowing and the content check read
+    // their own stores, so the whole scan runs in read_one_generation.
+    auto results = read_one_generation([&]() -> std::vector<SearchResult> {
+        auto file_snap = load_snapshot();
+        if (file_snap->searchable_ids.empty()) return {};
+        return execute_search(pattern, file_snap, opts);
+    });
     search_count_.fetch_add(1, std::memory_order_relaxed);
     return results;
 }
@@ -126,7 +132,49 @@ std::vector<SearchResult> MasterIndex::search_definitions(
     SearchOptions options;
     options.declaration_only = true;
     options.max_context_lines = 5;
+    // Every one: who shows fewer has to say how many there are.
+    options.max_results = std::numeric_limits<int>::max();
     return search_with_options(pattern, options);
+}
+
+MasterIndex::NameLines MasterIndex::count_lines_with_name(
+    const std::string& name) const {
+    constexpr int kMostLines = 2000;
+    NameLines out;
+    if (name.empty()) return out;
+    SearchOptions options;
+    options.word_boundary = true;
+    out.count = read_one_generation([&] {
+        const auto file_snap = load_snapshot();
+        const auto trigrams = trigram_index_.narrow(name, false);
+        const auto postings = postings_index_.narrow(name);
+        int count = 0;
+        for (FileID fid : file_snap->searchable_ids) {
+            if (count > kMostLines) break;
+            if (trigrams.certifies_absent(fid)) continue;
+            if (postings.informative && !postings.possible.contains(fid)) {
+                continue;
+            }
+            const auto held = file_content_store_->get_file(fid);
+            const std::string reloaded =
+                held ? std::string() : reload_evicted_content(*file_snap, fid);
+            options.max_count_per_file = kMostLines + 1 - count;
+            count += static_cast<int>(
+                find_content_matches(held ? held->view() : reloaded, name,
+                                     options, MatchScope::FirstPerLine)
+                    .size());
+        }
+        return count;
+    });
+    out.more = out.count > kMostLines;
+    out.count = std::min(out.count, kMostLines);
+    return out;
+}
+
+const MasterIndex::NameLines& NameLineCounter::of(std::string_view symbol_name) {
+    const auto [it, first] = counted_.try_emplace(std::string(last_name(symbol_name)));
+    if (first) it->second = index_.count_lines_with_name(it->first);
+    return it->second;
 }
 
 std::vector<SearchResult> MasterIndex::search_references(
@@ -266,21 +314,19 @@ std::vector<SearchResult> MasterIndex::execute_search(
     // atomic load or string copy (path is copied into SearchResult::path
     // exactly once).
 
+    // Symbols of that very name before members like `Store::Open`: the limit
+    // on results must not cut off what was asked for.
+    const auto by_place = [&pattern](const auto& lhs, const auto& rhs) {
+        const auto key = [&pattern](const auto& sym) {
+            return std::tuple(sym->symbol.name != pattern, sym->symbol.file_id,
+                              sym->symbol.line, sym->symbol.column, sym->id);
+        };
+        return key(lhs) < key(rhs);
+    };
+
     if (options.declaration_only) {
         auto symbols = refs_snap->find_symbols_by_name(pattern);
-        std::sort(symbols.begin(), symbols.end(),
-                  [](const auto& lhs, const auto& rhs) {
-                      if (lhs->symbol.file_id != rhs->symbol.file_id) {
-                          return lhs->symbol.file_id < rhs->symbol.file_id;
-                      }
-                      if (lhs->symbol.line != rhs->symbol.line) {
-                          return lhs->symbol.line < rhs->symbol.line;
-                      }
-                      if (lhs->symbol.column != rhs->symbol.column) {
-                          return lhs->symbol.column < rhs->symbol.column;
-                      }
-                      return lhs->id < rhs->id;
-                  });
+        std::sort(symbols.begin(), symbols.end(), by_place);
 
         std::vector<SearchResult> results;
         results.reserve(symbols.size());
@@ -331,19 +377,7 @@ std::vector<SearchResult> MasterIndex::execute_search(
 
     if (options.usage_only) {
         auto symbols = refs_snap->find_symbols_by_name(pattern);
-        std::sort(symbols.begin(), symbols.end(),
-                  [](const auto& lhs, const auto& rhs) {
-                      if (lhs->symbol.file_id != rhs->symbol.file_id) {
-                          return lhs->symbol.file_id < rhs->symbol.file_id;
-                      }
-                      if (lhs->symbol.line != rhs->symbol.line) {
-                          return lhs->symbol.line < rhs->symbol.line;
-                      }
-                      if (lhs->symbol.column != rhs->symbol.column) {
-                          return lhs->symbol.column < rhs->symbol.column;
-                      }
-                      return lhs->id < rhs->id;
-                  });
+        std::sort(symbols.begin(), symbols.end(), by_place);
 
         std::vector<SearchResult> results;
         for (const auto& sym : symbols) {

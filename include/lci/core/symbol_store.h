@@ -13,6 +13,7 @@
 #include <absl/container/flat_hash_map.h>
 
 #include <lci/core/atomic_shared_ptr.h>
+#include <lci/core/cow_containers.h>
 #include <lci/reference.h>
 #include <lci/symbol.h>
 #include <lci/types.h>
@@ -36,13 +37,8 @@ struct SymbolStoreStats {
     int files_indexed{};
 };
 
-/// High-performance symbol storage using parallel arrays for cache locality.
-///
-/// Instead of map<SymbolID, EnhancedSymbol*>, uses:
-///   - vector<EnhancedSymbol> (data) + flat_hash_map<SymbolID, int> (index)
-///
-/// This provides O(1) array access (faster than map lookup), better CPU cache
-/// locality, and reduced memory overhead.
+/// Symbols in an array, with an index by ID and secondary indices by file and
+/// name. A copy shares what neither side has changed since (CowMap).
 ///
 /// Thread safety: Caller is responsible for synchronization. Designed to be
 /// used within a component that provides its own locking.
@@ -65,8 +61,8 @@ class SymbolStore {
     /// Returns the number of symbols in the store.
     int size() const;
 
-    /// Returns all symbols as a read-only span.
-    std::span<const EnhancedSymbol> get_all() const;
+    /// Returns all symbols, read-only.
+    const CowVector<EnhancedSymbol>& get_all() const;
 
     /// Calls fn for each symbol. Stops if fn returns false.
     template <typename Fn>
@@ -96,6 +92,12 @@ class SymbolStore {
     /// Returns symbols matching a name.
     std::span<const SymbolID> get_symbols_by_name(std::string_view name) const;
 
+    /// Returns the C++ members defined out of line whose last name is `name`:
+    /// "Type::name" is stored whole, and get_symbols_by_name finds it only by
+    /// the whole name.
+    std::span<const SymbolID> get_members_by_last_name(
+        std::string_view name) const;
+
     /// Returns entry-point symbols (exported functions/methods).
     std::vector<SymbolID> get_entry_points() const;
 
@@ -109,12 +111,13 @@ class SymbolStore {
     void rebuild_indices();
 
   private:
-    std::vector<EnhancedSymbol> data_;
-    absl::flat_hash_map<SymbolID, int> index_;
-    std::vector<SymbolID> reverse_index_;
+    CowVector<EnhancedSymbol> data_;
+    CowMap<SymbolID, int> index_;
+    CowVector<SymbolID> reverse_index_;
 
-    absl::flat_hash_map<FileID, std::vector<SymbolID>> symbols_by_file_;
-    absl::flat_hash_map<std::string, std::vector<SymbolID>> symbols_by_name_;
+    CowMap<FileID, std::vector<SymbolID>> symbols_by_file_;
+    CowMap<std::string, std::vector<SymbolID>> symbols_by_name_;
+    CowMap<std::string, std::vector<SymbolID>> members_by_last_name_;
 
     SymbolStoreStats stats_{};
 
@@ -173,7 +176,11 @@ class SymbolLocationIndex {
     std::optional<Symbol> find_symbol_at_position(FileID file_id,
                                                   int line, int column) const;
 
-    /// Finds the symbol ID at a line/column position.
+    /// Finds the ID of the symbol that code at a line/column belongs to. A
+    /// function-local variable never is: a call in its initializer is made by
+    /// the function around it.
+    /// For the writer that binds references: in an open staging window it reads
+    /// what the window holds, not the generation published before it.
     /// Returns 0 if no symbol contains the position.
     SymbolID find_symbol_id_at_position(FileID file_id,
                                         int line, int column) const;
@@ -204,10 +211,13 @@ class SymbolLocationIndex {
     /// O(files^2) whole-map clone per index_file_symbols during a full index.
     void set_bulk_indexing(bool enabled);
 
+    /// Takes over what `other` holds, sharing it.
+    void copy_from(const SymbolLocationIndex& other);
+
   private:
     /// Immutable read-side state, swapped atomically (RCU).
     struct Snapshot {
-        absl::flat_hash_map<FileID, FileSymbolMap> locations;
+        CowMap<FileID, FileSymbolMap, 1> locations;
     };
 
     AtomicSharedPtr<const Snapshot> snapshot_;
@@ -220,7 +230,8 @@ class SymbolLocationIndex {
 
     /// Finds the best-matching positioned symbol near a line/column.
     const PositionedSymbol* find_best_match(const FileSymbolMap& file_map,
-                                            int line, int column) const;
+                                            int line, int column,
+                                            bool skip_locals = false) const;
 };
 
 }  // namespace lci

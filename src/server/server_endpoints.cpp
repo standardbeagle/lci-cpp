@@ -13,6 +13,8 @@
 #include <malloc.h>
 #endif
 
+#include <re2/re2.h>
+
 #include <lci/core/reference_tracker.h>
 #include <lci/core/text.h>
 #include <lci/pagination.h>
@@ -143,8 +145,7 @@ void IndexServer::handle_ping(const httplib::Request& /*req*/,
 void IndexServer::handle_status(const httplib::Request& /*req*/,
                                  httplib::Response& res) {
     bool active = indexing_active_.load(std::memory_order_acquire);
-    const bool ready =
-        search_engine_.load(std::memory_order_acquire) != nullptr;
+    const bool ready = serving();
 
     int fc = 0;
     int sc = 0;
@@ -191,6 +192,9 @@ void IndexServer::handle_status(const httplib::Request& /*req*/,
     nlohmann::json routes = nlohmann::json::array();
     for (auto r : kHttpRoutes) routes.push_back(std::string(r));
     j["routes"] = std::move(routes);
+    if (std::string error = index_error(); !error.empty()) {
+        j["error"] = std::move(error);
+    }
     json_response(res, j);
 }
 
@@ -306,7 +310,8 @@ void IndexServer::handle_shutdown(const httplib::Request& req,
     // requests (a second request must not overwrite a joinable thread).
     bool expected = false;
     if (shutdown_triggered_.compare_exchange_strong(expected, true)) {
-        shutdown_trigger_ = std::thread([this, force] {
+        shutdown_trigger_ = std::thread([this, force, torn_down = torn_down_,
+                                         others = others_running_] {
             std::this_thread::sleep_for(std::chrono::milliseconds{100});
             // The single self-stop gate: clears running_ (the CLI serve
             // loop exits on !is_running()), stops the listener through
@@ -325,8 +330,15 @@ void IndexServer::handle_shutdown(const httplib::Request& req,
                 // watchdog captures nothing and touches no members, so it
                 // cannot use-after-free (unlike the trigger thread itself,
                 // which is owned and joined for exactly that reason).
-                std::thread([] {
+                std::thread([torn_down, others] {
                     std::this_thread::sleep_for(std::chrono::seconds{5});
+                    // Another root in this process may still be served: then
+                    // even a teardown that hangs costs only this server.
+                    while (others != nullptr) {
+                        if (torn_down->load(std::memory_order_acquire)) return;
+                        if (others->load(std::memory_order_acquire) == 0) break;
+                        std::this_thread::sleep_for(std::chrono::seconds{1});
+                    }
                     // Non-zero: reaching this line means teardown HUNG and
                     // the watchdog killed the process. Exiting 0 here made
                     // a hung teardown indistinguishable from a clean exit
@@ -393,10 +405,7 @@ void IndexServer::handle_reindex(const httplib::Request& req,
             error_response(res, 500, "project root is not resolvable");
             return;
         }
-        std::error_code rel_ec;
-        const auto rel = std::filesystem::relative(target, root, rel_ec);
-        // Outside the root iff the relative path escapes via a leading "..".
-        if (rel_ec || (!rel.empty() && *rel.begin() == "..")) {
+        if (!server_request::is_within_root(root, target)) {
             error_response(res, 400,
                            "reindex path is outside the project root: " +
                                root_path);
@@ -419,11 +428,12 @@ void IndexServer::handle_reindex(const httplib::Request& req,
     // observing shutdown); a cancelled run leaves the flag set so the
     // successor thread covers it.
     indexing_active_.store(true, std::memory_order_release);
-    swap_indexing_thread(std::thread([this, root_path] {
+    set_index_error({});
+    swap_indexing_thread([this, root_path] {
         // The previously published engine stays published for the whole
         // run. `search_engine_` is the readiness flag `require_ready` tests
-        // (no handler dereferences it), and index_directory() keeps the old
-        // generation readable, so nulling it here made every read route
+        // and the engine /search runs on, and index_directory() keeps the
+        // old generation readable, so nulling it here made every read route
         // answer 503 until the run committed.
         //
         // No indexer_->clear() here: index_directory() opens its own bulk
@@ -449,7 +459,16 @@ void IndexServer::handle_reindex(const httplib::Request& req,
         //     until the single commit swaps it; the new counts land
         //     atomically with that commit.
 
-        const bool indexed = indexer_->index_directory(root_path);
+        // Again: an engine published since, for an earlier build, cleared it.
+        indexing_active_.store(true, std::memory_order_release);
+
+        std::string error;
+        const bool indexed = run_build(
+            [&] { return indexer_->index_directory(root_path); }, error);
+
+        // Also when superseded: the successor scans for a while, and half a
+        // generation must not be served meanwhile.
+        if (indexer_->incomplete()) publish_engine(nullptr);
 
         // Bail out (without clearing indexing_active_) if a successor
         // reindex superseded us — the successor is responsible for
@@ -460,14 +479,19 @@ void IndexServer::handle_reindex(const httplib::Request& req,
             return;
         }
         if (!indexed) {
-            // CAS lost to another bulk run (an externally managed index
-            // building under its owner): restore the previously published
-            // engine and say so, loudly.
+            // The scan refused the corpus, the build threw, or another bulk
+            // run holds an externally managed index. The previous generation
+            // is untouched, unless the build threw while it wrote the new
+            // one: keep serving it and say so, loudly. An engine published
+            // over an incomplete index serves nothing, so the reason counts.
+            if (!engine_published() || indexer_->incomplete()) {
+                set_index_error(std::move(error));
+                return;
+            }
             std::fprintf(stderr,
-                         "lci-server: reindex of %s did not run (another "
-                         "bulk run holds the index); keeping the previous "
-                         "engine\n",
-                         root_path.c_str());
+                         "lci-server: reindex of %s: %s; keeping the previous "
+                         "index\n",
+                         root_path.c_str(), error.c_str());
             indexing_active_.store(false, std::memory_order_release);
             return;
         }
@@ -476,15 +500,11 @@ void IndexServer::handle_reindex(const httplib::Request& req,
             return;
         }
 
-        auto engine = std::make_unique<SearchEngine>(*indexer_);
-        {
-            std::unique_lock engine_lock(mu_);
-            owned_search_engine_ = std::move(engine);
-            search_engine_.store(owned_search_engine_.get(),
-                                 std::memory_order_release);
-        }
+        // A search may still hold the engine this replaces; the shared_ptr
+        // slot frees it when that search returns.
+        publish_engine(std::make_shared<SearchEngine>(*indexer_));
         indexing_active_.store(false, std::memory_order_release);
-    }));
+    });
 
     nlohmann::json j;
     j["success"] = true;
@@ -533,11 +553,14 @@ void IndexServer::handle_tree(const httplib::Request& req,
     }
 
     std::string function_name;
+    std::string exclude;
     int max_depth = 0;
     std::string decode_error;
     if (!server_request::require_object(body, decode_error) ||
         !server_request::optional_string(body, "function_name",
                                          function_name, decode_error) ||
+        !server_request::optional_string(body, "exclude", exclude,
+                                         decode_error) ||
         !server_request::optional_field(body, "max_depth", max_depth,
                                         decode_error)) {
         error_response(res, 400, decode_error);
@@ -558,9 +581,38 @@ void IndexServer::handle_tree(const httplib::Request& req,
         return;
     }
 
+    // A function with a body, then one without, then a type or variable.
+    const auto rank = [](const EnhancedSymbol& s) {
+        const SymbolType type = s.symbol.type;
+        const bool callable = type == SymbolType::Function ||
+                              type == SymbolType::Method ||
+                              type == SymbolType::Constructor;
+        return !callable ? 2 : s.symbol.declaration_only ? 1 : 0;
+    };
+    std::stable_sort(symbols.begin(), symbols.end(),
+                     [&](const auto& a, const auto& b) {
+                         return rank(*a) < rank(*b);
+                     });
     const auto& sym = symbols[0];
+    std::function<bool(const EnhancedSymbol&)> leave_out;
+    RE2::Options quiet;
+    quiet.set_log_errors(false);
+    const RE2 excluded_files(exclude, quiet);
+    if (!excluded_files.ok()) {
+        error_response(res, 400, "invalid exclude regex: " + excluded_files.error());
+        return;
+    }
+    if (!exclude.empty()) {
+        leave_out = [&](const EnhancedSymbol& s) {
+            return RE2::PartialMatch(
+                std::string(relative_to_root(
+                    indexer_->get_file_path(s.symbol.file_id),
+                    config_.project.root)),
+                excluded_files);
+        };
+    }
     auto tree = indexer_->ref_tracker().build_function_tree(
-        sym->id, max_depth > 0 ? max_depth : 10);
+        sym->id, max_depth > 0 ? max_depth : 10, leave_out);
 
     // Serialize tree recursively. Go's tree node shape also carried
     // node_type/dependent_count/edit_risk_score/impact_radius/annotations/
@@ -611,6 +663,15 @@ void IndexServer::handle_tree(const httplib::Request& req,
             children.push_back(serialize_node(child, depth + 1));
         }
         nj["children"] = children;
+        // What this function calls and `children` does not show.
+        const auto name = [&](const char* key,
+                              const std::vector<std::string>& calls) {
+            if (!calls.empty()) nj[key] = calls;
+        };
+        name("unplaced_calls", node.unplaced_calls);
+        name("shown_elsewhere", node.shown_elsewhere);
+        name("below_max_depth", node.below_max_depth);
+        name("excluded", node.excluded);
         return nj;
     };
 
@@ -619,7 +680,7 @@ void IndexServer::handle_tree(const httplib::Request& req,
     nlohmann::json options;
     options["agent_mode"] = false;
     options["compact"] = false;
-    options["exclude_pattern"] = "";
+    options["exclude_pattern"] = exclude;
     options["max_depth"] = max_depth;
     options["show_lines"] = false;
 
@@ -629,6 +690,15 @@ void IndexServer::handle_tree(const httplib::Request& req,
     tree_j["max_depth"] = max_depth;
     tree_j["options"] = options;
     tree_j["total_nodes"] = total_nodes;
+    // The other functions of that name, each with a tree of its own.
+    nlohmann::json others = nlohmann::json::array();
+    for (size_t i = 1; i < symbols.size(); ++i) {
+        if (rank(*symbols[i]) == 2) break;
+        others.push_back(
+            rel_tree_path(indexer_->get_file_path(symbols[i]->symbol.file_id)) +
+            ":" + std::to_string(symbols[i]->symbol.line));
+    }
+    if (!others.empty()) tree_j["other_definitions"] = std::move(others);
 
     nlohmann::json j;
     j["tree"] = tree_j;

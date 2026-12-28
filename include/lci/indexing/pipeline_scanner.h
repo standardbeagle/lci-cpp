@@ -15,10 +15,12 @@
 
 namespace lci {
 
-/// Traverses directories to discover source files for indexing.
-///
-/// Respects .gitignore patterns, detects binary files, handles symlink
-/// cycles, and supports glob-based inclusion/exclusion filters.
+/// A file or folder that a rule keeps out of the index.
+struct LeftOutPath {
+    std::string path;  // relative to the root; a folder ends in '/'
+    std::string_view reason;
+};
+
 /// Outcome of a scan, including how the corpus budget was applied.
 struct ScanResult {
     std::vector<FileTask> tasks;
@@ -27,6 +29,11 @@ struct ScanResult {
     int64_t skipped_bytes{};
     /// Non-empty when the "reject" overflow policy tripped; tasks is empty.
     std::string error;
+    /// Files and directories that could not be read (forward-slash paths):
+    /// their absence from `tasks` does not mean that they are gone.
+    std::vector<std::string> unreadable;
+    /// What a rule kept out, sorted by path. A folder stands for all in it.
+    std::vector<LeftOutPath> left_out;
 };
 
 /// True when `path` may enter the index: it exists, it resolves to a location
@@ -40,6 +47,10 @@ bool path_admissible_for_index(const std::filesystem::path& path,
                                const std::filesystem::path& root,
                                bool follow_symlinks);
 
+/// Traverses directories to discover source files for indexing.
+///
+/// Respects .gitignore patterns, detects binary files, handles symlink
+/// cycles, and supports glob-based inclusion/exclusion filters.
 class FileScanner {
   public:
     explicit FileScanner(const Config& config);
@@ -53,7 +64,15 @@ class FileScanner {
     /// apply_budget=false skips the budget entirely — for callers that
     /// stream from disk per file (grep full-scan) where a partial file list
     /// would silently hide matches and memory is not at stake.
-    ScanResult scan(bool apply_budget = true);
+    ScanResult scan(bool apply_budget = true) const;
+
+    /// Leaves of a list of files, by paths relative to the root and sizes,
+    /// what scan() would return if they were the files on the disk.
+    void admit(ScanResult& listed) const;
+
+    /// Moves the files with binary content from the tasks to left_out. The
+    /// index drops them when it loads them; a scan alone reads no content.
+    void leave_out_binary_content(ScanResult& result) const;
 
     /// Simple glob match supporting `*`, `**`, and `?` patterns.
     ///
@@ -90,6 +109,11 @@ class FileScanner {
     bool file_admitted(const std::filesystem::path& path,
                        std::string_view rel_path) const;
 
+    /// True when a .gitignore in `rel_dir` or below it is among the rules.
+    bool has_ignore_rules_from(std::string_view rel_dir) const {
+        return gitignore_parser_.has_patterns_from(rel_dir);
+    }
+
   private:
     /// The attribute set in force (shipped ruleset + this project's
     /// `attributes` block). The Index capability decides whether a scanned
@@ -124,11 +148,13 @@ class FileScanner {
     void walk_directory(const std::filesystem::path& dir,
                         const std::string& rel_prefix,
                         absl::flat_hash_set<uint64_t>& visited_inodes,
-                        std::vector<FileTask>& out);
+                        ScanResult& out) const;
 
-    /// The per-file rules of file_admitted, without the ancestor walk.
-    bool file_rules_pass(const std::filesystem::path& path,
-                         std::string_view rel_path) const;
+    /// The rule that keeps a folder or file out; empty when none does. The
+    /// file form does not look at the folders above it.
+    std::string_view directory_left_out_by(std::string_view rel_dir) const;
+    std::string_view file_left_out_by(const std::filesystem::path& path,
+                                      std::string_view rel_path) const;
 
     /// Returns true if the path matches any exclusion pattern.
     bool should_exclude(std::string_view rel_path) const;
@@ -146,10 +172,8 @@ class FileScanner {
     bool hidden_path_explicitly_included(std::string_view rel_path,
                                          std::string_view dirname) const;
 
-    /// Returns true if a regular file should be processed.
-    bool should_process_file(const std::filesystem::path& path,
-                             std::string_view rel_path,
-                             int64_t file_size) const;
+    /// Sorts the tasks and cuts them to the budget; see scan().
+    void spend_budget(ScanResult& result, bool apply_budget) const;
 
     /// Assigns a processing priority based on file extension.
     static int get_file_priority(std::string_view path);

@@ -56,6 +56,18 @@ void prime_ctype_narrow_cache() {
     (void)primed;
 }
 
+std::filesystem::path installed_executable_path(
+    const std::filesystem::path& link_target) {
+    constexpr std::string_view kDeleted = " (deleted)";
+    const std::string target = link_target.string();
+    if (!target.ends_with(kDeleted)) return link_target;
+    std::error_code ec;
+    if (std::filesystem::exists(link_target, ec)) return link_target;
+    const std::filesystem::path installed =
+        target.substr(0, target.size() - kDeleted.size());
+    return std::filesystem::exists(installed, ec) ? installed : link_target;
+}
+
 std::filesystem::path executable_path() {
 #if defined(_WIN32)
     wchar_t buf[MAX_PATH];
@@ -84,7 +96,7 @@ std::filesystem::path executable_path() {
         throw std::runtime_error("cannot resolve /proc/self/exe: " +
                                  ec.message());
     }
-    return path;
+    return installed_executable_path(path);
 #endif
 }
 

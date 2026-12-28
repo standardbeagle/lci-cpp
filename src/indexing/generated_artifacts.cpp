@@ -149,7 +149,12 @@ std::vector<std::string> derive_generated_excludes(const std::string& root) {
         r, fs::directory_options::skip_permission_denied, ec);
     for (; !ec && it != fs::recursive_directory_iterator(); it.increment(ec)) {
         const auto& entry = *it;
-        if (entry.is_directory()) {
+        // The error_code overloads: both calls follow a symlink, and the
+        // plain ones throw when its target cannot be resolved (a link that
+        // loops, or one into a directory this user cannot read). One such
+        // link near the root ended the server at every start.
+        std::error_code entry_ec;
+        if (entry.is_directory(entry_ec)) {
             auto name = entry.path().filename().string();
             if (it.depth() >= 2 || name.empty() || name[0] == '.' ||
                 name == "node_modules" || name == "vendor") {
@@ -157,7 +162,8 @@ std::vector<std::string> derive_generated_excludes(const std::string& root) {
             }
             continue;
         }
-        if (entry.is_regular_file() && is_msbuild_project(entry.path())) {
+        if (is_msbuild_project(entry.path()) &&
+            entry.is_regular_file(entry_ec)) {
             collect_msbuild_outputs(entry.path(), r, out);
         }
     }

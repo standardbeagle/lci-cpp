@@ -1,11 +1,15 @@
 #include <lci/analysis/side_effect_analyzer.h>
 
+#include <lci/core/callers_report.h>
 #include <lci/core/reference_tracker.h>
 #include <lci/indexing/master_index.h>
 
 #include <algorithm>
 #include <cctype>
 #include <string>
+#include <utility>
+
+#include <absl/container/flat_hash_set.h>
 
 namespace lci {
 
@@ -88,6 +92,12 @@ uint32_t classify_callee_category(std::string_view callee);
 // genuinely lack column information (none in the production wiring) still pass
 // 0; error_handling joins through get_result(symbol.column), never a hand-built
 // :0 key, so an indented or same-line function is never silently missed.
+/// purity_score of a function without a found effect that calls something
+/// whose effects are not known.
+constexpr double kUnknownCallsScore = 0.8;
+
+constexpr std::string_view kUnresolvedCalls = "unresolved call(s): ";
+
 std::string make_result_key(std::string_view file, int line, int column) {
     std::string key(file);
     key += ':';
@@ -116,14 +126,37 @@ std::string callee_impurity_reason(std::string_view callee, uint32_t cat,
     if (line >= 0) reason += " at line " + std::to_string(line);
     return reason;
 }
+
+/// Calls on the files of the `os` package of Go and the `os` module of Python
+/// whose name alone says nothing: `create`, `remove` and `stat` are also what
+/// in-memory code calls its functions.
+bool is_os_file_call(const UnresolvedCallInfo& call) {
+    if (call.qualifier != "os") return false;
+    static constexpr std::string_view names[] = {
+        // Go
+        "Chdir", "Chtimes", "CopyFS", "Create", "CreateTemp", "DirFS", "Link",
+        "Lstat", "MkdirTemp", "Readlink", "Remove", "Rename", "Stat",
+        // Python
+        "chdir", "link", "listdir", "lstat", "makedirs", "readlink", "remove",
+        "removedirs", "rename", "renames", "replace", "scandir", "stat",
+        "utime", "walk"};
+    return std::find(std::begin(names), std::end(names),
+                     std::string_view(call.function_name)) != std::end(names);
+}
 }  // namespace
 
 
 void SideEffectAnalyzer::begin_function(std::string_view name,
                                         std::string_view file,
                                         int start_line, int end_line,
-                                        int start_column) {
+                                        int start_column,
+                                        int enclosing_frame) {
     current_func_storage_ = FunctionAnalysisContext{};
+    current_func_storage_.enclosing_frame = enclosing_frame;
+    in_inner_signature_ = false;
+    if (enclosing_frame < 0) frames_.clear();
+    frames_.push_back(NameFrame{enclosing_frame, {}});
+    root_frame_ = frame_ = static_cast<int>(frames_.size()) - 1;
     current_func_storage_.name = std::string(name);
     current_func_storage_.file = std::string(file);
     current_func_storage_.start_line = start_line;
@@ -137,6 +170,15 @@ SideEffectInfo SideEffectAnalyzer::end_function() {
 
     auto& ctx = *current_func_;
     SideEffectInfo info{};
+    info.error_handling.catch_count = static_cast<int>(ctx.catch_sites.size());
+    if (ctx.enclosing_frame >= 0) {
+        // The enclosing function has already reported these.
+        ctx.catch_sites.clear();
+        ctx.error_findings.clear();
+        ctx.work_ops.clear();
+        ctx.resource_acquires.clear();
+        ctx.resource_releases.clear();
+    }
 
     info.function_name = ctx.name;
     info.file_path = ctx.file;
@@ -165,7 +207,6 @@ SideEffectInfo SideEffectAnalyzer::end_function() {
     info.error_handling.defer_count = ctx.defer_count;
     info.error_handling.try_finally_count = ctx.try_finally_count;
     info.error_handling.throw_count = static_cast<int>(ctx.throw_sites.size());
-    info.error_handling.catch_count = static_cast<int>(ctx.catch_sites.size());
     info.error_handling.error_return_lines = ctx.error_return_lines;
     info.has_error_handling = true;
 
@@ -262,6 +303,9 @@ SideEffectInfo SideEffectAnalyzer::end_function() {
     // rendered no `reasons` for an impure result.
     for (const auto& uc : ctx.unresolved_calls) {
         uint32_t cat = classify_callee_category(uc.function_name);
+        if (cat == side_effect::kNone && is_os_file_call(uc)) {
+            cat = side_effect::kIO;
+        }
         if (cat == side_effect::kNone) continue;
         info.categories |= cat;
         info.impurity_reasons.push_back(
@@ -275,7 +319,7 @@ SideEffectInfo SideEffectAnalyzer::end_function() {
     // with no `reasons`. Name what makes it unprovable.
     if (info.categories == side_effect::kNone &&
         !info.unresolved_calls.empty()) {
-        std::string reason = "unresolved call(s): ";
+        std::string reason(kUnresolvedCalls);
         for (size_t i = 0; i < info.unresolved_calls.size(); ++i) {
             if (i != 0) reason += ",";
             reason += info.unresolved_calls[i].function_name.empty()
@@ -298,6 +342,23 @@ SideEffectInfo SideEffectAnalyzer::end_function() {
     return info;
 }
 
+void SideEffectAnalyzer::inner_function_begins() {
+    if (frame_ < 0) return;
+    frames_.push_back(NameFrame{frame_, {}});
+    frame_ = static_cast<int>(frames_.size()) - 1;
+    in_inner_signature_ = true;
+}
+
+void SideEffectAnalyzer::inner_function_ends() {
+    if (frame_ > root_frame_) frame_ = frames_[static_cast<size_t>(frame_)].parent;
+}
+
+void SideEffectAnalyzer::declare_in_frame(std::string_view name,
+                                          bool is_parameter) {
+    if (frame_ < 0) return;
+    frames_[static_cast<size_t>(frame_)].names.emplace(name, is_parameter);
+}
+
 namespace {
 // Finding 13: a by-reference/pointer parameter declarator can carry the
 // C/C++ sigil in either the registered name (add_parameter, from the
@@ -317,21 +378,24 @@ std::string_view strip_ref_ptr_sigils(std::string_view name) {
 }  // namespace
 
 void SideEffectAnalyzer::add_parameter(std::string_view name, int index) {
-    if (current_func_)
-        current_func_->parameters[std::string(strip_ref_ptr_sigils(name))] =
-            index;
+    if (!current_func_) return;
+    declare_in_frame(strip_ref_ptr_sigils(name), /*is_parameter=*/true);
+    if (in_inner_signature_) return;
+    current_func_->parameters[std::string(strip_ref_ptr_sigils(name))] = index;
 }
 
 void SideEffectAnalyzer::set_receiver(std::string_view name,
                                       std::string_view receiver_type) {
-    if (!current_func_) return;
+    if (!current_func_ || in_inner_signature_) return;
     current_func_->receiver_name = std::string(name);
     current_func_->receiver_type = std::string(receiver_type);
 }
 
 void SideEffectAnalyzer::add_local_variable(std::string_view name, int line) {
-    if (current_func_)
-        current_func_->local_variables[std::string(name)] = line;
+    if (!current_func_) return;
+    declare_in_frame(name, /*is_parameter=*/false);
+    if (frame_ > root_frame_) return;
+    current_func_->local_variables[std::string(name)] = line;
 }
 
 void SideEffectAnalyzer::enter_scope() {
@@ -425,7 +489,9 @@ void SideEffectAnalyzer::record_try_finally() {
 }
 
 void SideEffectAnalyzer::record_error_return() {
-    if (current_func_) current_func_->returns_error = true;
+    if (current_func_ && !in_inner_signature_) {
+        current_func_->returns_error = true;
+    }
 }
 
 void SideEffectAnalyzer::record_error_return(int line) {
@@ -683,16 +749,52 @@ void SideEffectAnalyzer::propagate_transitive(const MasterIndex& indexer) {
     absl::flat_hash_map<SymbolID, SideEffectInfo*> by_symbol;
     by_symbol.reserve(results_.size());
     auto rt_snap = ref.pin();
+    // What a function literal without a name calls, the function that it is
+    // written in calls too.
+    absl::flat_hash_map<SymbolID, SymbolID> literal_owner;
+    absl::flat_hash_map<SymbolID, std::vector<SymbolID>> literals_of;
     for (FileID fid : indexer.get_all_file_ids()) {
         std::string file_path = indexer.get_file_path(fid);
-        for (const auto& es : rt_snap->get_file_enhanced_symbols(fid)) {
+        const auto symbols = rt_snap->get_file_enhanced_symbols(fid);
+        bool has_literals = false;
+        for (const auto& es : symbols) {
             if (!es) continue;
+            has_literals |= es->symbol.name.empty();
             std::string key = make_result_key(file_path, es->symbol.line,
                                               es->symbol.column);
             auto it = results_.find(key);
             if (it != results_.end()) by_symbol[es->id] = &it->second;
         }
+        if (!has_literals) continue;
+        for (const auto& es : symbols) {
+            if (!es || !by_symbol.contains(es->id)) continue;
+            auto literals = ReferenceTracker::unnamed_functions_in(*rt_snap, *es);
+            if (literals.empty()) continue;
+            for (SymbolID literal : literals) {
+                literal_owner.emplace(literal, es->id);
+            }
+            literals_of.emplace(es->id, std::move(literals));
+        }
     }
+    const auto callers_of = [&](SymbolID callee) {
+        std::vector<SymbolID> callers;
+        absl::flat_hash_set<SymbolID> seen;
+        for (const auto& call :
+             rt_snap->get_symbol_references(callee, "incoming")) {
+            if (call.type != ReferenceType::Call) continue;
+            const auto add = [&](SymbolID caller) {
+                if (by_symbol.contains(caller) && seen.insert(caller).second) {
+                    callers.push_back(caller);
+                }
+            };
+            add(call.source_symbol);
+            if (const auto owner = literal_owner.find(call.source_symbol);
+                owner != literal_owner.end()) {
+                add(owner->second);
+            }
+        }
+        return callers;
+    };
 
     // Confidence decay along the call graph (Go SideEffectPropagator parity):
     // a function that directly holds a propagatable effect is a source at full
@@ -738,10 +840,8 @@ void SideEffectAnalyzer::propagate_transitive(const MasterIndex& indexer) {
             double caller_confidence =
                 std::max(kMinConfidence,
                          info->transitive_confidence * kConfidenceDecay);
-            for (SymbolID caller_id : ref.get_caller_symbols(sid)) {
-                auto cit = by_symbol.find(caller_id);
-                if (cit == by_symbol.end()) continue;
-                SideEffectInfo* caller = cit->second;
+            for (SymbolID caller_id : callers_of(sid)) {
+                SideEffectInfo* caller = by_symbol.find(caller_id)->second;
                 uint32_t old = caller->transitive_categories;
                 caller->transitive_categories |= to_propagate;
                 if (caller->transitive_categories != old) {
@@ -781,6 +881,7 @@ void SideEffectAnalyzer::propagate_transitive(const MasterIndex& indexer) {
         (void)sid;
         uint32_t combined = info->categories | info->transitive_categories;
         info->is_pure = (combined == side_effect::kNone);
+        info->unknown_calls.clear();
         if (info->is_pure) {
             info->purity_level = PurityLevel::Pure;
             info->purity_score = 1.0;
@@ -790,6 +891,58 @@ void SideEffectAnalyzer::propagate_transitive(const MasterIndex& indexer) {
             }
             info->purity_score = 0.0;
         }
+        // The parser sees no callee's body; the index knows which it has.
+        std::erase_if(info->impurity_reasons, [](const std::string& reason) {
+            return reason.starts_with(kUnresolvedCalls);
+        });
+    }
+
+    // "No effect found" says less when a callee is not known. Name those
+    // calls, and pass the doubt on to the callers.
+    std::vector<SymbolID> doubted;
+    for (SymbolID sid : sorted_symbols) {
+        SideEffectInfo* info = by_symbol.find(sid)->second;
+        if (!info->is_pure) continue;
+        const auto name_unknown_calls_of = [&](SymbolID source) {
+            for (const auto& call :
+                 rt_snap->get_symbol_references(source, "outgoing")) {
+                if (call.type != ReferenceType::Call ||
+                    by_symbol.contains(call.target_symbol)) {
+                    continue;
+                }
+                info->unknown_calls.emplace_back(
+                    last_name(call.referenced_name));
+            }
+        };
+        name_unknown_calls_of(sid);
+        if (const auto literals = literals_of.find(sid);
+            literals != literals_of.end()) {
+            for (SymbolID literal : literals->second) {
+                name_unknown_calls_of(literal);
+            }
+        }
+        if (!info->unknown_calls.empty()) doubted.push_back(sid);
+    }
+    while (!doubted.empty()) {
+        const SymbolID sid = doubted.back();
+        doubted.pop_back();
+        const std::string& function = by_symbol.find(sid)->second->function_name;
+        const std::string name = function.empty() ? "<anon>" : function;
+        for (SymbolID caller_id : callers_of(sid)) {
+            SideEffectInfo* caller = by_symbol.find(caller_id)->second;
+            if (caller_id == sid || !caller->is_pure) continue;
+            if (caller->unknown_calls.empty()) doubted.push_back(caller_id);
+            caller->unknown_calls.push_back(name);
+        }
+    }
+    for (SymbolID sid : sorted_symbols) {
+        SideEffectInfo* info = by_symbol.find(sid)->second;
+        auto& unknown = info->unknown_calls;
+        if (unknown.empty()) continue;
+        std::sort(unknown.begin(), unknown.end());
+        unknown.erase(std::unique(unknown.begin(), unknown.end()),
+                      unknown.end());
+        info->purity_score = kUnknownCallsScore;
     }
 }
 
@@ -939,6 +1092,14 @@ AccessTarget SideEffectAnalyzer::classify_target(
     auto& ctx = *current_func_;
     std::string id(strip_ref_ptr_sigils(identifier));
 
+    for (int i = frame_; i > root_frame_;) {
+        const NameFrame& inner = frames_[static_cast<size_t>(i)];
+        if (const auto it = inner.names.find(id); it != inner.names.end()) {
+            return it->second ? AccessTarget::Parameter : AccessTarget::Local;
+        }
+        i = inner.parent;
+    }
+
     if (ctx.parameters.contains(id)) return AccessTarget::Parameter;
 
     // "$this" is PHP's spelling (variable_name text keeps the sigil):
@@ -953,6 +1114,11 @@ AccessTarget SideEffectAnalyzer::classify_target(
 
     for (const auto& scope : ctx.outer_scopes) {
         if (scope.contains(id)) return AccessTarget::Closure;
+    }
+    for (int i = ctx.enclosing_frame; i >= 0;) {
+        const NameFrame& frame = frames_[static_cast<size_t>(i)];
+        if (frame.names.contains(id)) return AccessTarget::Closure;
+        i = frame.parent;
     }
 
     return AccessTarget::Global;
@@ -1228,7 +1394,7 @@ void SideEffectAnalyzer::compute_purity_score(SideEffectInfo& info) const {
             static_cast<double>(PurityConfidence::Proven);
     } else if (info.categories == side_effect::kNone && has_unresolved) {
         info.is_pure = false;
-        info.purity_score = 0.8;
+        info.purity_score = kUnknownCallsScore;
         info.purity_confidence_score = 0.6;
     } else {
         info.is_pure = false;

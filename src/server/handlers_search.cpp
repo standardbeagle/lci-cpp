@@ -8,6 +8,8 @@
 
 #include <shared_mutex>
 
+#include "commit_indexes.h"
+
 namespace lci {
 
 namespace {
@@ -44,6 +46,11 @@ void IndexServer::handle_search(const httplib::Request& req,
         return;
     }
 
+    std::string at;
+    std::shared_ptr<CommitIndex> commit;
+    if (!commit_asked_for(body, at, commit, res)) return;
+    const MasterIndex& index = commit ? commit->index : *indexer_;
+
     // Fail fast on a path scope that matches NO indexed file. The CLI resolves
     // the positional to root-relative before sending, but a path that exists on
     // disk yet was never indexed (gitignored, wrong extension, outside the
@@ -55,7 +62,7 @@ void IndexServer::handle_search(const httplib::Request& req,
         // Lock-free read: MasterIndex serves this from its RCU-published
         // snapshot, same as the search below — no mu_ on the read path.
         std::vector<std::string> unmatched =
-            indexer_->scopes_without_indexed_match(request->paths);
+            index.scopes_without_indexed_match(request->paths);
         if (!unmatched.empty()) {
             std::string joined;
             for (size_t i = 0; i < unmatched.size(); ++i) {
@@ -94,11 +101,15 @@ void IndexServer::handle_search(const httplib::Request& req,
     // (Client::search always sends false) and `/definition` is the supported
     // declaration surface, so declaration_only keeps the execute_search path.
     std::vector<SearchResult> results;
-    SearchEngine* engine = search_engine_.load(std::memory_order_acquire);
+    // Held for the whole search: a reindex may publish a new engine
+    // meanwhile, and this one must outlive the call.
+    const std::shared_ptr<SearchEngine> engine =
+        commit ? std::shared_ptr<SearchEngine>(commit, &commit->engine)
+               : search_engine_.load(std::memory_order_acquire);
     if (engine != nullptr && !opts.declaration_only) {
         results = engine->search(request->pattern, opts);
     } else {
-        results = indexer_->search_with_options(request->pattern, opts);
+        results = index.search_with_options(request->pattern, opts);
     }
 
     int max_res = opts.max_results;
@@ -149,6 +160,7 @@ void IndexServer::handle_search(const httplib::Request& req,
         rj["context"] = ctx;
         j["results"].push_back(rj);
     }
+    if (commit) j["commit"] = commit->commit;
     json_response(res, j);
 }
 
@@ -176,6 +188,7 @@ void IndexServer::handle_definition(const httplib::Request& req,
     // RCU read: no shared_lock on mu_ (see /callers).
     std::vector<SearchResult> results =
         indexer_->search_definitions(request->pattern);
+    const size_t total = results.size();
 
     if (static_cast<int>(results.size()) > request->max_results) {
         results.resize(static_cast<size_t>(request->max_results));
@@ -244,6 +257,7 @@ void IndexServer::handle_definition(const httplib::Request& req,
 
     nlohmann::json j;
     j["definitions"] = defs;
+    j["total"] = total;
     json_response(res, j);
 }
 
@@ -277,6 +291,8 @@ void IndexServer::handle_references(const httplib::Request& req,
     SearchOptions opts;
     opts.max_results = request->max_results;
     opts.max_context_lines = 5;
+    // `NewList` inside `TestNewList` is another name, not a reference.
+    opts.word_boundary = true;
 
     // RCU read: no shared_lock on mu_ (see /callers).
     std::vector<SearchResult> results =
@@ -345,8 +361,12 @@ void IndexServer::handle_callers(const httplib::Request& req,
         return std::string(
             relative_to_root(indexer_->get_file_path(fid), root));
     };
-    json_response(res, build_callers_report(*rt_snap, request->pattern,
-                                            max_callers, path_of));
+    auto report =
+        build_callers_report(*rt_snap, request->pattern, max_callers, path_of);
+    const auto held =
+        indexer_->count_lines_with_name(std::string(last_name(request->pattern)));
+    add_lines_with_name(report, held.count, held.more);
+    json_response(res, report);
 }
 
 }  // namespace lci

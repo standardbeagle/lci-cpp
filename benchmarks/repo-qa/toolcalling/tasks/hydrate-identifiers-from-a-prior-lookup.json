@@ -4,6 +4,7 @@
   "id": "hydrate-identifiers-from-a-prior-lookup",
   "correct_tool": "get_context",
   "confusable_neighbors": [
+    "show",
     "inspect_symbol",
     "context",
     "callers"

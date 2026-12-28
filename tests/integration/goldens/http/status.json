@@ -12,6 +12,7 @@
   "routes": [
     "/browse-file",
     "/callers",
+    "/changed",
     "/definition",
     "/fileinfo",
     "/git-analyze",
@@ -23,11 +24,13 @@
     "/references",
     "/reindex",
     "/search",
+    "/show",
     "/shutdown",
     "/stats",
     "/status",
     "/summary",
     "/symbol",
-    "/tree"
+    "/tree",
+    "/worktree"
   ]
 }

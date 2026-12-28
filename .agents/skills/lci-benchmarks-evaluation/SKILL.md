@@ -24,7 +24,7 @@ How lci is measured today, where the numbers live, and the procedure for an hone
 | repo-qa runner | `benchmarks/repo-qa/scripts/bench.py:58` | `workspace_config` builds the base / lci / lci-slim / lci-ann arms |
 | repo-qa config | `benchmarks/repo-qa/config.kdl:89` | repos with minefield index, model aliases, tiers 0-3 |
 | corpora pins | `benchmarks/repo-qa/exploration/corpora.json:25,71,121` | scikit-learn, pocketbase, next.js pinned commits; forged copies live under gitignored `.work/exploration/` |
-| tool-surface snapshot | `benchmarks/repo-qa/comprehension/surface/tool-surface.json` | 15 tools; freshness test `benchmarks/repo-qa/tests/test_tool_surface.py:45` |
+| tool-surface snapshot | `benchmarks/repo-qa/comprehension/surface/tool-surface.json` | 16 tools; freshness test `benchmarks/repo-qa/tests/test_tool_surface.py:45` |
 | rg-differential oracle | `tests/search_rg_differential_test.cpp:220` | literal search vs naive scanner and `rg --fixed-strings` |
 
 ## Code map

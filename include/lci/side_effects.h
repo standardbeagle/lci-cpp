@@ -598,6 +598,11 @@ struct SideEffectInfo {
 
     // Reasons for impurity
     std::vector<std::string> impurity_reasons;
+
+    /// Of a function without a found effect: what it calls whose effects are
+    /// not known, sorted. The index has no body for the callee, or the callee
+    /// has unknown calls itself. Filled by propagate_transitive.
+    std::vector<std::string> unknown_calls;
 };
 
 /// Converts a side-effect category bitfield into human-readable category

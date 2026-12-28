@@ -68,15 +68,16 @@ int run_status(const GlobalFlags& flags, bool json_output, bool verbose) {
     std::filesystem::path root = cfg.project.root.empty()
                                      ? std::filesystem::path(".")
                                      : std::filesystem::path(cfg.project.root);
-    // Discovery goes through the same lookup every command uses (hashed
-    // address + wrong-root guard + registry fallback), so the endpoint this
-    // prints is the one a client should actually talk to.
-    std::string find_err;
-    auto found = find_running_server(cfg, find_err);
-    if (!found) {
+    std::string address;
+    std::string neighbour;
+    const auto server = find_server_for_root(root.string(), address, neighbour);
+    if (!server) {
+        if (!neighbour.empty()) {
+            std::cerr << "The server on this root's address serves "
+                      << neighbour << "\n";
+        }
         // Query, not supervisor: report and exit 0 without spawning. The
-        // JSON names the address a server for this root would bind, so a
-        // client can tell "not running" from "running elsewhere".
+        // JSON names the address a server for this root would bind.
         if (json_output) {
             nlohmann::json report;
             report["status"] = "not running";
@@ -85,15 +86,59 @@ int run_status(const GlobalFlags& flags, bool json_output, bool verbose) {
             report["root"] = root.string();
             report["address"] = get_socket_path_for_root(root.string());
             report["transport"] = server_transport();
-            if (!find_err.empty()) report["error"] = find_err;
+            if (!neighbour.empty()) {
+                report["error"] =
+                    "the server on this root's address serves " + neighbour;
+            }
             std::cout << report.dump(2) << "\n";
         } else {
             std::printf("Status: not running\n");
-            if (!find_err.empty()) std::printf("Note: %s\n", find_err.c_str());
         }
         return 0;
     }
-    Client& client = *found;
+
+    Client& client = *server;
+    // /status first: it answers while the index builds, and /stats does not
+    // (503 until ready). Asking /stats first made `lci status` fail exactly
+    // when there was something to report (models/README.md F4).
+    std::string status_err;
+    auto status = client.get_status(status_err);
+    if (!status) {
+        std::cerr << "Error: failed to get server status: " << status_err
+                  << "\n";
+        return 1;
+    }
+
+    if (!status->ready) {
+        const char* state = status->indexing_active ? "indexing" : "not ready";
+        if (json_output) {
+            nlohmann::json report =
+                describe_server_endpoint(client, root.string());
+            report["status"] = state;
+            report["ready"] = false;
+            report["indexing"] = status->indexing_active;
+            report["phase"] = status->phase;
+            report["files_scanned"] = status->files_scanned;
+            report["percent_complete"] = status->percent_complete;
+            if (!status->error.empty()) report["error"] = status->error;
+            report["timestamp"] = iso_timestamp_now();
+            std::cout << report.dump(2) << "\n";
+        } else {
+            std::printf("Lightning Code Index Server Status\n");
+            std::printf("==================================\n\n");
+            if (status->indexing_active) {
+                std::printf("Status: Indexing (%d%% complete, %d files "
+                            "scanned)\n",
+                            status->percent_complete, status->files_scanned);
+            } else {
+                std::printf("Status: Not Ready\n");
+            }
+            if (!status->error.empty()) {
+                std::printf("Error: %s\n", status->error.c_str());
+            }
+        }
+        return 0;
+    }
 
     std::string stats_err;
     auto stats = client.get_stats(stats_err);
@@ -103,19 +148,9 @@ int run_status(const GlobalFlags& flags, bool json_output, bool verbose) {
         return 1;
     }
 
-    std::string status_err;
-    auto status = client.get_status(status_err);
-    if (!status) {
-        std::cerr << "Error: failed to get server status: " << status_err
-                  << "\n";
-        return 1;
-    }
-
     if (json_output) {
-        // Discovery fields first (running, address, transport, root, pid,
-        // version, build_id, stale, api_version), then the index numbers.
         nlohmann::json report = describe_server_endpoint(client, root.string());
-        report["status"] = "running";
+        report["status"] = "ready";
         report["ready"] = status->ready;
         report["file_count"] = stats->file_count;
         report["symbol_count"] = stats->symbol_count;

@@ -186,12 +186,16 @@ This query never starts a server and always exits 0.
   "root": "/abs/root", "address": "/run/user/1000/lci/lci-1000-1a2b3c.sock", "transport": "unix" }
 
 // running
-{ "status": "running", "running": true, "ready": true,
+{ "status": "ready", "running": true, "ready": true,
   "address": "/run/user/1000/lci/lci-1000-1a2b3c.sock", "transport": "unix",
   "root": "/abs/root", "pid": 4242, "version": "0.10.6", "build_id": "…",
   "stale": false, "api_version": 1,
   "file_count": 57, "symbol_count": 913, "…": "index and runtime numbers" }
 ```
+
+While the index is still building, `status` is `"indexing"` (or `"not ready"`
+if no build runs) and `ready` is false. The endpoint fields are there, and
+`phase`, `files_scanned` and `percent_complete` replace the index numbers.
 
 When the server is not running, `address` is where a server for that root
 would listen. If the address answers for a different root and none of ours is
@@ -201,7 +205,8 @@ registered, the reply has `running: false` and an `error` field.
 
 This is idempotent. If a server already serves the root, it prints that
 server's record with `"started": false` and exits 0. Otherwise it spawns a
-detached server and waits up to 30 s for the address to answer. It then
+detached server, or has the running server process of another worktree of the
+same repository serve this root too (then there is no `log`), and waits up to 30 s for the address to answer. It then
 prints the same record with `"started": true` and `"log": "<daemon log
 path>"`, and exits 0. The index may still be building at that point
 (`"ready": false`): poll `/status` until `ready` is true. On failure it exits
@@ -218,8 +223,8 @@ the one you ran. It still works. `lci shutdown -r <root>` followed by
 `lci server -d --json -r <root>` replaces it. Any ordinary CLI query (`lci
 search …`) replaces a stale server on its own.
 
-Without `--json`, `lci server -d` prints one human line that names the
-address, and returns without waiting.
+Without `--json`, `lci server -d` prints one human line and returns without
+waiting. It is not idempotent: it exits 1 if a server already serves the root.
 
 ### Every server: `lci servers --json`
 

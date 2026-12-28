@@ -15,6 +15,7 @@
 #include <string>
 #include <string_view>
 
+#include <lci/core/callers_report.h>
 #include <lci/indexing/pipeline_scanner.h>
 #include <lci/semantic/fuzzy_matcher.h>
 #include <nlohmann/json.hpp>
@@ -215,7 +216,8 @@ namespace {
 
 // -- def command --------------------------------------------------------------
 
-int run_def(const GlobalFlags& flags, const std::string& symbol) {
+int run_def(const GlobalFlags& flags, const std::string& symbol,
+            int max_results) {
     Config cfg;
     if (std::string err = load_config_with_overrides(flags, cfg); !err.empty()) {
         std::cerr << "Error: " << err << "\n";
@@ -230,14 +232,14 @@ int run_def(const GlobalFlags& flags, const std::string& symbol) {
     }
 
     std::string def_err;
-    auto results = client->get_definition(symbol, 100, def_err);
+    auto results = client->get_definition(symbol, max_results, def_err);
     if (!results) {
         std::cerr << "Error: definition search failed: " << def_err << "\n";
         return 1;
     }
 
-    if (!results->empty()) {
-        for (const auto& r : *results) {
+    if (!results->definitions.empty()) {
+        for (const auto& r : results->definitions) {
             if (!r.signature.empty()) {
                 // Real symbol kind in brackets + the verbatim declaration line,
                 // e.g. `path:1455 [function] def check_random_state(seed)`. The
@@ -253,6 +255,14 @@ int run_def(const GlobalFlags& flags, const std::string& symbol) {
                 std::printf("%s:%d: %s %s\n", r.file_path.c_str(), r.line,
                             r.type.c_str(), r.name.c_str());
             }
+        }
+        const int left_out =
+            results->total - static_cast<int>(results->definitions.size());
+        if (left_out > 0) {
+            std::printf("... %d of %d definitions not shown; all of them: "
+                        "lci def %s --max %d\n",
+                        left_out, results->total, symbol.c_str(),
+                        results->total);
         }
         return 0;
     }
@@ -271,15 +281,19 @@ int run_def(const GlobalFlags& flags, const std::string& symbol) {
     // explains "external dependency" without a wire-format change: the import
     // line (e.g. `from joblib import effective_n_jobs`) names the module.
     std::string refs_err;
-    if (auto refs = client->get_references(symbol, 100, refs_err)) {
+    if (auto refs = client->get_references(symbol, 100000, refs_err)) {
         std::set<std::string> seen;
         int shown = 0;
+        int left_out = 0;
         constexpr int kMaxImportSites = 10;
         for (const auto& r : *refs) {
-            if (shown >= kMaxImportSites) break;
             if (!line_imports_symbol(r.context, symbol)) continue;
             std::string key = r.file_path + ":" + std::to_string(r.line);
             if (!seen.insert(key).second) continue;
+            if (shown >= kMaxImportSites) {
+                ++left_out;
+                continue;
+            }
             if (std::string mod = import_module_of(r.context); !mod.empty()) {
                 std::printf("  imported from %s at %s:%d\n", mod.c_str(),
                             r.file_path.c_str(), r.line);
@@ -290,6 +304,10 @@ int run_def(const GlobalFlags& flags, const std::string& symbol) {
                             r.line, static_cast<int>(line.size()), line.data());
             }
             ++shown;
+        }
+        if (left_out > 0) {
+            std::printf("  ... and %d more; all uses: lci refs %s --max %zu\n",
+                        left_out, symbol.c_str(), refs->size());
         }
         if (shown > 0) {
             return 0;  // Named the import site(s); that is the answer.
@@ -560,6 +578,10 @@ bool callers_report_valid(const nlohmann::json& report, std::string& error) {
     };
     if (!need_array(report, "definitions")) return false;
     if (!need_array(report, "callers")) return false;
+    if (!report.contains("summary") || !report["summary"].is_string()) {
+        error = "callers report missing or invalid 'summary'";
+        return false;
+    }
     for (const auto& c : report["callers"]) {
         if (!need_array(c, "call_lines")) return false;
     }
@@ -613,10 +635,7 @@ int run_callers(const GlobalFlags& flags, const std::string& symbol,
     }
 
     const int total_callers = j.value("total_callers", 0);
-    const int total_sites = j.value("total_call_sites", 0);
-    std::printf("%d caller%s, %d call site%s\n", total_callers,
-                total_callers == 1 ? "" : "s", total_sites,
-                total_sites == 1 ? "" : "s");
+    std::printf("%s\n", j["summary"].get_ref<const std::string&>().c_str());
     for (const auto& c : j["callers"]) {
         std::string lines;
         for (const auto& ln : c["call_lines"]) {
@@ -650,10 +669,20 @@ int run_callers(const GlobalFlags& flags, const std::string& symbol,
         }
     };
     print_sites("dynamic_call_sites", "dynamic_count",
-                "dynamic call sites (receiver type unknown at index time; "
-                "not attributable statically)");
+                j.value("dynamic_certainty", "") == "probable"
+                    ? "probable call sites (receiver type unknown at index "
+                      "time; the index has one implementation of the name)"
+                    : "possible call sites (receiver type unknown at index "
+                      "time; not attributable statically)");
     print_sites("unresolved_call_sites", "unresolved_count",
                 "unresolved call sites (target not in the index)");
+    if (j.contains("lines_with_name")) {
+        std::printf("lines with this name: %d%s, uses that are no call "
+                    "included (lci refs %s)\n",
+                    j["lines_with_name"].get<int>(),
+                    j.value("lines_with_name_more", false) ? "+" : "",
+                    std::string(last_name(symbol)).c_str());
+    }
 
     return 0;
 }
@@ -815,7 +844,7 @@ int run_tree(const GlobalFlags& flags, const std::string& function_name,
 
 // -- list command -------------------------------------------------------------
 
-int run_list(const GlobalFlags& flags, bool verbose) {
+int run_list(const GlobalFlags& flags, bool verbose, bool left_out) {
     Config cfg;
     if (std::string err = load_config_with_overrides(flags, cfg); !err.empty()) {
         std::cerr << "Error: " << err << "\n";
@@ -839,11 +868,20 @@ int run_list(const GlobalFlags& flags, bool verbose) {
         std::cerr << "Error: " << scan_result.error << "\n";
         return 1;
     }
+    scanner.leave_out_binary_content(scan_result);
     if (scan_result.skipped_files > 0) {
         std::fprintf(stderr,
                      "Warning: corpus budget reached — %d lower-priority "
                      "files omitted from this listing\n",
                      scan_result.skipped_files);
+    }
+    if (left_out) {
+        for (const auto& entry : scan_result.left_out) {
+            std::printf("%s\t%.*s\n", entry.path.c_str(),
+                        static_cast<int>(entry.reason.size()),
+                        entry.reason.data());
+        }
+        return 0;
     }
     auto tasks = std::move(scan_result.tasks);
 
@@ -868,6 +906,23 @@ int run_list(const GlobalFlags& flags, bool verbose) {
     if (!verbose) {
         std::fprintf(stderr, "\nTotal: %zu files would be indexed\n",
                      tasks.size());
+    }
+    if (!scan_result.left_out.empty()) {
+        struct Count {
+            int folders{};
+            int files{};
+        };
+        std::map<std::string_view, Count> by_reason;
+        for (const auto& entry : scan_result.left_out) {
+            Count& count = by_reason[entry.reason];
+            ++(entry.path.ends_with('/') ? count.folders : count.files);
+        }
+        std::fprintf(stderr, "Left out (lci list --left-out names them):\n");
+        for (const auto& [reason, count] : by_reason) {
+            std::fprintf(stderr, "  %.*s: %d folders, %d files\n",
+                         static_cast<int>(reason.size()), reason.data(),
+                         count.folders, count.files);
+        }
     }
     return 0;
 }

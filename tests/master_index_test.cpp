@@ -12,6 +12,7 @@
 #include <condition_variable>
 #include <filesystem>
 #include <fstream>
+#include <future>
 #include <mutex>
 #include <set>
 #include <stdexcept>
@@ -596,6 +597,38 @@ TEST(MasterIndexTest, UpdateFile) {
     EXPECT_NE(std::string::npos, content.find("var y = 3"));
 }
 
+TEST(MasterIndexTest, SavedCallBelongsToTheFunctionAroundItNow) {
+    TempDir dir;
+    dir.write_file("a.go",
+                   "package p\n\nfunc target() {}\n\n"
+                   "func first() {\n\ttarget()\n}\n");
+    Config config;
+    config.project.root = dir.path().string();
+    MasterIndex mi(config);
+    ASSERT_TRUE(mi.index_directory(config.project.root));
+
+    // The call moves to where nothing was before, into a new function.
+    dir.write_file("a.go",
+                   "package p\n\nfunc target() {}\n\n"
+                   "func first() {\n}\n\n\n\n"
+                   "func second() {\n\ttarget()\n}\n");
+    FileChangeBatch batch;
+    batch.indexed.push_back((dir.path() / "a.go").generic_string());
+    ASSERT_EQ(mi.apply_file_changes(batch), 1u);
+
+    const auto symbols = mi.ref_tracker().pin();
+    std::vector<std::string> callers;
+    for (const auto& s : symbols->get_file_enhanced_symbols(
+             mi.path_to_id((dir.path() / "a.go").generic_string()))) {
+        if (s->symbol.name != "target") continue;
+        for (SymbolID id : mi.ref_tracker().get_caller_symbols(s->id)) {
+            const auto* caller = symbols->symbols.get(id);
+            callers.push_back(caller ? caller->symbol.name : "a dead id");
+        }
+    }
+    EXPECT_EQ(callers, std::vector<std::string>{"second"});
+}
+
 TEST(MasterIndexTest, UpdateFileEmptyContent) {
     TempDir dir;
     dir.write_file("f.go", "package main\n");
@@ -881,9 +914,6 @@ TEST(MasterIndexTest, IndexDirectoryClearsStaleStopFlag) {
 
 TEST(MasterIndexTest, RequestStopFromAnotherThreadCancelsInFlightRun) {
     TempDir dir;
-    // Write a workload large enough that the indexing run takes
-    // measurable wall time on a debug build, so a request_stop()
-    // racing with run() can land mid-pipeline.
     for (int i = 0; i < 200; ++i) {
         dir.write_file("f" + std::to_string(i) + ".go",
                        "package f" + std::to_string(i) +
@@ -894,18 +924,32 @@ TEST(MasterIndexTest, RequestStopFromAnotherThreadCancelsInFlightRun) {
     cfg.project.root = dir.path().string();
     MasterIndex mi(cfg);
 
+    // The run waits at its scan until the stop is requested. Watching for
+    // is_indexing() instead missed the whole run when this thread got no time
+    // while it lasted, and then waited forever.
+    std::promise<void> scanning;
+    std::promise<void> stopped;
+    mi.set_build_step_hook([&](MasterIndex::BuildStep step) {
+        if (step != MasterIndex::BuildStep::Scanning) return;
+        scanning.set_value();
+        stopped.get_future().wait();
+    });
+    bool indexed = true;
     std::thread indexer([&] {
-        mi.index_directory(dir.path().string());
+        indexed = mi.index_directory(dir.path().string());
     });
 
-    // Spin until the run is visible, then request stop. This exercises
-    // the active_pipeline_ forwarding path (not the pre-stop path).
-    while (!mi.is_indexing()) {
-        std::this_thread::yield();
-    }
+    // The pipeline is published by now, so this exercises the
+    // active_pipeline_ forwarding path (not the pre-stop path).
+    scanning.get_future().wait();
+    EXPECT_TRUE(mi.is_indexing());
+    EXPECT_TRUE(mi.has_active_pipeline());
     mi.request_stop();
+    stopped.set_value();
 
     indexer.join();
+    EXPECT_FALSE(indexed);
+    EXPECT_EQ(mi.file_count(), 0);
     EXPECT_FALSE(mi.is_indexing());
     EXPECT_TRUE(mi.stop_requested());
 }
@@ -965,32 +1009,26 @@ TEST(MasterIndexTest, GetProgressIsLiveAndThreadSafeDuringRun) {
     cfg.project.root = dir.path().string();
     MasterIndex mi(cfg);
 
+    // The run waits at its scan until its progress was read once, so that it
+    // can't be over before this thread gets to look.
+    std::promise<void> scanning;
+    std::promise<void> looked;
+    mi.set_build_step_hook([&](MasterIndex::BuildStep step) {
+        if (step != MasterIndex::BuildStep::Scanning) return;
+        scanning.set_value();
+        looked.get_future().wait();
+    });
     std::thread indexer([&] {
         mi.index_directory(dir.path().string());
     });
-
-    // Spin until the run is observable.
-    while (!mi.is_indexing()) {
-        std::this_thread::yield();
-    }
+    scanning.get_future().wait();
+    EXPECT_NE(mi.get_progress().phase, MasterIndex::IndexingPhase::Idle);
+    looked.set_value();
 
     // Poll progress repeatedly while the writer is mutating the
-    // ProgressTracker. Each call must (a) not crash, (b) return a
-    // monotonically non-decreasing files_scanned (within a single
-    // phase, because once we transition out of Scanning the counter
-    // switches sources from scanned->processed and may visibly reset),
-    // and (c) report a non-Idle phase at least once if the run lasts
-    // long enough to be observable.
-    bool saw_active_phase = false;
-    bool saw_nonzero_elapsed = false;
+    // ProgressTracker: no call may crash or leave the bounds.
     for (int i = 0; i < 200; ++i) {
         auto snap = mi.get_progress();
-        if (snap.phase != MasterIndex::IndexingPhase::Idle) {
-            saw_active_phase = true;
-        }
-        if (snap.elapsed_ms > 0) {
-            saw_nonzero_elapsed = true;
-        }
         // Percent is always within bounds.
         EXPECT_GE(snap.percent_complete, 0);
         EXPECT_LE(snap.percent_complete, 100);
@@ -999,19 +1037,8 @@ TEST(MasterIndexTest, GetProgressIsLiveAndThreadSafeDuringRun) {
 
     indexer.join();
 
-    // The run might finish faster than we can poll on a fast CI box.
-    // Guard the live-progress assertion behind the observable-window:
-    // if we never saw the run mid-flight, we still assert get_progress
-    // returns a valid idle snapshot.
     auto post = mi.get_progress();
     EXPECT_EQ(post.phase, MasterIndex::IndexingPhase::Idle);
-
-    // Sanity: at least one of {active phase observed, elapsed observed}
-    // must be true on machines where the run actually takes time.
-    // Don't fail on a too-fast machine; the prior crash-free polling
-    // is the load-bearing thread-safety assertion.
-    (void)saw_active_phase;
-    (void)saw_nonzero_elapsed;
 }
 
 TEST(MasterIndexTest, GetProgressPercentCompleteAlwaysWithinBounds) {
@@ -1135,7 +1162,7 @@ TEST(MasterIndexTest, UpdateFileReparsesSymbols) {
 }
 
 // Pins the live-/reindex FileID aliasing fix: FileIDs are monotonic across
-// generations and path-stable, so a stale FileID held from the previous
+// generations and an unchanged file keeps its id, so a stale FileID held from the previous
 // generation either resolves to its OWN file's content or to nothing —
 // never to a different file. Before the fix, index_directory cleared the
 // content store (resetting the id counter), so during and after a reindex
@@ -1224,6 +1251,117 @@ TEST(MasterIndexTest, ReindexKeepsPriorSnapshotReadableUntilPublish) {
         << "a reindex must publish exactly one snapshot";
 }
 
+// -- One generation per search (models/README.md F2) ---------------------------
+
+SearchOptions literal_search() {
+    SearchOptions opts;
+    opts.max_results = 50;
+    return opts;
+}
+
+std::vector<std::string> hit_files(const std::vector<SearchResult>& results) {
+    std::set<std::string> files;
+    for (const auto& r : results) {
+        files.insert(std::filesystem::path(r.path).filename().string());
+    }
+    return {files.begin(), files.end()};
+}
+
+// A bulk run loads every file's bytes as it scans, before the run commits. A
+// search during the run narrows with the published (old) trigrams; it must
+// verify against the bytes those trigrams came from. It used to verify
+// against the new bytes, so text that moved from a.go to b.go was found in
+// neither file while the run was in flight.
+TEST(MasterIndexTest, TokenThatMovedIsFoundWhileTheReindexRuns) {
+    TempDir dir;
+    dir.write_file("a.go", "package main\n// MOVINGTOKEN lives here\n");
+    dir.write_file("c.go", "package main\nfunc Other() {}\n");
+
+    Config cfg = make_default_config();
+    cfg.project.root = dir.path().string();
+    MasterIndex mi(cfg);
+    ASSERT_TRUE(mi.index_directory(dir.path().string()));
+    ASSERT_EQ(hit_files(mi.search_with_options("MOVINGTOKEN", literal_search())),
+              std::vector<std::string>{"a.go"});
+
+    dir.write_file("a.go", "package main\n// the token moved away\n");
+    dir.write_file("b.go", "package main\n// MOVINGTOKEN lives here now\n");
+
+    std::vector<std::string> mid_run;
+    mi.set_post_parse_hook([&] {
+        mid_run = hit_files(mi.search_with_options("MOVINGTOKEN", literal_search()));
+    });
+    ASSERT_TRUE(mi.index_directory(dir.path().string()));
+    mi.set_post_parse_hook(nullptr);
+
+    EXPECT_EQ(mid_run, std::vector<std::string>{"a.go"})
+        << "a search during the run must answer from the old generation";
+    EXPECT_EQ(hit_files(mi.search_with_options("MOVINGTOKEN", literal_search())),
+              std::vector<std::string>{"b.go"});
+}
+
+// Searches running while commits publish, through bulk runs and watch-style
+// batches, each moving the token between two files. Every answer must be one
+// whole generation's: a.go or b.go, never neither and never both.
+TEST(MasterIndexTest, SearchesAcrossCommitsSeeOneGenerationEach) {
+    TempDir dir;
+    for (int i = 0; i < 40; ++i) {
+        dir.write_file("f" + std::to_string(i) + ".go",
+                       "package main\nfunc F" + std::to_string(i) + "() {}\n");
+    }
+    const std::string with = "package main\n// SWAPTOKEN here\n";
+    const std::string without = "package main\n// nothing here\n";
+    dir.write_file("a.go", with);
+    dir.write_file("b.go", without);
+
+    Config cfg = make_default_config();
+    cfg.project.root = dir.path().string();
+    MasterIndex mi(cfg);
+    ASSERT_TRUE(mi.index_directory(dir.path().string()));
+
+    std::atomic<bool> stop{false};
+    std::atomic<int> searches{0};
+    std::atomic<int> bad{0};
+    std::mutex bad_mu;
+    std::vector<std::string> first_bad;
+    std::vector<std::thread> readers;
+    for (int r = 0; r < 4; ++r) {
+        readers.emplace_back([&] {
+            while (!stop.load(std::memory_order_acquire)) {
+                auto files = hit_files(mi.search_with_options("SWAPTOKEN", literal_search()));
+                searches.fetch_add(1, std::memory_order_relaxed);
+                if (files.size() != 1) {
+                    if (bad.fetch_add(1) == 0) {
+                        std::lock_guard lock(bad_mu);
+                        first_bad = files;
+                    }
+                }
+            }
+        });
+    }
+
+    const std::string a = (dir.path() / "a.go").string();
+    const std::string b = (dir.path() / "b.go").string();
+    for (int round = 0; round < 30; ++round) {
+        const bool to_b = round % 2 == 0;
+        dir.write_file("a.go", to_b ? without : with);
+        dir.write_file("b.go", to_b ? with : without);
+        if (round % 3 == 0) {
+            EXPECT_TRUE(mi.index_directory(dir.path().string()));
+        } else {
+            FileChangeBatch batch;
+            batch.indexed = {a, b};
+            mi.apply_file_changes(batch);
+        }
+    }
+    stop.store(true, std::memory_order_release);
+    for (auto& t : readers) t.join();
+
+    EXPECT_GT(searches.load(), 0);
+    EXPECT_EQ(bad.load(), 0) << "a search answered " << first_bad.size()
+                             << " files: not one generation's answer";
+}
+
 // Root cause 2: after request_stop the partially drained buffer was still
 // integrated and published, and index_directory returned true -- a
 // cancelled reindex was indistinguishable from a complete one. Cancel must
@@ -1283,6 +1421,21 @@ TEST(MasterIndexTest, ThrowDuringReindexUnwindsIndexingStateAndAllowsRetry) {
     EXPECT_TRUE(mi.index_directory(dir.path().string()))
         << "no later reindex could run after the throw";
     EXPECT_FALSE(mi.ref_tracker().pin()->find_symbols_by_name("AlphaSymbol").empty());
+}
+
+// A stop is for the run that was in flight. One that fails at once must not
+// look stopped, or its caller waits for a successor that never comes.
+TEST(MasterIndexTest, AMissingDirectoryIsAFailureNotAStop) {
+    TempDir dir;
+    Config cfg = make_default_config();
+    cfg.project.root = dir.path().string();
+    MasterIndex mi(cfg);
+    mi.request_stop();
+    EXPECT_FALSE(mi.index_directory((dir.path() / "gone").string()));
+    EXPECT_FALSE(mi.stop_requested());
+    EXPECT_FALSE(mi.is_indexing());
+    EXPECT_NE(mi.build_error().find("does not exist"), std::string::npos)
+        << mi.build_error();
 }
 
 // Pins the same-FileID re-integration fix: indexing an already-indexed

@@ -140,6 +140,10 @@ void emit_health(std::ostringstream& out, const HealthDashboard& hd,
             << " pure=" << purity->pure_functions
             << " impure=" << purity->impure_functions
             << " ratio=" << fmt2(ratio) << "\n";
+        if (purity->pure_with_unknown_calls > 0) {
+            out << "  of the pure ones, " << purity->pure_with_unknown_calls
+                << " call code whose effects are not known\n";
+        }
         if (purity->with_io_effects > 0 || purity->with_global_writes > 0 ||
             purity->with_param_writes > 0) {
             out << "  effects: io=" << purity->with_io_effects

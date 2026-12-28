@@ -52,6 +52,13 @@ std::vector<std::string> build_server_spawn_argv(const std::string& exe,
                                                  const Config& cfg,
                                                  const GlobalFlags& flags);
 
+/// The running server of `root`, or nullptr; starts none. The address derived
+/// from a root can be held by the server of another root: that one is never
+/// returned, and `neighbour` names the root it serves.
+std::unique_ptr<Client> find_server_for_root(const std::string& root,
+                                             std::string& address,
+                                             std::string& neighbour);
+
 /// What ensure_server_running waits for after it spawns a server.
 enum class ServerWait {
     /// The index is built: callers that query the index directly.
@@ -62,20 +69,21 @@ enum class ServerWait {
     Listening,
 };
 
+/// What ensure_server_running does with a running server of another build.
+enum class OtherBuild {
+    /// Stops it and starts one of this build: a command just typed is the
+    /// installed build, and the server is what an upgrade left behind.
+    Restart,
+    /// Uses it: the MCP bridge can be older than the server it reconnects to.
+    Keep,
+};
+
 /// Ensures the index server is running, starting it if necessary.
 /// Returns a connected Client, or sets error and returns nullptr.
 std::unique_ptr<Client> ensure_server_running(
     const Config& cfg, const GlobalFlags& flags, std::string& error,
-    ServerWait wait = ServerWait::IndexReady);
-
-/// Finds the running server for cfg.project.root WITHOUT starting one: the
-/// hashed address, with the wrong-root guard and its instance-registry
-/// fallback. nullptr + empty `error` = none running; nullptr + `error` =
-/// the address answers for another root and none of ours is registered.
-/// `via_registry` (optional) reports that the registry supplied the answer.
-std::unique_ptr<Client> find_running_server(const Config& cfg,
-                                            std::string& error,
-                                            bool* via_registry = nullptr);
+    ServerWait wait = ServerWait::IndexReady,
+    OtherBuild other_build = OtherBuild::Restart);
 
 /// "unix" (AF_UNIX socket path) or "tcp" (127.0.0.1:<port>, Windows): how a
 /// server address from this build is reached.
@@ -124,6 +132,7 @@ struct SearchCommandOptions {
     // Optional trailing path args (files or directory prefixes) that scope
     // results, ripgrep `rg pattern [path...]` convention. Empty = whole corpus.
     std::vector<std::string> paths;
+    std::string at;  // a commit; empty for the files as they are
     int max_lines{};
     bool case_insensitive{};
     bool json_output{};
@@ -240,7 +249,8 @@ struct McpOptions {
 int run_mcp(const GlobalFlags& flags, const McpOptions& options);
 
 /// def subcommand: find symbol definition. Returns 0 on success, non-zero on error.
-int run_def(const GlobalFlags& flags, const std::string& symbol);
+int run_def(const GlobalFlags& flags, const std::string& symbol,
+            int max_results);
 
 /// refs subcommand: find symbol references. Returns 0 on success, non-zero on error.
 /// `show_all` prints the lexical-only (string/comment/docstring) matches in a
@@ -302,7 +312,7 @@ int run_tree(const GlobalFlags& flags, const std::string& function_name,
              bool agent_mode, bool metrics, const std::string& exclude_pattern);
 
 /// list subcommand: list indexed files. Returns 0 on success, non-zero on error.
-int run_list(const GlobalFlags& flags, bool verbose);
+int run_list(const GlobalFlags& flags, bool verbose, bool left_out);
 
 /// config init subcommand. Returns 0 on success, non-zero on error.
 int run_config_init(const GlobalFlags& flags, const std::string& format,
@@ -334,9 +344,18 @@ int run_inspect(const GlobalFlags& flags, const std::string& name,
 
 /// browse subcommand. Returns 0 on success, non-zero on error.
 int run_browse(const GlobalFlags& flags, const std::string& file_path,
+               const std::string& at,
                const std::string& kind, bool exported,
-               const std::string& sort, bool show_imports, bool show_stats,
-               bool json_output);
+               const std::string& sort, int max_results, bool show_locals,
+               bool show_imports, bool show_stats, bool json_output);
+
+/// show subcommand. Returns 0 when every target named something.
+int run_show(const GlobalFlags& flags, const std::vector<std::string>& targets,
+             int max_lines, const std::string& at, bool json_output);
+
+/// changed subcommand. Returns 0 on success, non-zero on error.
+int run_changed(const GlobalFlags& flags, const std::string& range,
+                bool json_output);
 
 // -- context save/load --------------------------------------------------------
 

@@ -1,12 +1,12 @@
 ---
 title: MCP Server
-description: Connect lci to an AI assistant over the Model Context Protocol — 15 tools over stdio.
+description: Connect lci to an AI assistant over the Model Context Protocol — 16 tools over stdio.
 ---
 
 import { Aside } from '@astrojs/starlight/components';
 
 `lci mcp` runs a [Model Context Protocol](https://modelcontextprotocol.io)
-server over stdio. It exposes **15 tools** to AI assistants for searching and
+server over stdio. It exposes **16 tools** to AI assistants for searching and
 understanding a codebase without loading whole files into context.
 
 ## Starting the server
@@ -70,6 +70,7 @@ keep their own `--tools`.
 | `list_symbols` | JSON | Enumerate + filter symbols (the "ls" for code) |
 | `inspect_symbol` | JSON | Deep inspect one symbol |
 | `browse_file` | JSON | Symbol outline for a file |
+| `show` | text | Whole code of functions and types, by name or line range |
 | `callers` | JSON | Resolved call sites for a symbol |
 | `index_stats` | JSON | Index status + health |
 | `debug_info` | JSON | Deep diagnostics |
@@ -87,7 +88,7 @@ feature breakdowns, naming vocabulary, and git change/hotspot analysis.
 - **Invocation**: standard MCP `tools/call` with a `name` and an `arguments`
   object. Every tool returns its payload as the text of a single `content[]`
   entry.
-- **Output formats**: most tools emit **JSON**. The analysis tools
+- **Output formats**: most tools emit **JSON**. `show` emits source text. The analysis tools
   (`code_insight`) emit **LCF** (LCI Compact Format) — a token-dense,
   section-based text format (`LCF/1.0\nmode=...\ntier=...\ntokens=...\n---\n`
   followed by `== SECTION ==` blocks).

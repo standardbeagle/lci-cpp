@@ -21,6 +21,7 @@
 #include <lci/core/context_lookup.h>
 #include <lci/core/graph_propagator.h>
 #include <lci/core/reference_tracker.h>
+#include <lci/core/symbol_source.h>
 #include <lci/core/semantic_annotator.h>
 #include <lci/idcodec.h>
 #include <lci/indexing/master_index.h>
@@ -214,6 +215,9 @@ nlohmann::json purity_to_json(const SideEffectInfo& info) {
     nlohmann::json purity;
     purity["is_pure"] = info.is_pure;
     purity["purity_score"] = info.purity_score;
+    if (!info.unknown_calls.empty()) {
+        purity["unknown_calls"] = info.unknown_calls;
+    }
     purity["confidence"] = std::string(to_string(info.confidence));
     auto local = categories_to_strings(info.categories);
     if (!local.empty()) purity["local_effects"] = std::move(local);
@@ -240,41 +244,6 @@ void attach_purity(nlohmann::json& ctx, const EnhancedSymbol& sym,
         sym.symbol.column);
     if (info == nullptr) return;
     ctx["purity"] = purity_to_json(*info);
-}
-
-void attach_source_excerpt(nlohmann::json& ctx, const EnhancedSymbol& sym,
-                           MasterIndex& indexer) {
-    static constexpr int kMaxExcerptLines = 12;
-
-    const int start_line = std::max(1, sym.symbol.line);
-    int end_line = sym.symbol.end_line > 0 ? sym.symbol.end_line : start_line;
-    if (end_line < start_line) end_line = start_line;
-
-    const int capped_end =
-        std::min(end_line, start_line + kMaxExcerptLines - 1);
-    auto fc = indexer.file_content_store().get_file(sym.symbol.file_id);
-    if (!fc) return;
-
-    nlohmann::json lines = nlohmann::json::array();
-    lines.get_ref<nlohmann::json::array_t&>().reserve(
-        static_cast<size_t>(capped_end - start_line + 1));
-    for (int line = start_line; line <= capped_end; ++line) {
-        auto ref = indexer.file_content_store().get_line(sym.symbol.file_id,
-                                                         line - 1);
-        auto text = indexer.file_content_store().get_string(ref);
-        lines.push_back({{"line", line}, {"text", std::string(text)}});
-    }
-    if (lines.empty()) return;
-
-    ctx["source_excerpt"] =
-        nlohmann::json{{"start_line", start_line},
-                       {"end_line", capped_end},
-                       {"truncated", capped_end < end_line},
-                       {"lines", std::move(lines)}};
-    ctx["source_hint"] =
-        "source_excerpt is extracted from the indexed source. Use it for "
-        "nearby code, initializer, and short body questions; read the file "
-        "only if you need lines outside this excerpt.";
 }
 
 // Resolves a single comma-separated object ID into `contexts`, or records a
@@ -446,6 +415,7 @@ ToolResult handle_get_context(const nlohmann::json& params,
         auto rt_snap = tracker.pin();
         auto matches = rt_snap->find_symbols_by_name(name);
         contexts.get_ref<nlohmann::json::array_t&>().reserve(matches.size());
+        NameLineCounter lines_with_name(indexer);
         for (const auto& sym : matches) {
             if (sym == nullptr) continue;
 
@@ -488,6 +458,11 @@ ToolResult handle_get_context(const nlohmann::json& params,
                 }
                 ctx["caller_names"] = std::move(caller_names);
                 ctx["callees"] = std::move(callees);
+                // A call whose receiver type is unknown has no caller name
+                // here: the lines that hold the name say how much there is.
+                const auto& held = lines_with_name.of(sym->symbol.name);
+                ctx["lines_with_name"] = held.count;
+                if (held.more) ctx["lines_with_name_more"] = true;
 
                 // Recursive call tree to `max_depth` levels.
                 // Cycle detection via visited set keyed on SymbolID. We chase

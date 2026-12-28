@@ -23,6 +23,7 @@ namespace cli {
 namespace {
 
 struct ServerSnapshot {
+    std::string address;
     IndexStatus status;
     StatsResponse stats;
     bool stats_available = false;
@@ -31,11 +32,18 @@ struct ServerSnapshot {
 // Connects to an already-running server WITHOUT spawning one (debug/status
 // are queries, not supervisors). Prints "server not running" and returns
 // false when no server answers.
-bool query_server(Client& client, ServerSnapshot& out) {
-    if (!client.is_server_running()) {
+bool query_server(const std::string& root, ServerSnapshot& out) {
+    std::string neighbour;
+    const auto server = find_server_for_root(root, out.address, neighbour);
+    if (!server) {
         std::printf("server not running\n");
+        if (!neighbour.empty()) {
+            std::fprintf(stderr, "The server on this root's address serves %s\n",
+                         neighbour.c_str());
+        }
         return false;
     }
+    Client& client = *server;
     std::string err;
     auto status = client.get_status(err);
     if (!status) {
@@ -80,17 +88,14 @@ int run_debug_info(const GlobalFlags& flags, bool verbose, bool incremental) {
         return 1;
     }
 
-    const std::string socket_path =
-        get_socket_path_for_root(display_root(cfg).string());
-    Client client(socket_path);
     ServerSnapshot snap;
-    if (!query_server(client, snap)) {
+    if (!query_server(display_root(cfg).string(), snap)) {
         return 1;
     }
 
     std::printf("Debug Info - Lightning Code Index\n");
     std::printf("Root Path: %s\n", display_root(cfg).string().c_str());
-    std::printf("Server: %s\n", socket_path.c_str());
+    std::printf("Server: %s\n", snap.address.c_str());
     std::printf("\n");
     if (snap.status.ready) {
         std::printf("Status: ready\n");
@@ -175,11 +180,8 @@ int run_debug_export(const GlobalFlags& flags, const std::string& output,
     std::printf("Output File: %s\n", output.c_str());
     std::printf("\n");
 
-    const std::string socket_path =
-        get_socket_path_for_root(display_root(cfg).string());
-    Client client(socket_path);
     ServerSnapshot snap;
-    if (!query_server(client, snap)) {
+    if (!query_server(display_root(cfg).string(), snap)) {
         return 1;
     }
     if (!snap.stats_available) {

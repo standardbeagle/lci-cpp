@@ -1440,6 +1440,66 @@ class ContextResolutionFixture : public ::testing::Test {
     std::unique_ptr<MasterIndex> indexer_;
 };
 
+TEST_F(ContextResolutionFixture, LoadMarksTheCodeThatChangedSinceTheSave) {
+    nlohmann::json save = {
+        {"operation", "save"},
+        {"to_string", true},
+        {"refs",
+         {{{"f", "dup_a.go"}, {"s", "Dup"}},
+          {{"f", "shift.go"}, {"s", "Target"}},
+          {{"f", "dup_b.go"}, {"l", {{"s", 3}, {"e", 3}}}},
+          {{"f", "ghost.go"}},
+          {{"f", "ghost.go"}, {"s", "NotYet"}}}}};
+    const auto saved = handle_context(save, *indexer_, temp_dir_.string());
+    ASSERT_FALSE(saved.is_error) << saved.text;
+    const auto manifest = nlohmann::json::parse(
+        nlohmann::json::parse(saved.text)["manifest"].get<std::string>());
+    EXPECT_EQ(manifest["r"][0]["h"].get<std::string>().size(), 16u);
+    EXPECT_FALSE(manifest["r"][3].contains("h")) << "a whole file";
+    EXPECT_FALSE(manifest["r"][4].contains("h")) << "a name without code";
+
+    const auto unchanged = load(manifest);
+    EXPECT_EQ(unchanged["refs"].size(), 4u) << unchanged;
+    for (const auto& ref : unchanged["refs"]) {
+        EXPECT_FALSE(ref.contains("changed")) << ref;
+    }
+
+    // Another body; the same body further down; another line in the range.
+    const auto update = [&](const char* name, const std::string& text) {
+        write_file(temp_dir_ / name, text);
+        FileChangeBatch batch;
+        batch.indexed.push_back((temp_dir_ / name).generic_string());
+        ASSERT_EQ(indexer_->apply_file_changes(batch), 1u);
+    };
+    std::ifstream in(temp_dir_ / "shift.go");
+    std::string shift{std::istreambuf_iterator<char>(in), {}};
+    in.close();
+    shift.insert(shift.find('\n') + 1, "\n// moved down\n\n");
+    update("dup_a.go", "package p\n\nfunc Dup() int { return 100 }\n");
+    update("shift.go", shift);
+    update("dup_b.go", "package p\n\n// Dup is two.\nfunc Dup() int { return 2 }\n");
+
+    for (const char* format : {"full", "signatures", "outline"}) {
+        const auto result = handle_context({{"operation", "load"},
+                                            {"format", format},
+                                            {"from_string", manifest.dump()}},
+                                           *indexer_, temp_dir_.string());
+        const auto refs = nlohmann::json::parse(result.text)["refs"];
+        ASSERT_EQ(refs.size(), 4u) << refs;
+        EXPECT_EQ(refs[0].value("changed", false), true) << refs[0];
+        EXPECT_FALSE(refs[1].contains("changed")) << refs[1];
+        EXPECT_EQ(refs[2].value("changed", false), true) << refs[2];
+        EXPECT_FALSE(refs[3].contains("changed")) << refs[3];
+    }
+}
+
+TEST_F(ContextResolutionFixture, HashOfTheWrongTypeIsAnInvalidRef) {
+    const auto j = load({{"r", {{{"f", "dup_a.go"}, {"s", "Dup"}, {"h", 7}}}}});
+    EXPECT_EQ(j["refs"].size(), 0u) << j;
+    ASSERT_EQ(j["unresolved"].size(), 1u) << j;
+    EXPECT_EQ(j["unresolved"][0]["reason"], "invalid_ref");
+}
+
 // A ref naming a file that does not contain the symbol must NOT substitute a
 // same-name symbol from another file: it is unresolved with reason
 // missing_symbol, and no other file's source leaks into the response.

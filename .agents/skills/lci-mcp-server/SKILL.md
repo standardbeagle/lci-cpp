@@ -6,7 +6,7 @@ description: "Use when: working on `lci mcp` stdio transport, JSON-RPC framing/v
 # lci MCP server (protocol layer)
 
 `lci mcp` runs a Model Context Protocol server over stdio so an AI assistant can query an
-indexed codebase through 15 tools without loading whole files. This skill covers the protocol
+indexed codebase through 16 tools without loading whole files. This skill covers the protocol
 layer: framing, lifecycle, tool registration and schema emit, dispatch, error shape, the
 readiness gate, and the HTTP `/mcp` bridge that lets many stdio clients share one warmed index.
 Individual tool semantics live in the sibling skills listed at the end.
@@ -62,7 +62,7 @@ Entry to core to storage:
 - `src/server/client.cpp:409` `Client::mcp_dispatch`.
 - Tests: `tests/mcp_server_test.cpp` (36 tests: handshake, version negotiation, batch rejection, concurrent_ok locking, readiness gate, unknown param, UTF-8 lossy dump, `RegistersAll15Tools`, `EverySchemaParameterHasAReader`), `tests/mcp_validation_pagination_test.cpp` (30: validation shapes, CompactFormatter, PageWindow), `tests/json_schema_smoketest.cpp` (4), `tests/mcp_handlers_core_test.cpp` (`InfoHandler.*`, `InfoRegistryFixture.*`), `tests/mcp_handlers_explore_index_test.cpp`, `tests/server_test.cpp:1846` (/mcp dispatcher).
 - Integration: `tests/integration/spec_migration_test.cpp:420-440` (`IntegrationMcpSpec` walks `tests/integration/mcp/<tool>/<name>.spec.json`), goldens under `tests/integration/goldens/mcp/<tool>/` (27 json files, 19 tool dirs incl. `info`, `index_stats`, `debug_info`). `tests/integration/mcp/KNOWN_DIVERGENCE.md` records accepted divergences.
-- Benchmarks: `benchmarks/repo-qa/comprehension/surface/tool-surface.json` (committed tools/list snapshot, 15 tools), gated by `benchmarks/repo-qa/tests/test_tool_surface.py:45` (`test_manifest_equals_the_live_tools_list`); 14 readers under `benchmarks/` (`grep -rl tool-surface.json benchmarks`). `benchmarks/repo-qa/scripts/mock_lci_mcp.py` is the mock server for selection benches.
+- Benchmarks: `benchmarks/repo-qa/comprehension/surface/tool-surface.json` (committed tools/list snapshot, 16 tools), gated by `benchmarks/repo-qa/tests/test_tool_surface.py:45` (`test_manifest_equals_the_live_tools_list`); 14 readers under `benchmarks/` (`grep -rl tool-surface.json benchmarks`). `benchmarks/repo-qa/scripts/mock_lci_mcp.py` is the mock server for selection benches.
 - Docs: `docs/TOOLS.md`, `docs/src/content/docs/mcp-server.mdx`, `docs/src/content/docs/cli-usage.mdx:77`, `README.md:114`, `docs/reviews/2026-09-03-review.md:148-160` (S4 /mcp findings), `docs/plans/2026-07-18-hardcoded-response-shape-ab-design.md`.
 
 ## Config knobs
@@ -159,7 +159,7 @@ lci's claims in this area and how to check them:
 
 | Claim | Where made | How to measure | Existing numbers |
 |---|---|---|---|
-| 15 tools, all engine-backed | live surface, verified via `tools/list` | `tools/list` probe above; `pytest benchmarks/repo-qa/tests/test_tool_surface.py` | `tool-surface.json` (15) |
+| 16 tools, all engine-backed | live surface, verified via `tools/list` | `tools/list` probe above; `pytest benchmarks/repo-qa/tests/test_tool_surface.py` | `tool-surface.json` (15) |
 | Token-dense output (LCF) | `README.md:119`, `docs/TOOLS.md:11-15` | `code_insight` header `tokens=` field; compare bytes of the same facts in JSON vs LCF | `benchmarks/repo-qa/ANALYSIS-comprehension-surface.md` (annotated arm won 4 of 14 tools, parity 10; not a production-output claim) |
 | Fewer context tokens than grep-based reading | `README.md:4`, `.claude/rules/karpathy-principles.md` | `benchmarks/repo-qa/` discovery sweep; `ANALYSIS-discovery-sweep.md` | no committed measurement; the C++ bench found the A/B arms non-disjoint (bench rule 12), so any inherited Go-era number is unre-measured |
 | Handshake independent of index size | `mcp.cpp:193-200` | time `initialize` on a large root while indexing; test `HandshakeDoesNotWaitOnTheReadinessGate` | none published |
@@ -170,7 +170,7 @@ Comparison axes:
 
 | Axis | lci | How to check the competitor | Notes |
 |---|---|---|---|
-| Tool count / surface | 15 tools, alphabetised `tools/list`, schemas with ordered keys | run the competitor's `tools/list` over stdio, count | Serena exposes roughly 20-30 tools incl. editing and memory (unverified); GitHub MCP is API-shaped, not index-shaped (unverified) |
+| Tool count / surface | 16 tools, alphabetised `tools/list`, schemas with ordered keys | run the competitor's `tools/list` over stdio, count | Serena exposes roughly 20-30 tools incl. editing and memory (unverified); GitHub MCP is API-shaped, not index-shaped (unverified) |
 | Output density | JSON per tool; LCF only for `code_insight`; `object_id` short ids for drill-down | count tokens of one equivalent answer (e.g. symbol outline) from each server | no committed cross-server token measurement exists; `ANALYSIS-comprehension-surface.md` measures lci arms only |
 | Pagination | `max`/`offset`/`has_more`, default 50 cap 500, one header shared by MCP and HTTP | inspect competitor schemas for cursor/offset params | `search` hard-caps at 100 (`handlers_search.cpp`), a known design residue |
 | Error convention | `isError` only for caller/internal faults; `available:false` for missing preconditions; unknown params rejected with allowed list | send an unknown param and a call before indexing to the competitor | most MCP servers ignore unknown params (unverified) |

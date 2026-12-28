@@ -130,6 +130,46 @@ inline void collect_compact_parts(const nlohmann::json& node,
     }
 }
 
+/// The calls of a node that the tree does not show, and why.
+struct CallsNotShown {
+    const char* key;
+    const char* why;
+};
+inline constexpr CallsNotShown kCallsNotShown[] = {
+    {"unplaced_calls", "also calls (target not in the index, or not known)"},
+    {"shown_elsewhere", "also calls (shown elsewhere in this tree)"},
+    {"below_max_depth", "also calls (below --max-depth)"},
+    {"excluded", "also calls (left out by --exclude)"},
+};
+
+inline void append_calls_not_shown(std::string& out, const nlohmann::json& node,
+                                   const std::string& indent) {
+    for (const auto& [key, why] : kCallsNotShown) {
+        if (!node.contains(key) || !node[key].is_array()) continue;
+        out.append(indent).append(why).append(": ");
+        bool first = true;
+        for (const auto& name : node[key]) {
+            if (!first) out.append(", ");
+            first = false;
+            out.append(name.get<std::string>());
+        }
+        out.push_back('\n');
+    }
+}
+
+inline size_t count_calls_not_shown(const nlohmann::json& node) {
+    size_t n = 0;
+    for (const auto& [key, why] : kCallsNotShown) {
+        if (node.contains(key)) n += node[key].size();
+    }
+    if (node.contains("children")) {
+        for (const auto& child : node["children"]) {
+            n += count_calls_not_shown(child);
+        }
+    }
+    return n;
+}
+
 }  // namespace detail
 
 /// Returns the per-node decoration suffix produced by the `--show-lines`
@@ -185,6 +225,8 @@ inline void format_node(std::string& out, const nlohmann::json& node,
 
     out.push_back('\n');
 
+    detail::append_calls_not_shown(out, node, prefix + "    ");
+
     if (!node.contains("children") || !node["children"].is_array()) return;
     const auto& children = node["children"];
     int child_count = static_cast<int>(children.size());
@@ -219,6 +261,10 @@ inline std::string format_compact(const nlohmann::json& tree) {
     for (size_t i = 0; i < parts.size(); ++i) {
         if (i > 0) out.append(" \xe2\x86\x92 ");  // →
         out.append(parts[i]);
+    }
+    if (const size_t n = detail::count_calls_not_shown(root); n > 0) {
+        out.append(" (" + std::to_string(n) +
+                   " calls not shown; without --compact they are named)");
     }
     return out;
 }
@@ -263,6 +309,13 @@ inline std::string format_text(const nlohmann::json& tree,
         out.append("\n\n");
     }
 
+    if (tree.contains("other_definitions")) {
+        out.append("Other functions of this name, not in this tree:\n");
+        for (const auto& place : tree["other_definitions"]) {
+            out.append("  ").append(place.get<std::string>()).append("\n");
+        }
+        out.append("\n");
+    }
     format_node(out, root, "", true, true, opts);
     return out;
 }

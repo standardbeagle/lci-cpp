@@ -17,14 +17,18 @@ namespace lci {
 ///
 /// When ScheduleRebuild is called, the rebuilder waits for the debounce
 /// period with no new events before firing the callback.  Rapid saves
-/// from editors collapse into a single rebuild.
+/// from editors collapse into a single rebuild.  A batch waits no longer than
+/// `max_wait` after its first event, so a file written over and over (a log,
+/// a build output) cannot hold back every other change.
 class DebouncedRebuilder {
   public:
     using RebuildCallback = std::function<void(const std::vector<FileID>&)>;
 
     /// Creates a rebuilder with the given debounce delay (default 50ms).
+    /// `max_wait` 0 means the default: 2 s, or four debounce periods if longer.
     explicit DebouncedRebuilder(
-        std::chrono::milliseconds debounce = std::chrono::milliseconds{50});
+        std::chrono::milliseconds debounce = std::chrono::milliseconds{50},
+        std::chrono::milliseconds max_wait = std::chrono::milliseconds{0});
 
     ~DebouncedRebuilder();
 
@@ -55,18 +59,24 @@ class DebouncedRebuilder {
 
     RebuildCallback callback_;
     std::chrono::milliseconds debounce_;
+    std::chrono::milliseconds max_wait_;
 
     mutable std::mutex mu_;
     /// Serializes CALLBACK INVOCATION between the timer thread and
-    /// force_rebuild/flush_pending callers. Acquired while still holding
-    /// mu_ (consistent mu_ -> dispatch_mu_ order, no inversion) and held
-    /// across the callback, so two batches can never run the callback
-    /// concurrently or out of gather order. Separate from mu_ so
-    /// schedule_rebuild never blocks behind a running rebuild.
+    /// force_rebuild/flush_pending callers. Acquired BEFORE mu_, never while
+    /// holding it, and held from gathering a batch to the end of its callback,
+    /// so two batches can never run the callback concurrently or out of gather
+    /// order. Whoever waits for a running callback therefore leaves mu_ free,
+    /// and schedule_rebuild never blocks behind a rebuild. That is needed: the
+    /// callback may set the watch up anew, which waits for the watch thread,
+    /// and that thread may be in schedule_rebuild
+    /// (models/races/flush-during-rewatch-race.kdl).
     std::mutex dispatch_mu_;
     std::condition_variable cv_;
     absl::flat_hash_set<FileID> pending_;
     std::chrono::steady_clock::time_point deadline_;
+    /// When the first event of the pending batch arrived.
+    std::chrono::steady_clock::time_point batch_started_;
     bool has_pending_{false};
 
     std::thread timer_thread_;

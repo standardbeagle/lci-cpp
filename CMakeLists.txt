@@ -1,4 +1,4 @@
-cmake_minimum_required(VERSION 3.25)
+cmake_minimum_required(VERSION 3.27)
 
 # Use ccache as the compiler launcher when it is installed — automatic for
 # local dev builds, a no-op where absent. Must be set before project()/
@@ -224,7 +224,7 @@ set(BUILD_SHARED_LIBS OFF CACHE BOOL "Build vendored dependencies static" FORCE)
 # first to hard-error). Configure then fails outright on a CMake 4 host while a
 # CMake 3.x host builds fine — the whole failure is invisible until someone
 # builds on a newer box. Give the vendored subprojects the 3.5 policy floor;
-# this project keeps its own 3.25 minimum declared above.
+# this project keeps its own 3.27 minimum declared above.
 if(CMAKE_VERSION VERSION_GREATER_EQUAL 4.0)
     set(CMAKE_POLICY_VERSION_MINIMUM 3.5 CACHE STRING
         "Policy floor for vendored dependencies that predate CMake 4")
@@ -335,23 +335,21 @@ endif()
 
 # efsw — cross-platform file watcher (Linux inotify / macOS FSEvents / Windows ReadDirectoryChangesW)
 # License: MIT. Replaces hand-rolled per-platform watcher in src/indexing/watcher.cpp.
-find_package(efsw CONFIG QUIET)
+# 1.7 at least: older ones drop the system's overflow message.
+find_package(efsw 1.7 CONFIG QUIET)
 if(NOT efsw_FOUND)
     set(VERBOSE OFF CACHE BOOL "" FORCE)
     set(BUILD_TEST_APP OFF CACHE BOOL "" FORCE)
+    # The version is part of the folder's name. Dependency folders are kept between
+    # builds, and those of 1.4.1 hold a patch we applied then: git cannot move them
+    # to another version ("Failed to unstash changes"), and every configure fails.
+    set(LCI_EFSW_VERSION 1.7.5)
     FetchContent_Declare(efsw
     SYSTEM
         GIT_REPOSITORY https://github.com/SpartanJ/efsw.git
-        GIT_TAG 1.4.1
+        GIT_TAG ${LCI_EFSW_VERSION}
         GIT_SHALLOW TRUE
-        # Upstream data race (TSan-confirmed): FileWatcherInotify's destructor
-        # spins `while (mIsTakingAction)` to hand off with its inotify worker
-        # thread (which writes the flag in handleAction), but mIsTakingAction is
-        # a plain bool — unsynchronised cross-thread access. efsw already wraps
-        # mInitOK in its own Atomic<bool>; this makes mIsTakingAction match.
-        # Applied via `cmake -P` (file READ/WRITE, not sed) so it is portable
-        # across GNU/BSD/Windows and idempotent on an already-patched tree.
-        PATCH_COMMAND ${CMAKE_COMMAND} -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/patch-efsw.cmake
+        SOURCE_DIR ${FETCHCONTENT_BASE_DIR}/efsw-${LCI_EFSW_VERSION}-src
     )
     FetchContent_MakeAvailable(efsw)
 endif()
@@ -472,9 +470,11 @@ endif()
 # the upstream tag keeps Go-parity and Karpathy-rule hot paths deterministic.
 FetchContent_Declare(tree-sitter
     SYSTEM
-    GIT_REPOSITORY https://github.com/tree-sitter/tree-sitter.git
-    GIT_TAG v0.24.6
-    GIT_SHALLOW TRUE
+    # v0.24.6, as an archive in a folder named after its commit, for the reasons in
+    # cmake/TreeSitterGrammars.cmake.
+    URL https://github.com/tree-sitter/tree-sitter/archive/21a517c423010811147b0b1aa1e7aedc39ce91aa.tar.gz
+    DOWNLOAD_EXTRACT_TIMESTAMP FALSE
+    SOURCE_DIR ${FETCHCONTENT_BASE_DIR}/tree-sitter-21a517c42301-src
 )
 FetchContent_GetProperties(tree-sitter)
 if(NOT tree-sitter_POPULATED)
@@ -498,6 +498,21 @@ add_subdirectory(src)
 
 enable_testing()
 add_subdirectory(tests)
+
+# The models tier (models/README.md): statewalk lifecycle models and the hand-written TLA+,
+# checked with TLC and driven against this build. Not part of `ctest`: it needs statewalk and
+# docker. `cmake --build <dir> --target models` runs it; LCI_MODELS_NEXT_BIN names a build with
+# another version for the upgrade transitions.
+set(LCI_MODELS_NEXT_BIN "" CACHE FILEPATH "A second lci build, for the models tier's upgrade steps")
+set(_lci_models_args --lci $<TARGET_FILE:lci> --out ${CMAKE_BINARY_DIR}/models)
+if(LCI_MODELS_NEXT_BIN)
+    list(APPEND _lci_models_args --lci-next ${LCI_MODELS_NEXT_BIN})
+endif()
+add_custom_target(models
+    COMMAND ${CMAKE_SOURCE_DIR}/models/run.sh ${_lci_models_args}
+    DEPENDS lci
+    USES_TERMINAL
+    COMMENT "Checking lifecycle models and driving lci through them (models/run.sh)")
 
 # ---------------------------------------------------------------------------
 # CPack packaging (DEB, RPM, TGZ)

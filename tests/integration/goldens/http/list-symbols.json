@@ -15,11 +15,10 @@
     {
       "complexity": 1,
       "file": "${CORPUS}/b.py",
-      "incoming_refs": 1,
       "is_exported": true,
       "line": 1,
       "name": "add",
-      "outgoing_refs": 8,
+      "outgoing_refs": 7,
       "parameter_count": 2,
       "type": "function"
     },
@@ -43,7 +42,7 @@
     },
     {
       "file": "${CORPUS}/c.cpp",
-      "is_exported": true,
+      "is_exported": false,
       "line": 1,
       "name": "a",
       "type": "variable"
