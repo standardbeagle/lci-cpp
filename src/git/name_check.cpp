@@ -53,7 +53,7 @@ NameCheck::NameCheck(const MasterIndex& index)
       symbols_(index.ref_tracker().pin()) {
     for (const FileID fid : index.get_all_file_ids()) {
         const std::string path = index.get_file_path(fid);
-        if (!is_test_file(path)) continue;
+        if (!index.is_test_path(path)) continue;
         const Language language = get_language_from_path(path);
         if (language == Language::Unknown) continue;
         auto& counts = tests_by_case_[language];
@@ -81,7 +81,7 @@ std::optional<NamingFinding> NameCheck::of_case(const SymbolInfo& named) const {
         is_valid_case_style(language, kind, style)) {
         return std::nullopt;
     }
-    if (is_test_file(named.file_path)) {
+    if (index_.is_test_path(named.file_path)) {
         if (const auto it = tests_by_case_.find(language);
             it != tests_by_case_.end()) {
             int all = 0;
@@ -173,6 +173,12 @@ std::vector<NamingFinding> NameCheck::of_words(const SymbolInfo& named) {
     for (const auto& other : dictionary().named_the_same(name)) {
         if (self && other->id == self->id) continue;
         const SymbolInfo that = described(*other);
+        // Code of another language cannot use it.
+        if (!named.file_path.empty() &&
+            get_language_from_path(that.file_path) !=
+                get_language_from_path(named.file_path)) {
+            continue;
+        }
         if (!named.type.empty() && symbol_type_to_kind(that.type) !=
                                        symbol_type_to_kind(named.type)) {
             continue;
@@ -192,7 +198,7 @@ std::vector<NamingFinding> NameCheck::of_words(const SymbolInfo& named) {
 std::optional<NamingFinding> NameCheck::of_search(const SymbolInfo& named) {
     constexpr size_t kShown = 3;
     const auto self = indexed(named);
-    if (!self || is_test_file(named.file_path)) return std::nullopt;
+    if (!self || index_.is_test_path(named.file_path)) return std::nullopt;
     const std::string question = dictionary().summary_of(*self).text;
     if (question.empty()) return std::nullopt;
     NamingFinding f = finding_for(named, NamingIssueType::HardToFind);

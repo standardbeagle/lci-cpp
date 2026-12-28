@@ -126,14 +126,23 @@ template <typename Take>
 void for_each_name_around(const EnhancedSymbol& sym, Take&& take) {
     const std::string_view own = last_name(sym.symbol.name);
     std::string_view type = sym.receiver_type;
-    for (const ScopeInfo& scope : sym.scope_chain) {
-        if (!is_a_scope_with_a_name(scope)) continue;
-        // C++ keeps the parameters: `add(int a, int b)`.
-        const std::string_view name =
-            last_name(std::string_view(scope.name).substr(
-                0, scope.name.find('(')));
-        // The last one is the element itself.
-        if (&scope == &sym.scope_chain.back() && name == own) continue;
+    // C++ keeps the parameters: `add(int a, int b)`.
+    const auto name_of = [](const ScopeInfo& scope) {
+        return last_name(
+            std::string_view(scope.name).substr(0, scope.name.find('(')));
+    };
+    // The chain goes on inside a function, to its parameters. A constructor
+    // has the name of its type: the last one of that name is the element.
+    size_t end = sym.scope_chain.size();
+    for (size_t i = end; i > 0; --i) {
+        if (name_of(sym.scope_chain[i - 1]) == own) {
+            end = i - 1;
+            break;
+        }
+    }
+    for (size_t i = 0; i < end; ++i) {
+        if (!is_a_scope_with_a_name(sym.scope_chain[i])) continue;
+        const std::string_view name = name_of(sym.scope_chain[i]);
         if (name == type) type = {};
         take(name);
     }

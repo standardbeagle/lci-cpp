@@ -408,6 +408,12 @@ class MasterIndex {
     /// load_snapshot()->attr_of(id).
     PathAttrId get_file_attr(FileID file_id) const;
 
+    /// Whether the project's path rules call this path, absolute or relative to
+    /// the root, a test. The file need not be indexed.
+    bool is_test_path(const std::string& path) const {
+        return attr_registry_.name(classify_file_attr(path, 0)) == "test";
+    }
+
     /// The attribute set in force for this index (shipped ruleset + config).
     const PathAttrRegistry& attr_registry() const { return attr_registry_; }
 
