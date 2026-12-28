@@ -130,6 +130,25 @@ class IndexHostTest : public ::testing::Test {
         return error;
     }
 
+    /// Sends the first part of a request and gives its socket, -1 on failure.
+    int begin_request(const std::string& name, const std::string& part) const {
+        const std::string address = get_socket_path_for_root(tree(name).string());
+        sockaddr_un to{};
+        to.sun_family = AF_UNIX;
+        if (address.size() >= sizeof(to.sun_path)) return -1;
+        std::copy(address.begin(), address.end(), to.sun_path);
+        const int fd = ::socket(AF_UNIX, SOCK_STREAM, 0);
+        if (fd < 0) return -1;
+        if (::connect(fd, reinterpret_cast<const sockaddr*>(&to), sizeof(to)) ==
+                0 &&
+            ::send(fd, part.data(), part.size(), 0) ==
+                static_cast<ssize_t>(part.size())) {
+            return fd;
+        }
+        ::close(fd);
+        return -1;
+    }
+
     fs::path base_;
     std::optional<std::string> saved_;
 };
@@ -323,6 +342,35 @@ TEST_F(IndexHostTest, StoppingDoesNotWaitForARequestThatWaitsForIt) {
     EXPECT_NE(asked.get(), "");
 }
 
+// It would live on in a process that was told to stop.
+TEST_F(IndexHostTest, OneThatStopsTakesNoRootIn) {
+    cli::IndexHost host;
+    ASSERT_EQ(host.add(config("main")), "");
+    ASSERT_TRUE(ready("main"));
+
+    // The request is there before main is told to stop, its end only after.
+    const std::string body =
+        nlohmann::json{{"root", tree("linked").string()}}.dump();
+    const int asked = begin_request(
+        "main", "POST /worktree HTTP/1.1\r\nHost: x\r\nContent-Length: " +
+                    std::to_string(body.size()) + "\r\n\r\n");
+    ASSERT_GE(asked, 0);
+    std::this_thread::sleep_for(200ms);
+    std::string error;
+    ASSERT_TRUE(client("main").shutdown(false, error)) << error;
+    ASSERT_TRUE(eventually([&] { return !answers("main"); }));
+    ASSERT_EQ(::send(asked, body.data(), body.size(), 0),
+              static_cast<ssize_t>(body.size()));
+
+    std::string answer(4096, '\0');
+    const auto got = ::recv(asked, answer.data(), answer.size(), 0);
+    ::close(asked);
+    ASSERT_GT(got, 0);
+    EXPECT_NE(answer.find("is stopping"), std::string::npos) << answer.c_str();
+    EXPECT_FALSE(answers("linked"));
+    EXPECT_TRUE(eventually([&] { return !host.tend(); }));
+}
+
 TEST_F(IndexHostTest, OneThatIsSlowToStopHoldsUpNoOther) {
     add_worktree("third");
     cli::IndexHost host;
@@ -334,20 +382,9 @@ TEST_F(IndexHostTest, OneThatIsSlowToStopHoldsUpNoOther) {
     ASSERT_TRUE(ready("third"));
 
     // A request to linked whose body never comes: its worker waits for it.
-    const std::string address =
-        get_socket_path_for_root(tree("linked").string());
-    sockaddr_un to{};
-    to.sun_family = AF_UNIX;
-    ASSERT_LT(address.size(), sizeof(to.sun_path));
-    std::copy(address.begin(), address.end(), to.sun_path);
-    const int slow = ::socket(AF_UNIX, SOCK_STREAM, 0);
+    const int slow = begin_request(
+        "linked", "POST /search HTTP/1.1\r\nHost: x\r\nContent-Length: 9\r\n\r\n");
     ASSERT_GE(slow, 0);
-    ASSERT_EQ(::connect(slow, reinterpret_cast<const sockaddr*>(&to), sizeof(to)),
-              0);
-    const std::string head =
-        "POST /search HTTP/1.1\r\nHost: x\r\nContent-Length: 9\r\n\r\n";
-    ASSERT_EQ(::send(slow, head.data(), head.size(), 0),
-              static_cast<ssize_t>(head.size()));
     std::this_thread::sleep_for(200ms);
 
     // Forced: after five seconds the end of the process would follow.

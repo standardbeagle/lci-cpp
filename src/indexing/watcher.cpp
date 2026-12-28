@@ -4,6 +4,7 @@
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
+#include <mutex>
 #include <string>
 #include <utility>
 
@@ -53,6 +54,14 @@ class EfswBridge final : public efsw::FileWatchListener {
     FileWatcher* owner_;  // Non-owning; outlived by WatcherState (and thus owner)
 };
 
+/// efsw sets a static of its own, unguarded, whenever one is made, and the
+/// worktrees of one process start to watch at the same time.
+efsw::FileWatcher make_efsw_watcher() {
+    static std::mutex mu;
+    std::lock_guard lock(mu);
+    return efsw::FileWatcher();
+}
+
 }  // namespace
 
 // -- Watcher state -----------------------------------------------------------
@@ -66,7 +75,7 @@ struct FileWatcher::WatcherState {
     efsw::WatchID watch_id{0};
 
     explicit WatcherState(FileWatcher* owner)
-        : listener(owner), watcher() {}
+        : listener(owner), watcher(make_efsw_watcher()) {}
 };
 
 // -- Construction / Destruction ----------------------------------------------
