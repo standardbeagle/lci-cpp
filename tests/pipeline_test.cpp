@@ -371,6 +371,51 @@ TEST(BoundedQueueTest, MultiProducerMultiConsumer) {
 // FileScanner
 // ---------------------------------------------------------------------------
 
+TEST(FileScannerTest, NamesWhatARuleKeepsOutAndWhichRule) {
+    TempDir dir;
+    dir.write_file("main.go", "package main");
+    dir.write_file(".gitignore", "Debug/\nsecret.go\n");
+    dir.write_file("src/Debug/sink.go", "package debug");
+    dir.write_file("secret.go", "package main");
+    dir.write_file("api.generated.ts", "export {}");
+    dir.write_file("node_modules/a/index.js", "1");
+    dir.write_file("big.go", "package main // " + std::string(200, 'x'));
+
+    Config cfg = make_default_config();
+    cfg.project.root = dir.path().string();
+    cfg.index.max_file_size = 100;
+
+    std::map<std::string, std::string> left_out;
+    for (const auto& entry : FileScanner(cfg).scan().left_out) {
+        left_out.emplace(entry.path, entry.reason);
+    }
+    const std::map<std::string, std::string> expected = {
+        {"api.generated.ts", "exclude pattern"},
+        {"big.go", "larger than max_file_size"},
+        {"node_modules/", "exclude pattern"},
+        {"secret.go", ".gitignore"},
+        {"src/Debug/", ".gitignore"}};
+    EXPECT_EQ(left_out, expected);
+}
+
+TEST(FileScannerTest, LeavesOutWhatIsBinaryByItsContent) {
+    TempDir dir;
+    dir.write_file("main.go", "package main");
+    dir.write_file("empty.go", "");
+    dir.write_file("media/logo.ai", "%PDF-1.5 and more");
+
+    Config cfg = make_default_config();
+    cfg.project.root = dir.path().string();
+    FileScanner scanner(cfg);
+    ScanResult result = scanner.scan();
+    ASSERT_EQ(result.tasks.size(), 3u);
+    scanner.leave_out_binary_content(result);
+    EXPECT_EQ(result.tasks.size(), 2u);
+    ASSERT_EQ(result.left_out.size(), 1u);
+    EXPECT_EQ(result.left_out[0].path, "media/logo.ai");
+    EXPECT_EQ(result.left_out[0].reason, "binary");
+}
+
 TEST(FileScannerTest, ScansDirectoryTree) {
     TempDir dir;
     dir.write_file("main.go", "package main");
@@ -1587,6 +1632,36 @@ TEST(GeneratedArtifactsTest, MalformedManifestsAreIgnored) {
     dir.write_file("tsconfig.json", "{not json at all");
     dir.write_file("composer.json", "[]");
     EXPECT_TRUE(derive_generated_excludes(dir.path().string()).empty());
+}
+
+TEST(GeneratedArtifactsTest, UnresolvableSymlinksAreSkipped) {
+    TempDir dir;
+    dir.write_file("src/App/App.csproj",
+                   "<Project><PropertyGroup>"
+                   "<OutputPath>artifacts</OutputPath>"
+                   "</PropertyGroup></Project>");
+    std::error_code ec;
+    std::filesystem::create_symlink("loop", dir.path() / "loop", ec);
+    if (ec) GTEST_SKIP() << "symlinks unavailable: " << ec.message();
+    // The project-file check follows the link too.
+    std::filesystem::create_symlink("Loop.csproj",
+                                    dir.path() / "src" / "Loop.csproj");
+    std::filesystem::create_symlink("nowhere", dir.path() / "dangling");
+
+    std::vector<std::string> globs;
+    ASSERT_NO_THROW(globs = derive_generated_excludes(dir.path().string()));
+    ASSERT_EQ(globs.size(), 1u);
+    EXPECT_EQ(globs[0], "src/App/artifacts/**");
+
+    // The whole scan, as the server's startup build runs it.
+    dir.write_file("main.go", "package main\n");
+    Config cfg = make_default_config();
+    cfg.project.root = dir.path().string();
+    std::vector<FileTask> tasks;
+    ASSERT_NO_THROW(tasks = FileScanner(cfg).scan().tasks);
+    EXPECT_TRUE(std::any_of(tasks.begin(), tasks.end(), [](const FileTask& t) {
+        return t.path.ends_with("main.go");
+    }));
 }
 
 TEST(FileScannerTest, DefaultExcludesDropLockfilesAndCompiledDirs) {

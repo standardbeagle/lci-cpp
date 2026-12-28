@@ -1,18 +1,23 @@
 #include <lci/mcp/handlers_explore.h>
 
 #include <algorithm>
+#include <optional>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include <lci/core/callers_report.h>
+#include <lci/core/file_outline.h>
 #include <lci/core/reference_tracker.h>
+#include <lci/core/symbol_filter.h>
+#include <lci/core/symbol_source.h>
 #include <lci/idcodec.h>
 #include <lci/pagination.h>
 #include <lci/indexing/master_index.h>
 #include <lci/language_map.h>
 #include <lci/mcp/handlers_core.h>  // similar_symbol_suggestions
-#include <lci/mcp/handlers_core_shared.h>  // wildcard_match
+#include <lci/mcp/handlers_core_shared.h>
 #include <lci/mcp/validation.h>
 #include <lci/search/search_engine.h>  // relative_to_root
 #include <lci/symbol.h>
@@ -23,9 +28,9 @@ namespace mcp {
 // -- Helpers ------------------------------------------------------------------
 
 namespace {
-// browse_file lists at most this many candidates for an ambiguous path,
-// with ambiguous_total carrying the full count. Same cap as /browse-file.
-constexpr size_t kMaxAmbiguousPaths = 20;
+// Upper bound of browse_file's max. Above the symbol count of real files, so
+// that the max named by more_hint is always accepted.
+constexpr int kMaxOutline = 100000;
 
 
 /// Splits a comma-separated string into trimmed tokens.
@@ -61,59 +66,6 @@ std::string language_from_path(const std::string& path) {
     auto info = language_info_for_path(path);
     if (info.language == LangId::Unknown) return "";
     return std::string(to_string(info.language));
-}
-
-/// Parses a kind string (comma-separated) into a set of SymbolType values.
-/// Returns empty set meaning "all" if kindStr is empty or "all".
-std::vector<SymbolType> parse_symbol_kinds(const std::string& kind_str) {
-    if (kind_str.empty() || to_lower(kind_str) == "all") return {};
-    std::vector<SymbolType> kinds;
-    for (const auto& k : parse_list(kind_str)) {
-        auto low = to_lower(k);
-        if (low == "func" || low == "fn" || low == "function")
-            kinds.push_back(SymbolType::Function);
-        else if (low == "type") {
-            kinds.push_back(SymbolType::Type);
-            kinds.push_back(SymbolType::Struct);
-            kinds.push_back(SymbolType::Interface);
-            kinds.push_back(SymbolType::Class);
-            kinds.push_back(SymbolType::Enum);
-            kinds.push_back(SymbolType::Record);
-            kinds.push_back(SymbolType::Trait);
-        } else if (low == "struct")
-            kinds.push_back(SymbolType::Struct);
-        else if (low == "interface" || low == "iface")
-            kinds.push_back(SymbolType::Interface);
-        else if (low == "method")
-            kinds.push_back(SymbolType::Method);
-        else if (low == "class" || low == "cls")
-            kinds.push_back(SymbolType::Class);
-        else if (low == "enum")
-            kinds.push_back(SymbolType::Enum);
-        else if (low == "variable" || low == "var")
-            kinds.push_back(SymbolType::Variable);
-        else if (low == "constant" || low == "const")
-            kinds.push_back(SymbolType::Constant);
-        else if (low == "field")
-            kinds.push_back(SymbolType::Field);
-        else if (low == "property")
-            kinds.push_back(SymbolType::Property);
-        else if (low == "module")
-            kinds.push_back(SymbolType::Module);
-        else if (low == "namespace")
-            kinds.push_back(SymbolType::Namespace);
-        else if (low == "constructor")
-            kinds.push_back(SymbolType::Constructor);
-        else if (low == "trait")
-            kinds.push_back(SymbolType::Trait);
-    }
-    return kinds;
-}
-
-/// Returns true if the given type is in the kinds list (empty = all match).
-bool kind_matches(SymbolType type, const std::vector<SymbolType>& kinds) {
-    if (kinds.empty()) return true;
-    return std::find(kinds.begin(), kinds.end(), type) != kinds.end();
 }
 
 /// Parses the "include" parameter into a set of section names.
@@ -171,82 +123,33 @@ std::vector<std::string> decode_variable_flags(uint8_t flags) {
     return result;
 }
 
-/// `file` filter match: a pattern carrying a wildcard is delegated to the
-/// shared wildcard_match (the same matcher find_files ships), so
-/// `file="src/*.ts"` selects every matching file instead of silently
-/// selecting none. A plain name keeps the historical equality / basename /
-/// path-suffix resolution that browse_file's ambiguity handling relies on.
-/// string_view throughout: this runs per file on the list_symbols read path.
-bool path_matches_glob(std::string_view path, std::string_view pattern) {
-    if (pattern.empty()) return true;
-    if (pattern.find_first_of("*?") != std::string_view::npos) {
-        return wildcard_match(path, pattern);
-    }
-    // Exact match
-    if (path == pattern) return true;
-    // Basename match
-    auto slash = path.rfind('/');
-    auto basename =
-        (slash == std::string_view::npos) ? path : path.substr(slash + 1);
-    if (basename == pattern) return true;
-    // Suffix match (e.g., "server.go" matches "internal/mcp/server.go")
-    if (path.size() > pattern.size() &&
-        path.substr(path.size() - pattern.size()) == pattern &&
-        (path[path.size() - pattern.size() - 1] == '/' ||
-         path[path.size() - pattern.size() - 1] == '\\')) {
-        return true;
-    }
-    return false;
-}
-
-/// Case-insensitive substring test; needle must already be lowercase.
-/// Allocation-free (karpathy #2): runs per symbol on the list_symbols read
-/// path, so lowering a copy of the symbol name per call is not acceptable.
-bool contains_ci(std::string_view haystack, std::string_view needle_lower) {
-    if (needle_lower.empty()) return true;
-    if (needle_lower.size() > haystack.size()) return false;
-    auto it = std::search(
-        haystack.begin(), haystack.end(), needle_lower.begin(),
-        needle_lower.end(), [](char a, char b) {
-            return std::tolower(static_cast<unsigned char>(a)) == b;
-        });
-    return it != haystack.end();
-}
-
-/// Case-insensitive equality; `lower` must already be lowercase.
-bool equals_ci(std::string_view s, std::string_view lower) {
-    if (s.size() != lower.size()) return false;
-    for (size_t i = 0; i < s.size(); ++i) {
-        if (std::tolower(static_cast<unsigned char>(s[i])) != lower[i]) {
-            return false;
-        }
-    }
-    return true;
-}
-
 /// Emits the refs section shared by explore and inspect responses:
 /// ref counts plus the dynamic-dispatch honesty fields (the no-guess
 /// policy builds no edge for interface/trait-mediated calls, so
 /// incoming_refs is a lower bound whenever same-name call sites stayed
 /// unresolved — say so).
 void append_refs_section(nlohmann::json& j, const EnhancedSymbol& sym,
-                         ReferenceTracker& tracker) {
+                         const ReferenceTracker::Snapshot& snap,
+                         UnattributedCallCounter& unattributed) {
     j["incoming_refs"] = static_cast<int>(sym.incoming_ref_count);
     j["outgoing_refs"] = static_cast<int>(sym.outgoing_ref_count);
     bool callable = sym.symbol.type == SymbolType::Function ||
                     sym.symbol.type == SymbolType::Method ||
                     sym.symbol.type == SymbolType::Constructor;
     if (callable) {
-        auto snap = tracker.pin();
-        auto st = snap->classify_same_name_calls(sym.symbol.name);
+        const auto st = unattributed.count(sym);
+        const int total = st.dynamic + st.unresolved;
         // dynamic_callers: sites that call this NAME through an unknown
         // receiver (interface/virtual/duck) — real callers the static
         // graph cannot attribute. unresolved_callers: bare-name sites
         // whose target is not in the index (external/missing).
-        if (st.dynamic > 0) j["dynamic_callers"] = st.dynamic;
+        if (st.dynamic > 0) {
+            j["dynamic_callers"] = st.dynamic;
+            j["dynamic_certainty"] = st.probable ? "probable" : "possible";
+        }
         if (st.unresolved > 0) j["unresolved_callers"] = st.unresolved;
-        if (st.total() > 0) {
-            j["unresolved_same_name_calls"] = st.total();  // back-compat
+        if (total > 0) {
+            j["unresolved_same_name_calls"] = total;  // back-compat
             j["refs_note"] =
                 "incoming_refs is a lower bound: " +
                 std::to_string(st.dynamic) +
@@ -255,7 +158,7 @@ void append_refs_section(nlohmann::json& j, const EnhancedSymbol& sym,
                 " unresolved same-name call site(s) are not in the "
                 "static graph";
         }
-        int dyn_out = snap->count_dynamic_calls_out(sym.id);
+        int dyn_out = snap.count_dynamic_calls_out(sym.id);
         if (dyn_out > 0) j["dynamic_calls_out"] = dyn_out;
     }
 }
@@ -268,46 +171,13 @@ struct SymbolWithFile {
     std::string_view file_path;
 };
 
-void attach_source_excerpt(nlohmann::json& j, const EnhancedSymbol& sym,
-                           MasterIndex& indexer) {
-    static constexpr int kMaxExcerptLines = 12;
-
-    const int start_line = std::max(1, sym.symbol.line);
-    int end_line = sym.symbol.end_line > 0 ? sym.symbol.end_line : start_line;
-    if (end_line < start_line) end_line = start_line;
-    const int capped_end =
-        std::min(end_line, start_line + kMaxExcerptLines - 1);
-
-    auto fc = indexer.file_content_store().get_file(sym.symbol.file_id);
-    if (!fc) return;
-
-    nlohmann::json lines = nlohmann::json::array();
-    lines.get_ref<nlohmann::json::array_t&>().reserve(
-        static_cast<size_t>(capped_end - start_line + 1));
-    for (int line = start_line; line <= capped_end; ++line) {
-        auto ref = indexer.file_content_store().get_line(sym.symbol.file_id,
-                                                         line - 1);
-        auto text = indexer.file_content_store().get_string(ref);
-        lines.push_back({{"line", line}, {"text", std::string(text)}});
-    }
-    if (lines.empty()) return;
-
-    j["source_excerpt"] =
-        nlohmann::json{{"start_line", start_line},
-                       {"end_line", capped_end},
-                       {"truncated", capped_end < end_line},
-                       {"lines", std::move(lines)}};
-    j["source_hint"] =
-        "source_excerpt is extracted from the indexed source. Use it for "
-        "nearby code, initializer, and short body questions; read the file "
-        "only if you need lines outside this excerpt.";
-}
-
 /// Builds a JSON object for a symbol in explore responses.
 nlohmann::json build_explore_symbol(const EnhancedSymbol& sym,
                                     std::string_view file_path,
                                     const std::vector<std::string>& includes,
-                                    ReferenceTracker& tracker) {
+                                    ReferenceTracker& tracker,
+                                    const ReferenceTracker::Snapshot& snap,
+                                    UnattributedCallCounter& unattributed) {
     nlohmann::json j;
     j["name"] = sym.symbol.name;
     j["type"] = std::string(to_string(sym.symbol.type));
@@ -344,7 +214,7 @@ nlohmann::json build_explore_symbol(const EnhancedSymbol& sym,
     }
 
     if (includes_has(includes, "refs")) {
-        append_refs_section(j, sym, tracker);
+        append_refs_section(j, sym, snap, unattributed);
     }
 
     if (includes_has(includes, "callers")) {
@@ -370,7 +240,10 @@ nlohmann::json build_explore_symbol(const EnhancedSymbol& sym,
 nlohmann::json build_inspect_result(const EnhancedSymbol& sym,
                                     const std::string& file_path,
                                     const std::vector<std::string>& includes,
-                                    MasterIndex& indexer) {
+                                    MasterIndex& indexer,
+                                    const ReferenceTracker::Snapshot& snap,
+                                    UnattributedCallCounter& unattributed,
+                                    NameLineCounter& lines_with_name) {
     auto& tracker = indexer.ref_tracker();
     nlohmann::json j;
     j["name"] = sym.symbol.name;
@@ -443,7 +316,10 @@ nlohmann::json build_inspect_result(const EnhancedSymbol& sym,
     }
 
     if (includes_has(includes, "refs")) {
-        append_refs_section(j, sym, tracker);
+        append_refs_section(j, sym, snap, unattributed);
+        const auto& held = lines_with_name.of(sym.symbol.name);
+        j["lines_with_name"] = held.count;
+        if (held.more) j["lines_with_name_more"] = true;
     }
 
 
@@ -452,53 +328,34 @@ nlohmann::json build_inspect_result(const EnhancedSymbol& sym,
     return j;
 }
 
-/// list_symbols filter set, parsed ONCE from the request params. The
-/// per-symbol predicate below runs on the read path over every indexed
-/// symbol — re-reading the JSON params and re-lowering the needles per
-/// symbol (the old shape) paid three JSON lookups plus string copies per
-/// candidate (karpathy #2: no allocation in per-symbol loops).
+/// list_symbols filter set, read from the request once: the predicate below
+/// runs over every indexed symbol and must not allocate (karpathy #2).
 struct ListFilters {
-    std::vector<SymbolType> kinds;  // empty = all
-    bool has_exported = false;
-    bool want_exported = false;
-    std::string name_lower;      // empty = unset; pre-lowered needle
-    std::string receiver_lower;  // empty = unset; pre-lowered needle
-    bool has_min_complexity = false;
-    int min_complexity = 0;
-    bool has_max_complexity = false;
-    int max_complexity = 0;
-    bool has_min_params = false;
-    int min_params = 0;
-    bool has_max_params = false;
-    int max_params = 0;
+    SymbolFilter symbol;
     std::vector<std::string> flags_lower;  // pre-lowered tokens
 };
 
 ListFilters make_list_filters(const nlohmann::json& params,
-                              const std::string& kind_str) {
+                              const std::string& kind_str,
+                              std::string& error) {
     ListFilters f;
-    f.kinds = parse_symbol_kinds(kind_str);
+    f.symbol.kinds = parse_symbol_kinds(kind_str, error);
     if (params.contains("exported")) {
-        f.has_exported = true;
-        f.want_exported = params["exported"].get<bool>();
+        f.symbol.exported = params["exported"].get<bool>();
     }
-    f.name_lower = to_lower(params.value("name", ""));
-    f.receiver_lower = to_lower(params.value("receiver", ""));
+    f.symbol.name = params.value("name", "");
+    f.symbol.receiver = params.value("receiver", "");
     if (params.contains("min_complexity")) {
-        f.has_min_complexity = true;
-        f.min_complexity = params["min_complexity"].get<int>();
+        f.symbol.min_complexity = params["min_complexity"].get<int>();
     }
     if (params.contains("max_complexity")) {
-        f.has_max_complexity = true;
-        f.max_complexity = params["max_complexity"].get<int>();
+        f.symbol.max_complexity = params["max_complexity"].get<int>();
     }
     if (params.contains("min_params")) {
-        f.has_min_params = true;
-        f.min_params = params["min_params"].get<int>();
+        f.symbol.min_params = params["min_params"].get<int>();
     }
     if (params.contains("max_params")) {
-        f.has_max_params = true;
-        f.max_params = params["max_params"].get<int>();
+        f.symbol.max_params = params["max_params"].get<int>();
     }
     for (auto& flag : parse_list(params.value("flags", ""))) {
         f.flags_lower.push_back(to_lower(flag));
@@ -507,8 +364,6 @@ ListFilters make_list_filters(const nlohmann::json& params,
 }
 
 /// Returns true if the symbol matches the pre-parsed filter set.
-/// Allocation-free: all case-insensitive compares run on string_views
-/// against needles lowered once in make_list_filters.
 bool matches_list_filters(const EnhancedSymbol& sym,
                           const ListFilters& f) {
     // Anonymous symbols (empty name) are unaddressable closures/lambdas — they
@@ -517,38 +372,7 @@ bool matches_list_filters(const EnhancedSymbol& sym,
     // every name), burying the real symbols. Drop them outright.
     if (sym.symbol.name.empty()) return false;
 
-    if (!kind_matches(sym.symbol.type, f.kinds)) return false;
-
-    if (f.has_exported) {
-        if (f.want_exported && !sym.is_exported) return false;
-        if (!f.want_exported && sym.is_exported) return false;
-    }
-
-    if (!f.name_lower.empty() &&
-        !contains_ci(sym.symbol.name, f.name_lower)) {
-        return false;
-    }
-
-    if (!f.receiver_lower.empty() &&
-        !equals_ci(sym.receiver_type, f.receiver_lower)) {
-        return false;
-    }
-
-    if (f.has_min_complexity && sym.complexity < f.min_complexity) {
-        return false;
-    }
-    if (f.has_max_complexity && sym.complexity > f.max_complexity) {
-        return false;
-    }
-
-    if (f.has_min_params &&
-        static_cast<int>(sym.parameter_count) < f.min_params) {
-        return false;
-    }
-    if (f.has_max_params &&
-        static_cast<int>(sym.parameter_count) > f.max_params) {
-        return false;
-    }
+    if (!f.symbol.matches(sym)) return false;
 
     for (const auto& low : f.flags_lower) {
         if (low == "async" && !sym.is_async_func()) return false;
@@ -612,54 +436,25 @@ void sort_symbols(std::vector<SymbolWithFile>& symbols,
     }
 }
 
-/// Sorts enhanced symbol pointers by the given key.
-/// Every key applies a (line, column, name) tiebreaker so the order is a
-/// TOTAL order — mirrors sort_symbols above (karpathy #4: never rely on the
-/// hash-iteration order the input arrived in for user-visible output).
-void sort_enhanced_symbols(
-    std::vector<const EnhancedSymbol*>& symbols,
-    const std::string& sort_by) {
-    auto tiebreak = [](const EnhancedSymbol* a, const EnhancedSymbol* b) {
-        if (a->symbol.line != b->symbol.line)
-            return a->symbol.line < b->symbol.line;
-        if (a->symbol.column != b->symbol.column)
-            return a->symbol.column < b->symbol.column;
-        return a->symbol.name < b->symbol.name;
-    };
-    auto low = to_lower(sort_by);
-    if (low == "name") {
-        std::sort(symbols.begin(), symbols.end(),
-                  [&](const EnhancedSymbol* a, const EnhancedSymbol* b) {
-                      if (a->symbol.name != b->symbol.name)
-                          return a->symbol.name < b->symbol.name;
-                      return tiebreak(a, b);
-                  });
-    } else if (low == "type") {
-        std::sort(symbols.begin(), symbols.end(),
-                  [&](const EnhancedSymbol* a, const EnhancedSymbol* b) {
-                      auto at = to_string(a->symbol.type);
-                      auto bt = to_string(b->symbol.type);
-                      if (at != bt) return at < bt;
-                      return tiebreak(a, b);
-                  });
-    } else if (low == "complexity") {
-        std::sort(symbols.begin(), symbols.end(),
-                  [&](const EnhancedSymbol* a, const EnhancedSymbol* b) {
-                      if (a->complexity != b->complexity)
-                          return a->complexity > b->complexity;
-                      return tiebreak(a, b);
-                  });
-    } else if (low == "refs") {
-        std::sort(symbols.begin(), symbols.end(),
-                  [&](const EnhancedSymbol* a, const EnhancedSymbol* b) {
-                      if (a->incoming_ref_count != b->incoming_ref_count)
-                          return a->incoming_ref_count >
-                                 b->incoming_ref_count;
-                      return tiebreak(a, b);
-                  });
-    } else {
-        // Default: sort by line (tiebreak covers column + name).
-        std::sort(symbols.begin(), symbols.end(), tiebreak);
+void attach_what_has_no_symbol(nlohmann::json& response,
+                               const MasterIndex& indexer, FileID file_id) {
+    const FileGaps gaps = find_file_gaps(indexer, file_id);
+    add_file_gaps(response, gaps);
+    if (!gaps.symbols_unknown.empty()) {
+        response["symbols_unknown_hint"] =
+            "this file was indexed as text only, so its symbols are not "
+            "known; search it or read it.";
+    }
+    if (gaps.declarations_without_body > 0) {
+        response["declarations_hint"] =
+            "declarations without a body have no symbol and are not listed; "
+            "read the file for them.";
+    }
+    if (gaps.unread_parts > 0) {
+        response["unread_parts_hint"] =
+            "the parser could not read these parts of the file (often a "
+            "declaration cut by #if); symbols in or around them can be "
+            "missing. Read the file from first_unread_line.";
     }
 }
 
@@ -677,7 +472,11 @@ ToolResult handle_list_symbols(const nlohmann::json& params,
     auto& tracker = indexer.ref_tracker();
     auto rt_snap = tracker.pin();
     auto includes = parse_explore_includes(params.value("include", ""));
-    const ListFilters filters = make_list_filters(params, kind_str);
+    std::string kind_error;
+    const ListFilters filters =
+        make_list_filters(params, kind_str, kind_error);
+    if (!kind_error.empty())
+        return make_error_response("list_symbols", kind_error);
 
     const auto page = normalize_page(params);
     const int max_results = page.max;
@@ -700,6 +499,7 @@ ToolResult handle_list_symbols(const nlohmann::json& params,
     std::vector<SymbolWithFile> all_symbols;
     std::vector<std::string> path_store;
     path_store.reserve(file_ids.size());
+    FileID only_file{0};  // The file asked for, when the filter names one.
 
     for (auto fid : file_ids) {
         auto file_path = indexer.get_file_path(fid);
@@ -711,6 +511,7 @@ ToolResult handle_list_symbols(const nlohmann::json& params,
             !path_matches_glob(rel, file_filter)) {
             continue;
         }
+        if (!file_filter.empty()) only_file = path_store.empty() ? fid : FileID{0};
 
         path_store.push_back(std::move(rel));
         const std::string_view rel_view = path_store.back();
@@ -741,9 +542,13 @@ ToolResult handle_list_symbols(const nlohmann::json& params,
     // Build response
     nlohmann::json symbols_json = nlohmann::json::array();
     symbols_json.get_ref<nlohmann::json::array_t&>().reserve(all_symbols.size());
+    UnattributedCallCounter unattributed(*rt_snap, [&indexer](FileID fid) {
+        return std::string(indexer.get_file_path(fid));
+    });
     for (const auto& swf : all_symbols) {
         symbols_json.push_back(
-            build_explore_symbol(*swf.sym, swf.file_path, includes, tracker));
+            build_explore_symbol(*swf.sym, swf.file_path, includes, tracker,
+                                 *rt_snap, unattributed));
     }
 
     nlohmann::json response;
@@ -752,6 +557,9 @@ ToolResult handle_list_symbols(const nlohmann::json& params,
     response["showing"] = static_cast<int>(all_symbols.size());
     response["has_more"] =
         page_has_more(total, offset, static_cast<int>(all_symbols.size()));
+    if (only_file != FileID{0}) {
+        attach_what_has_no_symbol(response, indexer, only_file);
+    }
 
     return make_json_response(response);
 }
@@ -771,6 +579,9 @@ ToolResult handle_inspect_symbol(const nlohmann::json& params,
 
     auto& tracker = indexer.ref_tracker();
     auto rt_snap = tracker.pin();
+    UnattributedCallCounter unattributed(*rt_snap, [&indexer](FileID fid) {
+        return std::string(indexer.get_file_path(fid));
+    });
     auto includes = parse_inspect_includes(params.value("include", ""));
 
     std::vector<ReferenceTracker::Snapshot::SymbolHandle> matched;
@@ -795,7 +606,10 @@ ToolResult handle_inspect_symbol(const nlohmann::json& params,
     auto file_filter = params.value("file", "");
     auto type_filter = params.value("type", "");
     if (!file_filter.empty() || !type_filter.empty()) {
-        auto type_kinds = parse_symbol_kinds(type_filter);
+        std::string kind_error;
+        const auto type_kinds = parse_symbol_kinds(type_filter, kind_error);
+        if (!kind_error.empty())
+            return make_error_response("inspect_symbol", kind_error);
         std::vector<ReferenceTracker::Snapshot::SymbolHandle> filtered;
         for (const auto& sym : matched) {
             if (!file_filter.empty()) {
@@ -820,11 +634,13 @@ ToolResult handle_inspect_symbol(const nlohmann::json& params,
     // Build results (root-relative paths, matching search output)
     nlohmann::json symbols_json = nlohmann::json::array();
     symbols_json.get_ref<nlohmann::json::array_t&>().reserve(matched.size());
+    NameLineCounter lines_with_name(indexer);
     for (const auto& sym : matched) {
         auto fp = indexer.get_file_path(sym->symbol.file_id);
         std::string rel(relative_to_root(fp, indexer.config().project.root));
         symbols_json.push_back(
-            build_inspect_result(*sym, rel, includes, indexer));
+            build_inspect_result(*sym, rel, includes, indexer, *rt_snap,
+                                 unattributed, lines_with_name));
     }
 
     nlohmann::json response;
@@ -848,6 +664,21 @@ ToolResult handle_inspect_symbol(const nlohmann::json& params,
     return make_json_response(response);
 }
 
+// -- handle_show --------------------------------------------------------------
+
+ToolResult handle_show(const nlohmann::json& params, MasterIndex& indexer) {
+    const std::string targets = params.value("targets", "");
+    const int max_lines = params.value("max_lines", kShowMaxLines);
+    if (max_lines < 1) {
+        return make_error_response("show", "'max_lines' must be 1 or more");
+    }
+    ShownSource shown = show_source(indexer, {targets}, max_lines);
+    if (shown.asked == 0) {
+        return make_error_response("show", "'targets' parameter is required");
+    }
+    return {std::move(shown.text), shown.not_found.size() == shown.asked};
+}
+
 // -- handle_callers -----------------------------------------------------------
 
 ToolResult handle_callers(const nlohmann::json& params, MasterIndex& indexer) {
@@ -864,6 +695,9 @@ ToolResult handle_callers(const nlohmann::json& params, MasterIndex& indexer) {
             relative_to_root(indexer.get_file_path(fid), root));
     };
     auto report = build_callers_report(*rt_snap, name, max_callers, path_of);
+    const auto held =
+        indexer.count_lines_with_name(std::string(last_name(name)));
+    add_lines_with_name(report, held.count, held.more);
 
     // Empty lookup fails loud: hint + fuzzy near-miss suggestions.
     if (report["definitions"].empty() && !report.contains("dynamic_count") &&
@@ -900,8 +734,6 @@ ToolResult handle_browse_file(const nlohmann::json& params,
     FileID target_fid = 0;
     std::string target_path;
     bool found = false;
-    // The first kMaxAmbiguousPaths candidates in sorted order, plus the full
-    // count: a broad basename or glob must not answer with the whole repo.
     std::vector<std::string> ambiguous_paths;
     size_t ambiguous_total = 0;
 
@@ -912,38 +744,17 @@ ToolResult handle_browse_file(const nlohmann::json& params,
     }
 
     if (!found && !file_pattern.empty()) {
-        const std::string& proj_root = indexer.config().project.root;
-        auto file_ids = indexer.get_all_file_ids();
-        // Collect EVERY match, then pick the lexicographically smallest
-        // relative path. get_all_file_ids() iterates a hash-keyed structure
-        // whose order varies per process — breaking at the first hit made a
-        // basename collision ("index.ts" in two dirs) answer with a
-        // different file per process (karpathy #4: determinism).
-        std::vector<std::pair<std::string, FileID>> candidates;
-        for (auto fid : file_ids) {
-            auto fp = indexer.get_file_path(fid);
-            if (fp.empty()) continue;
-            // Search results emit root-relative paths — accept both forms.
-            if (path_matches_glob(fp, file_pattern) ||
-                path_matches_glob(relative_to_root(fp, proj_root),
-                                  file_pattern)) {
-                candidates.emplace_back(
-                    std::string(relative_to_root(fp, proj_root)), fid);
-            }
-        }
-        if (!candidates.empty()) {
-            std::sort(candidates.begin(), candidates.end());
-            target_fid = candidates.front().second;
-            target_path = indexer.get_file_path(target_fid);
+        // The index holds every path with '/', on Windows too.
+        std::replace(file_pattern.begin(), file_pattern.end(), '\\', '/');
+        if (auto choice = find_indexed_file(indexer, file_pattern,
+                                            /*wildcards=*/true)) {
+            target_fid = choice->id;
+            target_path = std::move(choice->path);
             found = true;
-            if (candidates.size() > 1) {
-                ambiguous_total = candidates.size();
-                const size_t shown =
-                    std::min(candidates.size(), kMaxAmbiguousPaths);
-                ambiguous_paths.reserve(shown);
-                for (size_t i = 0; i < shown; ++i) {
-                    ambiguous_paths.push_back(candidates[i].first);
-                }
+            ambiguous_total = choice->ambiguous_total;
+            for (const std::string& path : choice->ambiguous) {
+                ambiguous_paths.emplace_back(
+                    relative_to_root(path, indexer.config().project.root));
             }
         }
     }
@@ -954,37 +765,33 @@ ToolResult handle_browse_file(const nlohmann::json& params,
         nlohmann::json miss;
         miss["operation"] = "browse_file";
         miss["found"] = false;
-        miss["reason"] = "file not found: " + file_pattern;
+        miss["reason"] =
+            why_not_indexed(indexer.config().project.root, file_pattern);
         miss["hint"] =
             "Use find_files to locate the correct path, or provide "
             "file_id from search results";
         return {dump_json_lossy(miss), false};
     }
 
-    auto kinds = parse_symbol_kinds(params.value("kind", ""));
     auto includes = parse_explore_includes(params.value("include", ""));
-    int max_results = clamp_int(params.value("max", 100), 1, 1000);
-    auto sort_by = params.value("sort", "line");
+    int max_results = clamp_int(params.value("max", 100), 1, kMaxOutline);
+    const std::string sort_by = params.value("sort", "line");
 
     // Get symbols for the file
     auto symbols = rt_snap->get_file_enhanced_symbols(target_fid);
-    std::vector<const EnhancedSymbol*> filtered;
-    for (const auto& sym : symbols) {
-        if (!sym) continue;
-        if (!kind_matches(sym->symbol.type, kinds)) continue;
-
-        if (params.contains("exported")) {
-            bool want = params["exported"].get<bool>();
-            if (want && !sym->is_exported) continue;
-            if (!want && sym->is_exported) continue;
-        }
-
-        filtered.push_back(sym.get());
+    FileOutlineQuery query;
+    std::string kind_error;
+    query.kinds = parse_symbol_kinds(params.value("kind", ""), kind_error);
+    if (!kind_error.empty())
+        return make_error_response("browse_file", kind_error);
+    if (params.contains("exported")) {
+        query.exported = params["exported"].get<bool>();
     }
-
-    int total = static_cast<int>(filtered.size());
-
-    sort_enhanced_symbols(filtered, sort_by);
+    query.include_locals = params.value("locals", false);
+    query.sort = sort_by;
+    FileOutline outline = build_file_outline(symbols, query);
+    auto& filtered = outline.symbols;
+    const int total = static_cast<int>(filtered.size());
 
     if (static_cast<int>(filtered.size()) > max_results) {
         filtered.resize(static_cast<size_t>(max_results));
@@ -995,9 +802,13 @@ ToolResult handle_browse_file(const nlohmann::json& params,
     static const std::string kNoPerRowFile;
     nlohmann::json symbols_json = nlohmann::json::array();
     symbols_json.get_ref<nlohmann::json::array_t&>().reserve(filtered.size());
+    UnattributedCallCounter unattributed(*rt_snap, [&indexer](FileID fid) {
+        return std::string(indexer.get_file_path(fid));
+    });
     for (const auto& sym : filtered) {
         symbols_json.push_back(
-            build_explore_symbol(*sym, kNoPerRowFile, includes, tracker));
+            build_explore_symbol(*sym, kNoPerRowFile, includes, tracker,
+                                 *rt_snap, unattributed));
     }
 
     nlohmann::json response;
@@ -1013,8 +824,24 @@ ToolResult handle_browse_file(const nlohmann::json& params,
             "root-relative path was chosen — pass a longer path prefix or "
             "file_id to pick another";
     }
+    const int showing = static_cast<int>(symbols_json.size());
     response["symbols"] = std::move(symbols_json);
     response["total"] = total;
+    response["showing"] = showing;
+    response["has_more"] = showing < total;
+    if (showing < total) {
+        response["more_hint"] =
+            std::to_string(total - showing) + " of " + std::to_string(total) +
+            " symbols are not shown. Repeat the call with max=" +
+            std::to_string(total) + " for all of them.";
+    }
+    attach_what_has_no_symbol(response, indexer, target_fid);
+    if (outline.locals_left_out > 0) {
+        response["locals_left_out"] = outline.locals_left_out;
+        response["locals_hint"] =
+            "variables and parameters inside functions are left out; "
+            "locals=true lists them.";
+    }
     if (total > 0) {
         response["hint"] =
             "This outline is extracted from source. For symbol names, types, "
@@ -1024,44 +851,15 @@ ToolResult handle_browse_file(const nlohmann::json& params,
 
     // Optional stats
     if (params.value("show_stats", false)) {
-        int func_count = 0;
-        int type_count = 0;
-        int exported_count = 0;
-        int total_complexity = 0;
-        int complexity_count = 0;
-        int max_complexity = 0;
-
-        for (const auto& sym : symbols) {
-            if (!sym) continue;
-            if (sym->is_exported) ++exported_count;
-            if (sym->symbol.type == SymbolType::Function ||
-                sym->symbol.type == SymbolType::Method) {
-                ++func_count;
-                if (sym->complexity > 0) {
-                    total_complexity += sym->complexity;
-                    ++complexity_count;
-                    if (sym->complexity > max_complexity)
-                        max_complexity = sym->complexity;
-                }
-            } else if (sym->symbol.type == SymbolType::Type ||
-                       sym->symbol.type == SymbolType::Struct ||
-                       sym->symbol.type == SymbolType::Interface ||
-                       sym->symbol.type == SymbolType::Class ||
-                       sym->symbol.type == SymbolType::Enum) {
-                ++type_count;
-            }
-        }
-
+        const FileOutlineStats counts = file_outline_stats(symbols);
         nlohmann::json stats;
-        stats["symbol_count"] = static_cast<int>(symbols.size());
-        stats["function_count"] = func_count;
-        stats["type_count"] = type_count;
-        stats["exported_count"] = exported_count;
-        stats["max_complexity"] = max_complexity;
-        if (complexity_count > 0) {
-            stats["avg_complexity"] =
-                static_cast<double>(total_complexity) /
-                static_cast<double>(complexity_count);
+        stats["symbol_count"] = counts.symbols;
+        stats["function_count"] = counts.functions;
+        stats["type_count"] = counts.types;
+        stats["exported_count"] = counts.exported;
+        stats["max_complexity"] = counts.max_complexity;
+        if (counts.avg_complexity) {
+            stats["avg_complexity"] = *counts.avg_complexity;
         }
         response["stats"] = std::move(stats);
     }
@@ -1173,7 +971,14 @@ void register_explore_handlers(McpServer& server, MasterIndex* indexer) {
           {"exported", "boolean", "Visibility filter", ""},
           {"sort", "string",
            "Sort by: line (default), name, type, complexity, refs", ""},
-          {"max", "integer", "Max symbols (default: 100)", ""},
+          {"max", "integer",
+           "Max symbols (default: 100); has_more and more_hint say when "
+           "some are left out",
+           ""},
+          {"locals", "boolean",
+           "Include variables and parameters inside functions "
+           "(default: false; locals_left_out counts them)",
+           ""},
           {"include", "string",
            "Same as list_symbols. Default: signature,ids", ""},
           {"show_stats", "boolean",
@@ -1190,6 +995,33 @@ void register_explore_handlers(McpServer& server, MasterIndex* indexer) {
         },
         // concurrent_ok proof: tracker.pin() snapshot + snapshot-based file
         // path / content store reads; only const statics.
+        /*concurrent_ok=*/true);
+
+    server.add_tool(
+        {"show",
+         "Read functions by name instead of reading files: the whole code of "
+         "each target as plain text under its file and lines, doc comment "
+         "included. "
+         "Use it in place of sed, cat or a file read when you know a name or "
+         "a line. A target over max_lines answers with its head, an outline "
+         "of the rest and the target that shows it.",
+         {{"targets", "string",
+           "REQUIRED: one or more, comma-separated: Name, Type.Name, "
+           "path/File.cs:Name, or path/File.cs:120-180 (the functions those "
+           "lines touch)",
+           ""},
+          {"max_lines", "integer",
+           "Most lines for one target (default: 200)", ""}},
+         {"targets"}},
+        [indexer](const nlohmann::json& p) -> ToolResult {
+            if (!indexer) {
+                return make_unavailable_response(
+                    "show", "index not available",
+                    "retry shortly; the server is still starting or indexing");
+            }
+            return handle_show(p, *indexer);
+        },
+        // concurrent_ok proof: show_source reads one published generation.
         /*concurrent_ok=*/true);
 
     server.add_tool(

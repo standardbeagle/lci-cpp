@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Model-check models/tla/MC.tla with TLC under one configuration, in a container.
+# Model-check one configuration with TLC, in a container. The configuration is checked against
+# MC.tla, or against the module its `\* module: <name>` line names.
 #
 #   models/tla/tlc.sh <config.cfg> [out-dir]
 #
@@ -18,6 +19,8 @@ cfg=${1:?usage: tlc.sh <config.cfg> [out-dir]}
 here=$(cd "$(dirname "$0")" && pwd)
 out=${2:-"$here/out"}
 name=$(basename "$cfg" .cfg)
+module=$(sed -n 's/^\\\* module: //p' "$here/$name.cfg")
+module=${module:-MC}
 
 TLA_VERSION=1.8.0
 IMAGE=${TLC_IMAGE:-eclipse-temurin:21-jre}
@@ -44,7 +47,7 @@ docker run --rm --network none --label "tman.run=${TMAN_RUN_ID:-}" \
     --user "$(id -u):$(id -g)" -e HOME=/tmp \
     -v "$work:/spec" -v "$jar:/opt/tla2tools.jar:ro" -w /spec \
     "$IMAGE" java -XX:+UseParallelGC -Xmx"${TLC_HEAP:-2g}" -cp /opt/tla2tools.jar tlc2.TLC \
-    -workers auto -cleanup -config "$name.cfg" MC.tla >"$out/$name.out" 2>&1
+    -workers auto -cleanup -config "$name.cfg" "$module.tla" >"$out/$name.out" 2>&1
 status=$?
 set -e
 rm -rf "$work/states"

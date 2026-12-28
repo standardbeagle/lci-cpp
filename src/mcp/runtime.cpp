@@ -38,6 +38,9 @@ void McpRuntime::warmup(MasterIndex& index) {
     // index_directory or the AST-fact records are simply absent (the
     // heuristic pass below still fills every function, at lower fidelity).
 
+    // An index that started from another worktree's has parsed nothing.
+    index.record_missing_side_effects();
+
     // Phase 1b: callee-name heuristic. Augments the AST records with
     // IO / network / database / throw categories inferred from outgoing
     // callee names (which a bare call node in the AST can't classify) and

@@ -1,6 +1,6 @@
 ---
 name: lci-symbol-navigation
-description: "Use when: changing or debugging lci def/refs/callers/tree/symbols/inspect/browse/list, MCP list_symbols/inspect_symbol/browse_file/find_files/callers, the symbol store, reference tracker, call resolution, import resolver, object IDs, pagination, or comparing lci navigation against ctags, LSP, SCIP, cscope, GNU global, Serena."
+description: "Use when: changing or debugging lci def/refs/callers/tree/symbols/inspect/browse/show/list, MCP list_symbols/inspect_symbol/browse_file/find_files/callers, the symbol store, reference tracker, call resolution, import resolver, object IDs, pagination, or comparing lci navigation against ctags, LSP, SCIP, cscope, GNU global, Serena."
 ---
 
 # LCI Symbol Navigation
@@ -21,6 +21,7 @@ Symbol navigation answers "where is X defined, who references it, who calls it, 
 | CLI `browse` (alias `br`) | `src/cli/main.cpp:948` -> `run_browse` `src/cli/commands_query.cpp:661` | POST /browse-file; `--imports`, `--stats`, `-s` default `line` |
 | MCP `list_symbols` | `src/mcp/handlers_explore.cpp:1049` (handler `:661`) | `kind` required; `max` clamp [1,500] via `normalize_page` |
 | MCP `inspect_symbol` | `src/mcp/handlers_explore.cpp:1100` (handler `:740`) | `name` or `id`; `include` default `all` incl. `type_hierarchy` |
+| CLI `show`, MCP `show`, HTTP POST `/show` | `run_show` `src/cli/commands_query.cpp`, `handle_show` `src/mcp/handlers_explore.cpp`, `IndexServer::handle_show` | all three pass on the text of `show_source` (`src/core/symbol_source.cpp`): whole bodies by name, `File:Name` or `File:120-180` |
 | MCP `browse_file` | `src/mcp/handlers_explore.cpp:1134` (handler `:861`) | `file` glob or `file_id`; `show_stats`; `ambiguous[]` on basename collision |
 | MCP `callers` | `src/mcp/handlers_explore.cpp:1169` (handler `:832`) | `name`; `max` clamp [1,1000]; shared report builder |
 | MCP `find_files` | `src/mcp/handlers_core.cpp:329` -> `handle_find_files` `src/mcp/handlers_find_files.cpp` | fuzzy + glob; `filter`, `flags` (`ci`,`exact`), `directory`, `include_hidden`; `max` clamp [1,200] |
@@ -97,7 +98,9 @@ No `.lci.kdl` key is specific to this area. What reaches it:
 
 - `/definition` and `/references` are text searches, not symbol-table lookups (`src/server/handlers_search.cpp:141-300`). `def` is decorated afterwards with the nearest indexed symbol's kind and signature; `refs` returns every textual occurrence and the CLI masks comment/string hits (`src/cli/commands.cpp`, `CliRefsPartitionTest`). Resolved, receiver-aware edges exist only in `callers`, `tree`, `inspect` callers/callees and `get_context`.
 - `callers`, `list_symbols` and `browse_file` outputs sort by (file_path, line) or name before emit; `browse_file` picks the lexicographically smallest path on basename collision and reports `ambiguous[]` (`handlers_explore.cpp:861-1046`). Hash-order determinism must be proven in separate processes (`.claude/rules/karpathy-principles.md` rule 4).
-- Confirmed callers exclude dynamic (foreign receiver, bodiless declaration) and unresolved sites; those are listed separately and never counted (`include/lci/core/callers_report.h:27-33`, `reference_tracker.h:604`).
+- Confirmed callers exclude dynamic (foreign receiver, bodiless declaration) and unresolved sites; those are listed separately and never counted in `total_callers`. `summary`, the first line of `lci callers`, counts every kind, so that a method called only through an injected field never reads as "0 callers" (`include/lci/core/callers_report.h`). Call sites in a language family that has no definition of the name are counted, not listed.
+- Outlines (`browse`, `/browse-file`, `browse_file`) share `build_file_outline` (`src/core/file_outline.cpp`): it leaves out function-local variables and parameters (`Symbol::is_local`, set by the extractor) unless asked, and every surface reports how many it left out and how to get them. A new cap or filter has to do the same.
+- A typed receiver (`Type.M`) resolves only inside the caller's language family, and only an enclosing type counts as the owner: a method named `List` is no evidence for `new List<T>()`.
 - Receiver-type resolution is syntactic (local type env, `Type.M` qualified refs); interface and dynamic dispatch stay candidate sets, same as gopls/SCIP (`docs/plans/2026-06-17-scope-type-resolution.md`). A typed-receiver miss does not fall back to bare-name matching (`TypedReceiverMissSkipsNameFallback`).
 - `wildcard_match` lives in `handlers_find_files.cpp:37` and is declared in `handlers_core_shared.h:63`; promoting it broke overload resolution against private `to_lower`/`clamp_int` copies (`.claude/rules/worktree-isolation-and-goldens.md` rule 7). Do not add a second matcher; `handlers_explore.cpp:176` `path_matches_glob` is the explore-side glob (equality, basename, suffix, `*`/`?`), pinned by `ExploreGlobFilterTest`.
 - Pagination semantics are shared through `include/lci/pagination.h`; before it MCP and HTTP disagreed on `max<=0` and negative offsets.
@@ -105,7 +108,7 @@ No `.lci.kdl` key is specific to this area. What reaches it:
 - `/tree` emits fixed zeros for `dependent_count`, `edit_risk_score`, `impact_radius` and null `annotations`/`safety_notes`/`stability_tags` (`server_endpoints.cpp:469-590`); only `dependency_count` and locations are real. `tree --metrics` costs one `/browse-file` round trip per node.
 - `receiver_type` filter had no writer until `eb85054`; `derive_receiver_type` now fills it at enrichment. `type_info` is still writer-less (memory `ref-tracker-memory-refactor`).
 - Findings from the 2026-09-08 mapping (fixed or filed): see docs/reviews/2026-09-08-skill-mapping-findings.md.
-- Extraction quality seen on this repo: `lci symbols` marks C++ function-local variables `[exported]` (`src/core/callers_report.cpp:106` `a`, `b`) and `browse --stats` counts 41/41 exported; `lci inspect build_callers_report` shows `Doc: // namespace`, the closing-namespace comment of the previous block. Visibility and doc-comment attribution are extractor issues (lci-parsing-languages), but they surface here.
+- Extraction quality seen on this repo: `lci inspect build_callers_report` shows `Doc: // namespace`, the closing-namespace comment of the previous block. Visibility and doc-comment attribution are extractor issues (lci-parsing-languages), but they surface here.
 - Dogfood gaps: `lci refs` cannot restrict to resolved (call-graph) references; `lci def` cannot take an object id; `lci symbols` has no `--flags` (async/variadic) while MCP `list_symbols` does; no CLI for `find_files`.
 - No disk persistence: every server start re-indexes (`README.md:160-161`), so first navigation call pays index time.
 

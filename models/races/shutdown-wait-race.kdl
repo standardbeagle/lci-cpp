@@ -1,0 +1,55 @@
+// `lci shutdown` asks the server to stop and says that it has stopped. A server stops answering first
+// and tears down afterwards: until that is over it holds its address, and a server started then is
+// refused. So silence is not the end.
+//
+// The protection: the command waits until the server does not answer and has let go of its address
+// (wait_for_server_exit). unprotected/ takes silence for the end.
+//
+//   statewalk check models/races/shutdown-wait-race.kdl               no violation
+//   statewalk check models/races/unprotected/shutdown-wait-race.kdl   breaks the invariant
+model "shutdown-wait-race"
+fixture "server-asked-to-stop"
+
+actor "server" role="server"
+actor "user" role="user"
+
+machine "Server" {
+    state "Serving" initial=#true observe="answers /ping"
+    state "TearingDown" observe="answers nothing, still ends its index build and holds its address"
+    state "Gone" terminal=#true observe="has given its address back"
+    instance "server"
+
+    action "stop-listening" environment=#true description="the listener stops first; the server was asked, so it stops even if the command has given up" {
+        move from="Serving" to="TearingDown"
+        roles "server"
+        requires "command in (Waiting, GaveUp)" bound=#true
+    }
+    action "release" environment=#true description="teardown ends: socket file, lock, registry entry" {
+        move from="TearingDown" to="Gone"
+        roles "server"
+    }
+}
+
+machine "Command" {
+    state "Asking" initial=#true observe="`lci shutdown` was typed"
+    state "Waiting" observe="the server has accepted the request"
+    state "SaidStopped" terminal=#true observe="exit 0: the server is stopped"
+    state "GaveUp" terminal=#true observe="exit 1: did not shut down within the limit"
+    instance "command"
+
+    action "ask" environment=#true description="POST /shutdown" {
+        move from="Asking" to="Waiting"
+        roles "user"
+    }
+    action "say-stopped" environment=#true description="no answer, and the address is free" {
+        move from="Waiting" to="SaidStopped"
+        roles "user"
+        requires "server in (Gone)" bound=#true
+    }
+    action "give-up" environment=#true description="the limit passed; the server may be gone since the last look" {
+        move from="Waiting" to="GaveUp"
+        roles "user"
+    }
+}
+
+invariant "stopped-means-gone" "command in (Asking, Waiting, GaveUp) or server is Gone"

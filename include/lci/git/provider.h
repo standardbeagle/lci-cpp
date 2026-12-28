@@ -5,6 +5,7 @@
 #include <vector>
 
 #include <lci/analysis/scope_set.h>
+#include <lci/core/subprocess.h>
 #include <lci/git/types.h>
 
 namespace lci {
@@ -83,10 +84,16 @@ class Provider {
     /// Runs `git <args...>` in the repo root and captures stdout. Each arg is
     /// shell-quoted, so format strings / refs containing shell metacharacters
     /// (`|`, spaces, `$`, …) are passed literally. Returns true on success.
-    bool run_git(const std::vector<std::string>& args, std::string& out) const;
+    bool run_git(const std::vector<std::string>& args, std::string& out,
+                 const subprocess::CaptureLimits& limits = {}) const;
+
+    /// In a partial clone git downloads whatever object it is asked for and
+    /// lacks, also for a rev-parse. After this it is an error instead.
+    void forbid_downloads() { downloads_ = false; }
 
   private:
     std::string repo_root_;
+    bool downloads_{true};
 
     bool get_staged_files(std::vector<ChangedFile>& out) const;
     bool get_wip_files(std::vector<ChangedFile>& out) const;

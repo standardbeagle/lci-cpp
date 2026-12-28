@@ -2,3 +2,5 @@ stage	subject	result	note
 tla	pre-fix-reads	violated:TokenNeverVanishes	the design before the F2 fix: kept so the invariant is shown to catch it
 tla	pre-fix-strict	violated:QueryReadsOneGeneration	the design before the F2 fix
 tla	pre-fix-updates	violated:IndexMatchesDiskWhenQuiescent	the design before the F1 fix: kept so the invariant is shown to catch it
+tla	pre-fix-watch-race	violated:NoDataRace	the design before the F8 fix: kept so the invariant is shown to catch it
+tla	pre-fix-watch-leak	violated:NoWatcherAfterShutdown	the design before the F8 fix

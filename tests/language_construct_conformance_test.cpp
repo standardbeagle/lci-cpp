@@ -37,7 +37,7 @@ bool tree_has_error(TSNode node) {
 
 ExtractionResults extract_spec_fixture(
     Language language, std::string_view extension, std::string_view path,
-    std::string_view source) {
+    std::string_view source, bool conforms = true) {
     auto parser = make_parser(language);
     EXPECT_TRUE(parser) << path;
     if (!parser) return {};
@@ -47,8 +47,8 @@ ExtractionResults extract_spec_fixture(
         static_cast<uint32_t>(source.size())));
     EXPECT_TRUE(tree) << path;
     if (!tree) return {};
-    EXPECT_FALSE(tree_has_error(ts_tree_root_node(tree.get())))
-        << path << " fixture no longer conforms to the pinned grammar";
+    EXPECT_EQ(tree_has_error(ts_tree_root_node(tree.get())), !conforms)
+        << path << " fixture and the pinned grammar no longer agree";
 
     UnifiedExtractor extractor;
     extractor.init(source, 1, extension, path);
@@ -334,6 +334,7 @@ func Run() string { return Build().Read() }
                   {"Read", SymbolType::Method},
                   {"Base", SymbolType::Struct},
                   {"Service", SymbolType::Struct},
+                  {"Base", SymbolType::Field},
                   {"Label", SymbolType::Type},
                   {"Limit", SymbolType::Constant},
                   {"Enabled", SymbolType::Variable},
@@ -400,7 +401,7 @@ let enabled = true;
                   {"arrow", SymbolType::Variable},
                   {"enabled", SymbolType::Variable}},
                  {{"Base", ReferenceType::Extends},
-                  {"Service", ReferenceType::Usage, 2},
+                  {"Service", ReferenceType::Usage},
                   {"Service.constructor", ReferenceType::Call},
                   {"build", ReferenceType::Call}},
                  {"./dep.js"});
@@ -425,6 +426,8 @@ const arrow = (id: Identifier): Service => build(id);
                  {{"Runnable", SymbolType::Interface},
                   {"Identifier", SymbolType::Type},
                   {"State", SymbolType::Enum},
+                  {"Ready", SymbolType::EnumMember},
+                  {"Done", SymbolType::EnumMember},
                   {"Base", SymbolType::Class},
                   {"Service", SymbolType::Class},
                   {"count", SymbolType::Property},
@@ -459,6 +462,8 @@ fn build() -> Point { Point { x: 1 } }
                   {"Point", SymbolType::Struct},
                   {"x", SymbolType::Field},
                   {"State", SymbolType::Enum},
+                  {"Ready", SymbolType::EnumMember},
+                  {"Done", SymbolType::EnumMember},
                   {"Runnable", SymbolType::Trait},
                   {"Runnable", SymbolType::Impl},
                   {"helper", SymbolType::Function},
@@ -689,6 +694,8 @@ int run(void) { Point point = {1}; return add(point.x, 4); }
                   {"Point", SymbolType::Type},
                   {"x", SymbolType::Field},
                   {"State", SymbolType::Enum},
+                  {"READY", SymbolType::EnumMember},
+                  {"DONE", SymbolType::EnumMember},
                   {"add", SymbolType::Function},
                   {"left", SymbolType::Variable},
                   {"right", SymbolType::Variable},
@@ -719,6 +726,8 @@ int build() { Service service; auto ptr = new Service(); return service.run(); }
                   {"Point", SymbolType::Struct},
                   {"x", SymbolType::Field},
                   {"State", SymbolType::Enum},
+                  {"Ready", SymbolType::EnumMember},
+                  {"Done", SymbolType::EnumMember},
                   {"Base", SymbolType::Class},
                   {"Service", SymbolType::Class},
                   {"Service", SymbolType::Constructor},
@@ -754,6 +763,8 @@ class Factory { Service build() { return new Service(); } }
                  {{"Marker", SymbolType::Annotation},
                   {"Runnable", SymbolType::Interface},
                   {"State", SymbolType::Enum},
+                  {"READY", SymbolType::EnumMember},
+                  {"DONE", SymbolType::EnumMember},
                   {"Point", SymbolType::Record},
                   {"Base", SymbolType::Class},
                   {"ping", SymbolType::Method},
@@ -794,6 +805,8 @@ public class Factory { public Service Build() { return new Service(); } }
                   {"Changed", SymbolType::Delegate},
                   {"IRunnable", SymbolType::Interface},
                   {"State", SymbolType::Enum},
+                  {"Ready", SymbolType::EnumMember},
+                  {"Done", SymbolType::EnumMember},
                   {"Point", SymbolType::Struct},
                   {"X", SymbolType::Field},
                   {"Result", SymbolType::Record},
@@ -837,6 +850,8 @@ function build(): Service { return new Service(); }
                   {"Helper", SymbolType::Trait},
                   {"help", SymbolType::Method},
                   {"State", SymbolType::Enum},
+                  {"Ready", SymbolType::EnumMember},
+                  {"Done", SymbolType::EnumMember},
                   {"Base", SymbolType::Class},
                   {"Service", SymbolType::Class},
                   {"LIMIT", SymbolType::Constant},
@@ -870,6 +885,8 @@ fun build(): Service = Service()
                  {{"Runnable", SymbolType::Interface},
                   {"run", SymbolType::Method},
                   {"State", SymbolType::Enum},
+                  {"Ready", SymbolType::EnumMember},
+                  {"Done", SymbolType::EnumMember},
                   {"Point", SymbolType::Class},
                   {"Registry", SymbolType::Object},
                   {"value", SymbolType::Method},
@@ -941,6 +958,183 @@ end
                  {{"Service.ping", ReferenceType::Call},
                   {"Service.build", ReferenceType::Call},
                   {"Service.initialize", ReferenceType::Call}});
+}
+
+/// "name:kind@line" of every symbol, in the order of the file.
+std::vector<std::string> placed_symbols(Language language,
+                                        std::string_view extension,
+                                        std::string_view source,
+                                        bool conforms = true) {
+    auto graph = extract_spec_fixture(language, extension,
+                                      "fixture" + std::string(extension),
+                                      source, conforms);
+    std::vector<std::string> out;
+    for (const auto& s : graph.symbols) {
+        out.push_back(s.name + ":" + std::string(to_string(s.type)) + "@" +
+                      std::to_string(s.line));
+    }
+    return out;
+}
+
+using Placed = std::vector<std::string>;
+
+// serilog's ILogger: a body that is there for some targets only.
+TEST(DeclarationPlace, ConditionalCSharpAttributesDoNotMoveAMethod) {
+    const auto placed = placed_symbols(Language::CSharp, ".cs",
+                                       R"(public interface ILogger
+{
+    [First("a")]
+#if FEATURE
+    [Second]
+#endif
+    void Write(int level)
+#if FEATURE
+        => Write(level, 0)
+#endif
+    ;
+}
+public class Sink
+{
+    public Sink() { }
+}
+)",
+                                       /*conforms=*/false);
+    EXPECT_EQ(std::count(placed.begin(), placed.end(), "Write:method@7"), 1)
+        << ::testing::PrintToString(placed);
+    EXPECT_EQ(std::count(placed.begin(), placed.end(), "Sink:constructor@15"),
+              1);
+    for (const auto& symbol : placed) {
+        EXPECT_FALSE(symbol.starts_with("Write:constructor")) << symbol;
+    }
+}
+
+TEST(DeclarationPlace, ACallInAConditionalCSharpBodyIsNoConstructor) {
+    const auto placed = placed_symbols(Language::CSharp, ".cs",
+                                       R"(public interface ILogger
+{
+    ILogger For(IEnumerable<Enricher> enrichers)
+#if FEATURE
+    {
+        if (enrichers == null!)
+            return this;
+
+        return For(new SafeEnricher(enrichers));
+    }
+#else
+        ;
+#endif
+
+    void Write(int level, string text)
+#if FEATURE
+        => Write(level, (Exception?)null, text)
+#endif
+    ;
+
+    void Flush();
+}
+)",
+                                       /*conforms=*/false);
+    for (const auto& symbol : placed) {
+        EXPECT_EQ(symbol.find(":constructor"), std::string::npos)
+            << ::testing::PrintToString(placed);
+    }
+}
+
+TEST(DeclarationPlace, AttributesDoNotMoveADeclaration) {
+    EXPECT_EQ(placed_symbols(Language::CSharp, ".cs", R"([Serializable]
+public class Tests
+{
+    [Fact]
+    [Trait("a", "b")]
+    // why
+    public void Runs() { }
+
+    [Obsolete] public int Count { get; }
+}
+)"),
+              (Placed{"Tests:class@2", "Runs:method@7", "Count:property@9"}));
+    EXPECT_EQ(placed_symbols(Language::Java, ".java", R"(class Plan {
+    @Override
+    public String toString() { return ""; }
+    @Test
+    // why
+    void runs() { }
+    @Deprecated /* note */
+    void stops() { }
+}
+)"),
+              (Placed{"Plan:class@1", "toString:method@3", "runs:method@6",
+                      "stops:method@8"}));
+}
+
+TEST(DeclarationPlace, SignatureLeavesTheAttributesOut) {
+    auto graph = extract_spec_fixture(Language::CSharp, ".cs", "fixture.cs",
+                                      R"(class Tests
+{
+    /// <summary>
+    /// Runs it.
+    /// </summary>
+    [Fact]
+    public void Runs(int n) { }
+}
+)");
+    UnifiedExtractor extractor;
+    bool found = false;
+    for (const auto& [place, info] : graph.declarations) {
+        if (info.signature.empty()) continue;
+        found = true;
+        EXPECT_EQ(info.signature, "public void Runs(int n)");
+        EXPECT_EQ(info.doc_comment,
+                  "/// <summary>\n    /// Runs it.\n    /// </summary>");
+    }
+    EXPECT_TRUE(found);
+}
+
+TEST(DeclarationNames, CppFieldsOfEveryShape) {
+    EXPECT_EQ(placed_symbols(Language::Cpp, ".h", R"(struct Plan {
+  std::vector<Node*>*
+      nodes_;
+  int a, *b;
+  char name[8];
+  void (*done)(int);
+  bool more_to_do() const;
+};
+)"),
+              (Placed{"Plan:struct@1", "nodes_:field@3", "a:field@4",
+                      "b:field@4", "name:field@5", "done:field@6"}));
+}
+
+TEST(DeclarationNames, GoEmbeddedFields) {
+    EXPECT_EQ(placed_symbols(Language::Go, ".go", R"(package p
+
+type Service struct {
+	Base
+	*Clock
+	http.Handler
+	name string
+}
+)"),
+              (Placed{"Service:struct@3", "Base:field@4", "Clock:field@5",
+                      "Handler:field@6", "name:field@7"}));
+}
+
+TEST(DeclarationNames, PythonUnpackingAndForOf) {
+    EXPECT_EQ(placed_symbols(Language::Python, ".py", R"(release, version = split()
+(first, *rest) = parts
+object.attribute = 1
+def run():
+    a, b = 1, 2
+)"),
+              (Placed{"release:variable@1", "version:variable@1",
+                      "first:variable@2", "rest:variable@2",
+                      "run:function@4"}));
+    EXPECT_EQ(placed_symbols(Language::TypeScript, ".ts",
+                             R"(for (const [key, value] of pairs) {}
+for (known of list) {}
+for (const one in map) {}
+)"),
+              (Placed{"key:variable@1", "value:variable@1",
+                      "one:variable@3"}));
 }
 
 }  // namespace

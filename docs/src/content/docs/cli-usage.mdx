@@ -51,10 +51,59 @@ Ultra-fast text search, grep-style output. Shares most of `search`'s flags
 ## Symbol lookup
 
 ```sh
-lci def SYMBOL      # alias: d — find symbol definition
+lci def SYMBOL      # alias: d — find symbol definition; --max N lists more than 100
 lci refs SYMBOL      # find symbol references
 lci tree SYMBOL       # function call hierarchy with annotations
 ```
+
+## Reading code
+
+```sh
+lci show Move                      # every function or type of this name, whole
+lci show Mover.Move,Stop           # several, one of them by its type too
+lci show src/Mover.cs:Move         # the one in this file
+lci show src/Mover.cs:120-180      # these lines and the functions they touch
+lci show Move --max-lines 500      # up to 500 lines of it (200 by default)
+lci show Move --at main            # as it is on main, without a checkout
+```
+
+The comment and attributes above a function come with it, below a line that
+names the file and its lines in it. A definition over the limit answers with its head, an
+outline of the rest and the command for more. The exit status is 1 when a
+target names nothing.
+
+### Code at a commit
+
+`--at` makes `lci show`, `lci browse` and `lci search` read a commit, branch or
+tag instead of the files on the disk. Nothing is checked out.
+
+```sh
+lci show Mover.Move --at main      # the function as it is on main
+lci browse src/Mover.cs --at v1.2  # the outline of the file at a tag
+lci search retry --at HEAD~3       # text and symbols of an older commit
+lci changed main...HEAD            # functions this branch added, changed, removed
+lci changed HEAD                   # the same for edits that are not committed
+```
+
+The first question about a commit reads its files out of git and parses those
+that differ from yours; the server keeps the last four commits. Which files
+belong to the index is decided by the configuration and `.gitignore` files on
+the disk. Symbolic links and submodules are left out, and a file kept in Git LFS
+is the pointer that git stores. A partial clone must have the files of the
+commit: lci does not download them. With `--at`,
+`lci search` refuses `--invert-match`, `--rank-by recency` and a regex without a
+literal of three characters: they read the disk.
+
+`lci changed` lists each function with its line and its length before and after.
+One that only moved within its file is not listed, and other line ends are no
+change. A function in a renamed file is listed as removed and added. After the
+functions come the files that also, or only, changed outside of functions, and
+those that lci could not compare, with the reason: too large to be parsed, a
+submodule, or behind a symbolic link.
+
+`base..head` compares two commits, `base...head` compares `head` with the
+commit where it left `base`, and without `head` both mean `HEAD`, as in git.
+`base` alone compares with the files on the disk.
 
 ## Git analysis
 
@@ -95,6 +144,42 @@ Starts the Model Context Protocol server over stdio, for AI assistant
 integration. `--tools` narrows the session to a comma-separated list of tools
 and fails at startup on an unknown or empty name. See
 [MCP Server](/lci-cpp/mcp-server/#serving-a-subset-of-tools).
+
+## Hook for Claude Code
+
+```sh
+lci hook posttooluse    # reads the hook event on stdin
+```
+
+An agent that prints a whole code file pays for all of it in every later
+request. With this hook it gets the outline instead: the functions and types
+with their lines, the `lci show` command for any of them, and the path of a
+file with everything that was printed. A range (`sed -n '100,600p'`, `head`,
+`tail`, or a Read with an offset) keeps its first 200 lines and has the
+outline for the rest. Register it in the `settings.json` of Claude Code:
+
+```json
+{
+  "hooks": {
+    "PostToolUse": [
+      {
+        "matcher": "Bash|Read",
+        "hooks": [
+          { "type": "command", "command": "lci hook posttooluse", "timeout": 5 }
+        ]
+      }
+    ]
+  }
+}
+```
+
+It acts on 100 lines or 6 KB and more, and only when the output is exactly
+what the file holds and the index holds the same content. It prints nothing,
+and the agent sees the output unchanged, for any other command, a command that
+failed, a file that this session may have edited, a file whose outline has
+gaps or tells of less than half of the lines, any error, and after one second.
+The file with everything that was printed is kept for a day, where only you
+can read it.
 
 ## Self-update
 

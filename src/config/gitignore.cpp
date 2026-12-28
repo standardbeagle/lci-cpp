@@ -21,6 +21,9 @@ bool GitignoreParser::load_gitignore(const std::string& root_path) {
 }
 
 bool GitignoreParser::load_flat_file(const std::string& file_path) {
+    // Opening a named pipe would wait for a writer.
+    std::error_code ec;
+    if (!std::filesystem::is_regular_file(file_path, ec)) return true;
     std::ifstream file(file_path);
     if (!file.is_open()) return true;  // missing file is not an error
     std::string line;
@@ -118,7 +121,10 @@ bool GitignoreParser::load_dir(const std::string& dir_path,
     bool ok = true;
 
     auto gitignore_path = fs::path(dir_path) / ".gitignore";
-    std::ifstream file(gitignore_path);
+    std::error_code ec;
+    std::ifstream file;
+    // Opening a named pipe would wait for a writer.
+    if (fs::is_regular_file(gitignore_path, ec)) file.open(gitignore_path);
     if (file.is_open()) {
         std::string line;
         while (std::getline(file, line)) {
@@ -127,11 +133,12 @@ bool GitignoreParser::load_dir(const std::string& dir_path,
         ok = !file.bad();
     }
 
-    std::error_code ec;
     if (!fs::is_directory(dir_path, ec)) return true;  // nothing to load
     fs::directory_iterator it(dir_path, fs::directory_options::skip_permission_denied, ec);
     if (ec) return false;
-    for (const auto& entry : it) {
+    std::error_code walk_ec;  // increment(ec): the range-for form throws
+    for (; it != fs::directory_iterator(); it.increment(walk_ec)) {
+        const auto& entry = *it;
         if (!entry.is_directory(ec) || entry.is_symlink(ec)) continue;
         const std::string name = entry.path().filename().string();
         if (name == ".git") continue;
@@ -140,7 +147,7 @@ bool GitignoreParser::load_dir(const std::string& dir_path,
         if (should_ignore(child_base, /*is_dir=*/true)) continue;
         if (!load_dir(entry.path().string(), child_base)) ok = false;
     }
-    return ok;
+    return ok && !walk_ec;
 }
 
 void GitignoreParser::add_pattern(std::string_view line,
@@ -268,6 +275,17 @@ PatternType GitignoreParser::analyze_pattern(
     }
 
     return PatternType::Wildcard;
+}
+
+bool GitignoreParser::has_patterns_from(std::string_view rel_dir) const {
+    for (const auto& pat : patterns_) {
+        const std::string_view base(pat.base);
+        if (!base.empty() && base.starts_with(rel_dir) &&
+            (base.size() == rel_dir.size() || base[rel_dir.size()] == '/')) {
+            return true;
+        }
+    }
+    return false;
 }
 
 bool GitignoreParser::should_ignore(std::string_view path,

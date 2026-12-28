@@ -35,6 +35,7 @@
 #include "../src/cli/name_aggregation.h"
 #include "../src/cli/query_parser.h"
 #include "../src/cli/rank_options.h"
+#include "../src/cli/search_shared.h"
 #include "../src/cli/symbol_filters.h"
 #include "../src/cli/tree_formatter.h"
 #include "lci_binary.h"
@@ -1603,6 +1604,24 @@ TEST(TreeFormatterText, IncludesHeaderAndRootFunction) {
     EXPECT_NE(out.find("Max depth: 5"), std::string::npos);
 }
 
+TEST(TreeFormatterText, NamesTheCallsThatAreNotShown) {
+    auto tree = make_sample_tree();
+    tree["root"]["unplaced_calls"] = {"fill", "load"};
+    tree["root"]["children"][0]["below_max_depth"] = {"deep"};
+    tree["other_definitions"] = {"src/z.cpp:7"};
+    for (const auto mode : {tf::Mode::Text, tf::Mode::Agent}) {
+        tf::Options opts;
+        opts.mode = mode;
+        const std::string out = tf::format_tree(tree, opts);
+        EXPECT_NE(out.find("not known): fill, load\n"), std::string::npos) << out;
+        EXPECT_NE(out.find("below --max-depth): deep\n"), std::string::npos)
+            << out;
+        EXPECT_NE(out.find("src/z.cpp:7"), std::string::npos) << out;
+    }
+    EXPECT_NE(tf::format_compact(tree).find("3 calls not shown"),
+              std::string::npos);
+}
+
 TEST(TreeFormatterText, RootGlyphIsRightArrow) {
     auto tree = make_sample_tree();
     tf::Options opts;
@@ -3121,7 +3140,7 @@ TEST(ColumnContract, WordBoundaryAfterRegexRowIsNotOffByOne) {
     RE2 re("foo");
     auto filtered = grep_filters::regex_filter_results(std::move(results), re);
     auto kept =
-        grep_filters::apply_word_boundary(std::move(filtered), "foo", false);
+        grep_filters::apply_word_boundary(std::move(filtered), {"foo"}, false);
     EXPECT_EQ(kept.size(), 1u) << "word hit at a real boundary was dropped";
 
     // Discrimination: "abfood" has `foo` but not at a word boundary.
@@ -3134,8 +3153,72 @@ TEST(ColumnContract, WordBoundaryAfterRegexRowIsNotOffByOne) {
     auto filtered2 = grep_filters::regex_filter_results(
         nlohmann::json::array({row2}), re2);
     auto kept2 = grep_filters::apply_word_boundary(std::move(filtered2),
-                                                   "foo", false);
+                                                   {"foo"}, false);
     EXPECT_TRUE(kept2.empty());
+}
+
+// The engine records the first match of a line only.
+TEST(ColumnContract, WordBoundaryLooksAtEveryMatchOfTheLine) {
+    auto kept = [](const std::string& line, bool case_insensitive) {
+        nlohmann::json row;
+        row["path"] = "/no/such/file";
+        row["line"] = 1;
+        row["column"] = 0;
+        row["match"] = "foo";
+        row["context"] = {{"start_line", 1}, {"lines", {line}}};
+        return grep_filters::apply_word_boundary(
+            nlohmann::json::array({row}), {"foo"}, case_insensitive);
+    };
+    auto rows = kept("foobar = foo;", false);
+    ASSERT_EQ(rows.size(), 1u);
+    EXPECT_EQ(rows[0]["column"].get<int>(), 9);
+    EXPECT_EQ(rows[0]["match"].get<std::string>(), "foo");
+    EXPECT_TRUE(kept("foobar = FOO;", false).empty());
+    rows = kept("foobar = FOO;", true);
+    ASSERT_EQ(rows.size(), 1u);
+    EXPECT_EQ(rows[0]["match"].get<std::string>(), "FOO");
+    EXPECT_TRUE(kept("foobar = foobaz;", false).empty());
+}
+
+// The text of the first match says nothing about the next one of a regex.
+TEST(ColumnContract, WordBoundaryAsksTheRegexForEveryMatch) {
+    auto column = [](const std::string& line, const std::string& pattern) {
+        nlohmann::json row;
+        row["path"] = "/no/such/file";
+        row["line"] = 1;
+        row["column"] = 0;
+        row["match"] = "foo";
+        row["context"] = {{"start_line", 1}, {"lines", {line}}};
+        const RE2 re("(?m)" + pattern);
+        auto rows = grep_filters::apply_word_boundary(
+            nlohmann::json::array({row}), {pattern}, false, &re);
+        return rows.empty() ? -1 : rows[0]["column"].get<int>();
+    };
+    EXPECT_EQ(column("foobar foo", "^foo"), -1);
+    EXPECT_EQ(column("foobaz bar", "foo|bar"), 7);
+    EXPECT_EQ(column("foobar", "x*"), -1);
+    EXPECT_EQ(column("a foobar", "foo|foobar"), 2);
+    EXPECT_EQ(column("a foo\r\n", "foo$"), 2);
+    EXPECT_EQ(column("foobar foo", "\\Qfoo"), 7);
+}
+
+// Rows are merged by line, so the row of one pattern stands for all of them.
+TEST(ColumnContract, WordBoundaryAsksEveryPattern) {
+    nlohmann::json row;
+    row["path"] = "/no/such/file";
+    row["line"] = 1;
+    row["column"] = 0;
+    row["match"] = "foo";
+    row["context"] = {{"start_line", 1}, {"lines", {"foobar bar"}}};
+    auto rows = grep_filters::apply_word_boundary(
+        nlohmann::json::array({row}), {"foo", "bar"}, false);
+    ASSERT_EQ(rows.size(), 1u);
+    EXPECT_EQ(rows[0]["column"].get<int>(), 7);
+    EXPECT_EQ(rows[0]["match"].get<std::string>(), "bar");
+}
+
+TEST(CliJsonText, ReplacesBytesThatAreNotUtf8) {
+    EXPECT_EQ(json_text(nlohmann::json("caf\xE9")), "\"caf\xEF\xBF\xBD\"");
 }
 
 TEST(ColumnContract, AstCommentClassifierIsZeroBased) {
@@ -3190,6 +3273,50 @@ void shutdown_lci_server(const std::filesystem::path& lci_bin,
     std::string ignored;
     subprocess::run_capture(
         {lci_bin.string(), "shutdown", "-r", root.string()}, "", ignored);
+}
+
+TEST(CliDefTest, SaysHowManyDefinitionsAreNotShown) {
+    namespace fs = std::filesystem;
+    const auto lci_bin = lci::test::lci_binary_path();
+    ASSERT_TRUE(fs::exists(lci_bin)) << lci_bin;
+    const auto root = lci::test::unique_temp_dir("lci_def_max_");
+    fs::create_directories(root);
+    std::string source = "package a\n\n";
+    for (int i = 0; i < 103; ++i) {
+        const std::string type = "T" + std::to_string(i);
+        source += "type " + type + " struct{}\n\nfunc (t " + type +
+                  ") Write() {}\n\n";
+    }
+    write_corpus_file(root, "a.go", source);
+
+    std::string out;
+    ASSERT_TRUE(run_lci_search(lci_bin, root,
+                               {lci_bin.string(), "def", "Write"}, out));
+    EXPECT_NE(out.find("... 3 of 103 definitions not shown; all of them: "
+                       "lci def Write --max 103"),
+              std::string::npos)
+        << out;
+    ASSERT_TRUE(run_lci_search(
+        lci_bin, root, {lci_bin.string(), "def", "Write", "--max", "103"},
+        out));
+    EXPECT_EQ(std::count(out.begin(), out.end(), '\n'), 103) << out;
+    EXPECT_EQ(out.find("not shown"), std::string::npos) << out;
+
+    // Not defined here: says where it is imported.
+    for (int i = 0; i < 12; ++i) {
+        write_corpus_file(root, "m" + std::to_string(i) + ".py",
+                          "from joblib import dump\n");
+    }
+    shutdown_lci_server(lci_bin, root);
+    ASSERT_TRUE(run_lci_search(lci_bin, root,
+                               {lci_bin.string(), "def", "dump"}, out));
+    EXPECT_NE(out.find("... and 2 more; all uses: lci refs dump --max 12"),
+              std::string::npos)
+        << out;
+
+    shutdown_lci_server(lci_bin, root);
+    std::error_code ec;
+    fs::remove_all(root, ec);
 }
 
 TEST(SearchMetaRegexTest, TextModePrintsTextNotJson) {
@@ -3607,6 +3734,97 @@ TEST(CommandsJsonTest, BrowseStatsReportsStats) {
     fs::remove_all(root, ec);
 }
 
+TEST(CommandsTextTest, BrowseNamesWhatItLeftOutAndTheCommandForIt) {
+    namespace fs = std::filesystem;
+    const auto lci_bin = lci::test::lci_binary_path();
+    ASSERT_TRUE(fs::exists(lci_bin)) << lci_bin;
+    const auto root = lci::test::unique_temp_dir("lci_browse_cut_");
+    fs::create_directories(root);
+    std::string src = "int first() { int local_one = 1; return local_one; }\n";
+    for (int i = 0; i < 110; ++i) {
+        src += "int f" + std::to_string(i) + "() { return 0; }\n";
+    }
+    write_corpus_file(root, "alpha.cpp", src);
+
+    std::string out;
+    ASSERT_TRUE(run_lci_search(lci_bin, root,
+                               {lci_bin.string(), "browse", "alpha.cpp"}, out));
+    EXPECT_NE(out.find("11 of 111 symbols not shown; all of them: lci browse "
+                       "'alpha.cpp' --max 111"),
+              std::string::npos)
+        << out;
+    EXPECT_NE(out.find("1 local variable left out; with them: lci browse "
+                       "'alpha.cpp' --locals --max 112"),
+              std::string::npos)
+        << out;
+    EXPECT_EQ(out.find("f109"), std::string::npos) << out;
+
+    // Asked with the locals, the command keeps them.
+    ASSERT_TRUE(run_lci_search(
+        lci_bin, root,
+        {lci_bin.string(), "browse", "alpha.cpp", "--locals"}, out));
+    EXPECT_NE(out.find("12 of 112 symbols not shown; all of them: lci browse "
+                       "'alpha.cpp' --locals --max 112"),
+              std::string::npos)
+        << out;
+
+    // The command it names gives the rest.
+    ASSERT_TRUE(run_lci_search(lci_bin, root,
+                               {lci_bin.string(), "browse", "alpha.cpp",
+                                "--locals", "--max", "112"},
+                               out));
+    EXPECT_NE(out.find("f109"), std::string::npos) << out;
+    EXPECT_NE(out.find("local_one"), std::string::npos) << out;
+    EXPECT_EQ(out.find("not shown"), std::string::npos) << out;
+    EXPECT_EQ(out.find("left out"), std::string::npos) << out;
+
+    // --sort reaches the server: complete or cut, the order is the asked one.
+    ASSERT_TRUE(run_lci_search(lci_bin, root,
+                               {lci_bin.string(), "browse", "alpha.cpp",
+                                "--sort", "name", "--max", "3"},
+                               out));
+    EXPECT_NE(out.find(" f0 [exported]"), std::string::npos) << out;
+    EXPECT_NE(out.find(" f1 [exported]"), std::string::npos) << out;
+    EXPECT_NE(out.find(" f10 [exported]"), std::string::npos) << out;
+
+    shutdown_lci_server(lci_bin, root);
+    std::error_code ec;
+    fs::remove_all(root, ec);
+}
+
+TEST(CommandsTextTest, UnresolvedCallsAreNotReportedAsZero) {
+    namespace fs = std::filesystem;
+    const auto lci_bin = lci::test::lci_binary_path();
+    ASSERT_TRUE(fs::exists(lci_bin)) << lci_bin;
+    const auto root = lci::test::unique_temp_dir("lci_probable_");
+    fs::create_directories(root);
+    write_corpus_file(root, "Service.cs",
+                      "public class Service\n{\n"
+                      "    public void MoveProcess(int id) { }\n}\n");
+    write_corpus_file(root, "Host.cs",
+                      "public class Host\n{\n"
+                      "    public void Go() { Find().MoveProcess(1); }\n}\n");
+
+    std::string out;
+    ASSERT_TRUE(run_lci_search(
+        lci_bin, root, {lci_bin.string(), "callers", "MoveProcess"}, out));
+    EXPECT_NE(out.find("no confirmed caller; 1 probable call site"),
+              std::string::npos)
+        << out;
+    EXPECT_EQ(out.find("0 callers"), std::string::npos) << out;
+
+    ASSERT_TRUE(run_lci_search(
+        lci_bin, root, {lci_bin.string(), "inspect", "MoveProcess"}, out));
+    EXPECT_NE(out.find("Refs: none confirmed incoming + 1 probable"),
+              std::string::npos)
+        << out;
+    EXPECT_EQ(out.find("0 incoming"), std::string::npos) << out;
+
+    shutdown_lci_server(lci_bin, root);
+    std::error_code ec;
+    fs::remove_all(root, ec);
+}
+
 TEST(CommandsJsonTest, MissingDefinitionsKeyIsClearErrorNotException) {
     // A callers report missing "definitions" must be reported as a clear
     // error, not crash with a nlohmann::json exception.
@@ -3618,6 +3836,7 @@ TEST(CommandsJsonTest, MissingDefinitionsKeyIsClearErrorNotException) {
     EXPECT_NE(error.find("definitions"), std::string::npos) << error;
 
     const nlohmann::json ok = {{"definitions", nlohmann::json::array()},
+                               {"summary", "0 callers, 0 call sites"},
                                {"total_callers", 0},
                                {"total_call_sites", 0},
                                {"callers", nlohmann::json::array()}};
@@ -4613,6 +4832,105 @@ TEST(CliPathFilterTest, InvalidPathRegexFailsTheCommand) {
         EXPECT_EQ(out.find("src/alpha.cpp"), std::string::npos)
             << "no unfiltered rows\n" << out;
     }
+
+    shutdown_lci_server(lci_bin, root);
+    std::error_code ec;
+    fs::remove_all(root, ec);
+}
+// `lci grep` asked the server for -n rows (500 without it) and only then
+// filtered and counted them: wrong counts, missing files, false "0 matches".
+TEST(CliGrepLimitTest, FiltersAndCountsSeeEveryMatch) {
+    namespace fs = std::filesystem;
+    const auto lci_bin = lci::test::lci_binary_path();
+    ASSERT_TRUE(fs::exists(lci_bin)) << lci_bin;
+    const auto root = lci::test::unique_temp_dir("lci_grep_limit_");
+    fs::create_directories(root);
+    std::string many;
+    for (int i = 0; i < 700; ++i) {
+        many += "int needle_here_" + std::to_string(i) + " = 1;\n";
+    }
+    write_corpus_file(root, "big_test.cpp", many);
+    write_corpus_file(root, "other_test.cpp", many);
+    write_corpus_file(root, "alpha.cpp", "int needle_here_alpha = 1;\n");
+    write_corpus_file(root, "beta.cpp",
+                      "int beta_token = 1;\n// a comment\nint kept_line = 2;\n"
+                      "int other_line = 3;\n");
+
+    auto grep = [&](std::vector<std::string> flags) {
+        std::vector<std::string> args = {"grep", "needle_here"};
+        args.insert(args.end(), flags.begin(), flags.end());
+        args.insert(args.end(), {"-r", root.string()});
+        std::string out;
+        EXPECT_EQ(run_cli_merged(lci_bin, args, out), 0) << out;
+        return out;
+    };
+    auto has = [](const std::string& out, const std::string& text) {
+        return out.find(text) != std::string::npos;
+    };
+
+    std::string out = grep({"-c"});
+    EXPECT_TRUE(has(out, "big_test.cpp: 700")) << out;
+    EXPECT_TRUE(has(out, "other_test.cpp: 700")) << out;
+    EXPECT_TRUE(has(out, "alpha.cpp: 1")) << out;
+
+    out = grep({"-l", "-n", "2"});
+    EXPECT_TRUE(has(out, "only the first 2 files are shown")) << out;
+
+    // The filters leave one match, wherever it stands among all of them.
+    for (const std::vector<std::string>& flags :
+         {std::vector<std::string>{"--exclude-tests", "-n", "1"},
+          {"--exclude", "_test", "-n", "1"},
+          {"-M", "1", "-l", "-n", "0"}}) {
+        out = grep(flags);
+        EXPECT_TRUE(has(out, "alpha.cpp")) << out;
+        EXPECT_FALSE(has(out, "there are more")) << out;
+    }
+
+    // Nor does a row the filter drops use up the limit: this one comes first.
+    out = grep({"--exclude", "alpha", "-n", "1"});
+    EXPECT_TRUE(has(out, "Found 1 matches")) << out;
+    EXPECT_TRUE(has(out, "_test.cpp")) << out;
+
+    // A cut list says so.
+    out = grep({"-n", "5"});
+    EXPECT_TRUE(has(out, "Found 5 matches")) << out;
+    EXPECT_TRUE(has(out, "there are more")) << out;
+    out = grep({"-n", "5", "--json"});
+    EXPECT_TRUE(has(out, "\"truncated\": true")) << out;
+    out = grep({"-n", "1401"});
+    EXPECT_TRUE(has(out, "Found 1401 matches")) << out;
+    EXPECT_FALSE(has(out, "there are more")) << out;
+    out = grep({"-n", "0"});
+    EXPECT_TRUE(has(out, "Found 1401 matches")) << out;
+
+    // Inverted, a line is out when the expression matches it.
+    EXPECT_EQ(run_cli_merged(lci_bin,
+                             {"grep", "needle_here_[1-9]", "-E", "-v", "-n",
+                              "0", "-r", root.string()},
+                             out),
+              0)
+        << out;
+    EXPECT_TRUE(has(out, "needle_here_0 ")) << out;
+    EXPECT_FALSE(has(out, "needle_here_1 ")) << out;
+
+    // A comment does not use up the share of its file.
+    EXPECT_EQ(run_cli_merged(lci_bin,
+                             {"grep", "beta_token", "-v", "--exclude-comments",
+                              "-M", "1", "-r", root.string()},
+                             out),
+              0)
+        << out;
+    EXPECT_TRUE(has(out, "kept_line")) << out;
+    EXPECT_FALSE(has(out, "other_line")) << out;
+
+    EXPECT_EQ(run_cli_merged(lci_bin,
+                             {"grep", "needle_here_1 =", "-v", "-n", "1", "-r",
+                              root.string()},
+                             out),
+              0)
+        << out;
+    EXPECT_TRUE(has(out, "Found 1 matches")) << out;
+    EXPECT_TRUE(has(out, "only the first 1 lines are shown")) << out;
 
     shutdown_lci_server(lci_bin, root);
     std::error_code ec;

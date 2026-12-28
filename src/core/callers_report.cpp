@@ -6,7 +6,22 @@
 
 #include <absl/container/flat_hash_map.h>
 
+#include <lci/language_map.h>
+
 namespace lci {
+
+std::string_view last_name(std::string_view name) {
+    if (auto pos = name.rfind("::"); pos != std::string_view::npos)
+        return name.substr(pos + 2);
+    if (auto pos = name.rfind('.'); pos != std::string_view::npos)
+        return name.substr(pos + 1);
+    return name;
+}
+
+void add_lines_with_name(nlohmann::json& report, int count, bool more) {
+    report["lines_with_name"] = count;
+    if (more) report["lines_with_name_more"] = true;
+}
 
 namespace {
 
@@ -48,12 +63,183 @@ nlohmann::json build_site_list(const Snapshot& snap,
     return arr;
 }
 
+/// Language family of a file. One path lookup per file.
+class FamilyLookup {
+  public:
+    explicit FamilyLookup(const std::function<std::string(FileID)>& path_of)
+        : path_of_(path_of) {}
+
+    LangFamily operator()(FileID file) {
+        auto [it, fresh] = families_.try_emplace(file, LangFamily::kUnknown);
+        if (fresh) it->second = language_info_for_path(path_of_(file)).family;
+        return it->second;
+    }
+
+  private:
+    const std::function<std::string(FileID)>& path_of_;
+    absl::flat_hash_map<FileID, LangFamily> families_;
+};
+
+bool same_family(LangFamily a, LangFamily b) {
+    return a == b || a == LangFamily::kUnknown || b == LangFamily::kUnknown;
+}
+
+/// Drops the unattributed sites of files in a language family that no
+/// definition belongs to and returns how many it dropped: a TypeScript
+/// `x.Move()` does not call a C# `Move`. Unknown families stay.
+int drop_other_languages(Snapshot::CallersResult& result,
+                         FamilyLookup& family_of) {
+    if (result.definitions.empty()) return 0;
+    int dropped = 0;
+    for (auto* sites : {&result.dynamic, &result.unresolved}) {
+        dropped += static_cast<int>(std::erase_if(*sites, [&](const CallSite& s) {
+            return std::none_of(
+                result.definitions.begin(), result.definitions.end(),
+                [&](const auto& d) {
+                    return same_family(family_of(d->symbol.file_id),
+                                       family_of(s.file_id));
+                });
+        }));
+    }
+    return dropped;
+}
+
+/// What `name` is called by at a site whose receiver type is unknown.
+bool is_constructor(const Symbol& s) {
+    if (s.type == SymbolType::Constructor) return true;
+    // C++ out of line: Type::Type.
+    const std::string_view name = s.name;
+    const std::string_view last = last_name(name);
+    if (last.size() == name.size()) return false;
+    const std::string_view owner = name.substr(0, name.size() - last.size() - 2);
+    return name.ends_with("::" + std::string(last)) && last_name(owner) == last;
+}
+
+/// Code that a call of the name can run. What an interface or abstract class
+/// declares is not, and a constructor is counted with its type. `all`: the
+/// definitions of the name in the language of `def`.
+bool is_implementation(const EnhancedSymbol& def,
+                       const std::vector<Snapshot::SymbolHandle>& all) {
+    if (def.symbol.declaration_only || def.symbol.abstract_method) return false;
+    if (!is_constructor(def.symbol)) return true;
+    const bool out_of_line = def.symbol.type != SymbolType::Constructor;
+    return std::none_of(all.begin(), all.end(), [&](const auto& d) {
+        if (is_constructor(d->symbol)) return false;
+        if (out_of_line)
+            return d->symbol.type == SymbolType::Class ||
+                   d->symbol.type == SymbolType::Struct;
+        return d->symbol.file_id == def.symbol.file_id &&
+               d->symbol.line <= def.symbol.line &&
+               d->symbol.end_line >= def.symbol.end_line;
+    });
+}
+
+/// Every dynamic site has one implementation of the name in its language: a
+/// call through an unknown receiver that means indexed code at all means it.
+/// Such a site does not name the type, so for `Type::name` the other types
+/// that have a `name` count too.
+bool single_implementation(const Snapshot& snap, std::string_view name,
+                           const Snapshot::CallersResult& result,
+                           FamilyLookup& family_of) {
+    if (result.dynamic.empty()) return false;
+    std::vector<Snapshot::SymbolHandle> others;
+    const std::string_view last = last_name(name);
+    if (last != name) others = snap.find_callables_by_name(last);
+    const auto& all = last != name ? others : result.definitions;
+
+    absl::flat_hash_map<LangFamily, int> implementations;
+    for (const auto& site : result.dynamic) {
+        const LangFamily family = family_of(site.file_id);
+        auto [it, fresh] = implementations.try_emplace(family, 0);
+        if (fresh) {
+            auto same = all;
+            std::erase_if(same, [&](const auto& d) {
+                return !same_family(family_of(d->symbol.file_id), family);
+            });
+            it->second = static_cast<int>(
+                std::count_if(same.begin(), same.end(), [&](const auto& d) {
+                    return is_implementation(*d, same);
+                }));
+        }
+        if (it->second != 1) return false;
+    }
+    return true;
+}
+
+std::string counted(int n, const char* noun) {
+    return std::to_string(n) + " " + noun + (n == 1 ? "" : "s");
+}
+
+/// The one line a reader may stop at, so it counts every kind of site: "0
+/// callers" next to six dynamic sites reads as dead code.
+std::string build_summary(std::string_view name, int callers, int confirmed,
+                          int dynamic, bool probable, int unresolved,
+                          int other_language) {
+    std::string out;
+    if (confirmed > 0 || dynamic + unresolved == 0) {
+        out = counted(callers, "caller") + ", " +
+              counted(confirmed, "call site");
+        if (dynamic + unresolved > 0) out += " confirmed";
+    } else {
+        out = "no confirmed caller";
+    }
+    if (dynamic > 0) {
+        out += "; " +
+               counted(dynamic, probable ? "probable call site"
+                                         : "possible call site") +
+               " (receiver type unknown; ";
+        out += probable ? "the index has one implementation of "
+                        : "the index has no single implementation of ";
+        out += std::string(last_name(name)) + ")";
+    }
+    if (unresolved > 0) {
+        out += "; " + counted(unresolved, "unresolved call site");
+    }
+    if (other_language > 0) {
+        out += "; " + counted(other_language, "call site") +
+               " of the same name in other languages left out";
+    }
+    return out;
+}
+
 }  // namespace
+
+UnattributedCalls UnattributedCallCounter::count(const EnhancedSymbol& symbol) {
+    const LangFamily family =
+        language_info_for_path(path_of_(symbol.symbol.file_id)).family;
+    auto [it, fresh] =
+        by_name_.try_emplace(std::pair(symbol.symbol.name, family));
+    ByName& found = it->second;
+    if (fresh) {
+        FamilyLookup family_of(path_of_);
+        auto result = snap_.collect_callers(symbol.symbol.name);
+        std::erase_if(result.definitions, [&](const auto& d) {
+            return !same_family(family_of(d->symbol.file_id), family);
+        });
+        drop_other_languages(result, family_of);
+        found.calls.dynamic = static_cast<int>(result.dynamic.size());
+        found.calls.unresolved = static_cast<int>(result.unresolved.size());
+        found.calls.probable = single_implementation(
+            snap_, symbol.symbol.name, result, family_of);
+        for (const CallSite& s : result.dynamic) {
+            if (s.target != 0) ++found.to_declaration[s.target];
+        }
+    }
+    UnattributedCalls out = found.calls;
+    // Calls that resolve to this very declaration are in its incoming_refs.
+    if (auto own = found.to_declaration.find(symbol.id);
+        own != found.to_declaration.end())
+        out.dynamic -= own->second;
+    return out;
+}
 
 nlohmann::json build_callers_report(
     const Snapshot& snap, std::string_view name, int max_callers,
     const std::function<std::string(FileID)>& path_of) {
+    FamilyLookup family_of(path_of);
     auto result = snap.collect_callers(name);
+    const int other_language = drop_other_languages(result, family_of);
+    const bool probable = single_implementation(snap, name, result, family_of);
 
     nlohmann::json out;
     out["symbol"] = std::string(name);
@@ -129,12 +315,19 @@ nlohmann::json build_callers_report(
     out["total_callers"] = static_cast<int>(groups.size());
     out["total_call_sites"] = static_cast<int>(result.confirmed.size());
     out["truncated"] = shown < groups.size();
+    out["summary"] = build_summary(
+        name, static_cast<int>(groups.size()),
+        static_cast<int>(result.confirmed.size()),
+        static_cast<int>(result.dynamic.size()), probable,
+        static_cast<int>(result.unresolved.size()), other_language);
+    if (other_language > 0) out["other_language_call_sites"] = other_language;
 
     // Unattributable sites, split and labeled — never mixed with confirmed.
     if (!result.dynamic.empty()) {
         out["dynamic_call_sites"] =
             build_site_list(snap, result.dynamic, cap, path_of);
         out["dynamic_count"] = static_cast<int>(result.dynamic.size());
+        out["dynamic_certainty"] = probable ? "probable" : "possible";
     }
     if (!result.unresolved.empty()) {
         out["unresolved_call_sites"] =

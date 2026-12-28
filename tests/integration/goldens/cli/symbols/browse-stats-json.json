@@ -4,6 +4,8 @@
     "language": "go",
     "path": "${CORPUS}/a.go"
   },
+  "has_more": false,
+  "showing": 1,
   "stats": {
     "avg_complexity": "1",
     "exported_count": 1,

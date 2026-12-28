@@ -68,8 +68,14 @@ int run_status(const GlobalFlags& flags, bool json_output, bool verbose) {
     std::filesystem::path root = cfg.project.root.empty()
                                      ? std::filesystem::path(".")
                                      : std::filesystem::path(cfg.project.root);
-    Client client(get_socket_path_for_root(root.string()));
-    if (!client.is_server_running()) {
+    std::string address;
+    std::string neighbour;
+    const auto server = find_server_for_root(root.string(), address, neighbour);
+    if (!server) {
+        if (!neighbour.empty()) {
+            std::cerr << "The server on this root's address serves "
+                      << neighbour << "\n";
+        }
         // Query, not supervisor: report and exit 0 without spawning.
         if (json_output) {
             nlohmann::json report;
@@ -82,6 +88,7 @@ int run_status(const GlobalFlags& flags, bool json_output, bool verbose) {
         return 0;
     }
 
+    Client& client = *server;
     // /status first: it answers while the index builds, and /stats does not
     // (503 until ready). Asking /stats first made `lci status` fail exactly
     // when there was something to report (models/README.md F4).
@@ -103,6 +110,7 @@ int run_status(const GlobalFlags& flags, bool json_output, bool verbose) {
             report["phase"] = status->phase;
             report["files_scanned"] = status->files_scanned;
             report["percent_complete"] = status->percent_complete;
+            if (!status->error.empty()) report["error"] = status->error;
             report["timestamp"] = iso_timestamp_now();
             std::cout << report.dump(2) << "\n";
         } else {
@@ -114,6 +122,9 @@ int run_status(const GlobalFlags& flags, bool json_output, bool verbose) {
                             status->percent_complete, status->files_scanned);
             } else {
                 std::printf("Status: Not Ready\n");
+            }
+            if (!status->error.empty()) {
+                std::printf("Error: %s\n", status->error.c_str());
             }
         }
         return 0;

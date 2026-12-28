@@ -2,7 +2,6 @@
 
 #include <atomic>
 #include <cstdint>
-#include <deque>
 #include <functional>
 #include <memory>
 #include <mutex>
@@ -22,6 +21,7 @@
 #include <lci/symbol.h>
 #include <lci/types.h>
 #include <lci/core/atomic_shared_ptr.h>
+#include <lci/core/cow_containers.h>
 #include <lci/core/symbol_store.h>
 
 namespace lci {
@@ -60,6 +60,14 @@ struct FunctionTreeNode {
     SymbolID symbol_id{};
     FileID file_id{};
     int line{};
+
+    // The calls of this function that are not among `children`, by name.
+    /// The target is outside the index, or the receiver's type is not known.
+    std::vector<std::string> unplaced_calls;
+    /// The callee stands elsewhere in this tree (a cycle or a second call).
+    std::vector<std::string> shown_elsewhere;
+    std::vector<std::string> below_max_depth;
+    std::vector<std::string> excluded;
 };
 
 // ---------------------------------------------------------------------------
@@ -131,11 +139,15 @@ class ImportResolver {
         std::function<const EnhancedSymbol*(SymbolID)> symbol_lookup,
         bool foreign_receiver = false) const;
 
+    /// Whether the file imports `name` from a module of the runtime itself
+    /// (`node:timers/promises`), which no index holds.
+    bool is_from_runtime(FileID file_id, std::string_view name) const;
+
     void remove_file(FileID file_id);
     void clear();
 
   private:
-    absl::flat_hash_map<FileID, std::vector<ImportBinding>> import_graph_;
+    CowMap<FileID, std::vector<ImportBinding>> import_graph_;
 
     std::vector<ImportBinding> extract_go_imports(std::string_view match) const;
     std::vector<ImportBinding> extract_php_imports(std::string_view line) const;
@@ -287,6 +299,13 @@ class PostingsIndex {
     /// the window writes are clone-mutate-publish (RCU) per call.
     void set_bulk_indexing(bool enabled);
 
+    /// Does the costly part of closing the window ahead of it, so that the
+    /// close itself only swaps a pointer while readers wait.
+    void fold_staged();
+
+    /// Takes over what `other` holds, sharing it.
+    void copy_from(const PostingsIndex& other);
+
   private:
     /// Immutable read-side state, swapped atomically (RCU). Readers load
     /// the shared_ptr once and operate on the frozen snapshot with zero
@@ -298,34 +317,48 @@ class PostingsIndex {
     /// containing file in reverse_keys — "function" in 3000 files was
     /// 3001 string copies; reverse_keys was most of the index's bytes.
     /// Now the string lives once in token_to_id and every other
-    /// appearance is 4 bytes. Ids are values, so RCU snapshot cloning
-    /// stays a plain copy (a pointer/string_view scheme would dangle
-    /// across clones). remove_file erases a token's file entries but
+    /// appearance is 4 bytes. remove_file erases a token's file entries but
     /// keeps the id + string even when its postings empty: vocabulary is
     /// bounded and churn-stable, and reclaiming ids would need an
     /// id->string back-reference that reintroduces the second copy.
     struct Snapshot {
-        absl::flat_hash_map<std::string, uint32_t> token_to_id;
-        /// Indexed by token id; slot i belongs to the token whose
-        /// token_to_id value is i. Never shrinks (see above). Each
-        /// posting list is a plain (file, first-offset) vector -- 8 bytes
-        /// per entry exactly. The previous per-token flat_hash_map cost
-        /// ~200 B of fixed overhead per token plus ~2x slot slack (53k
-        /// maps for 818k entries on the self-census); no read needs
-        /// keyed lookup (find() copies the whole list out), and the
-        /// double-index guard is per-file via reverse_keys, so the hash
-        /// bought nothing.
-        std::vector<std::vector<std::pair<FileID, int>>> postings;
-        /// Per-file token bookkeeping: token_id -> the index of this
-        /// file's entry within postings[token_id]. Storing the position
-        /// makes remove_file and the reindex guard O(tokens-per-file):
-        /// they swap-pop the exact slot instead of scanning the posting
-        /// vector (a hot token in 5000 files was a 5000-step linear
-        /// erase per removal). The moved entry's owning file updates its
-        /// own position in one hash op, so postings stay position-accurate
-        /// across removals.
+        /// Tokens and their posting lists, indexed by token id: slot i
+        /// belongs to the token whose token_to_id value is i. Never shrinks
+        /// (see above). A posting list is a plain (file, first-offset)
+        /// vector, 8 bytes per entry; no read needs keyed lookup.
+        struct Lists {
+            absl::flat_hash_map<std::string, uint32_t> token_to_id;
+            std::vector<std::vector<std::pair<FileID, int>>> postings;
+        };
+        /// The bulk of the index, which generations share. A file that has
+        /// left it since stands in gone_from_base, and its postings there no
+        /// longer count.
+        struct Base {
+            Lists lists;
+            absl::flat_hash_set<FileID> files;
+        };
+        std::shared_ptr<const Base> base{std::make_shared<const Base>()};
+        absl::flat_hash_set<FileID> gone_from_base;
+
+        /// The files written since. Moved into the base when a write leaves
+        /// too much beside it (see fold_into_base).
+        Lists recent;
+        /// Per file of `recent`: token id -> the index of its entry within
+        /// postings[token id]. With the position a removal swap-pops the
+        /// exact slot, so its cost is the file's token count, not the length
+        /// of the lists; the moved entry's file updates its own position.
         absl::flat_hash_map<FileID, absl::flat_hash_map<uint32_t, uint32_t>>
-            reverse_keys;
+            recent_positions;
+
+        /// Runs `fn(lists, counts)` for the base and for what came since;
+        /// counts(file) is false for a posting that no longer counts.
+        template <class Fn>
+        void for_each_lists(Fn&& fn) const {
+            fn(base->lists,
+               [this](FileID file) { return !gone_from_base.contains(file); });
+            fn(recent, [](FileID) { return true; });
+        }
+
         /// Files indexed with a capped token set. Unioned into every
         /// find() result — see find() for why the superset is mandatory.
         absl::flat_hash_set<FileID> partial_files;
@@ -344,12 +377,17 @@ class PostingsIndex {
     template <class Fn>
     void write_snapshot(Fn&& fn);
 
-    /// Removes postings[token_id][pos] by swap-pop: the vector's last entry
-    /// moves into the hole and its owner's recorded position is repaired in
-    /// one hash lookup, so a removal costs O(1) regardless of how many
-    /// files share the token. Caller must be inside write_snapshot.
+    /// Takes a file's postings out of the snapshot being written.
+    static void drop_file(Snapshot& snap, FileID file_id);
+
+    /// Removes recent.postings[token_id][pos] by swap-pop.
     static void erase_posting_at(Snapshot& snap, uint32_t token_id,
                                  uint32_t pos);
+
+    /// Moves the recent files into a new base, when they or the gone ones are
+    /// more than a quarter of it. So a generation is copied cheaply, and the
+    /// work of making a base is spread over the writes that asked for it.
+    static void fold_into_base(Snapshot& snap);
 
     static bool is_token_char(uint8_t b);
     static bool is_all_ascii(std::string_view s);
@@ -402,6 +440,7 @@ struct StoredRef {
     // Call-site argument count + 1, 4 bits: 0 = unknown/not-a-call,
     // 1..15 = min(count, 14) + 1. Decode via stored_arg_count().
     uint8_t arg_count_p1 : 4 {};
+    bool never_member{};  // see Reference::never_member
 
     static uint8_t encode_arg_count(uint8_t raw) {
         if (raw == 255) return 0;
@@ -470,6 +509,11 @@ class ReferenceTracker {
     ///     saved file), only those files' entries are replaced.
     void process_all_references();
 
+    /// The same after forgetting what each reference was bound to. A reference
+    /// keeps its binding otherwise, also when a file written since holds a
+    /// better match.
+    void rebind_all_references();
+
     /// Bindings recorded for `file_id` (empty when none). Read-side diagnostic
     /// view of the import graph. NOT safe against concurrent writers: it reads
     /// the graph without a lock or an RCU pin, so call it only when no index
@@ -517,8 +561,10 @@ class ReferenceTracker {
     /// CouplingAnalyzer's targets_of callback.
     std::vector<SymbolID> get_outgoing_target_symbols(SymbolID symbol_id) const;
     std::vector<SymbolID> get_caller_symbols(SymbolID symbol_id) const;
-    FunctionTreeNode build_function_tree(SymbolID symbol_id,
-                                         int max_depth) const;
+    /// `leave_out` names the symbols to keep out of the tree; may be empty.
+    FunctionTreeNode build_function_tree(
+        SymbolID symbol_id, int max_depth,
+        const std::function<bool(const EnhancedSymbol&)>& leave_out = {}) const;
 
     // -- Statistics -----------------------------------------------------------
 
@@ -544,6 +590,17 @@ class ReferenceTracker {
     /// of rebuilding the import graph from the queued files. For incremental
     /// batches such as MasterIndex::apply_file_changes.
     void set_staged_writes(bool enabled);
+
+    /// While on, remove_file leaves the reference counts to be made once,
+    /// when this is turned off: counting reads the whole index each time.
+    void set_counts_wait(bool on);
+
+    /// Takes over what `other` holds, sharing it, for an index whose files
+    /// carry the same ids; `path_of` gives their paths here. `other` must not
+    /// be written meanwhile. False when the paths could bind some reference
+    /// otherwise, so that rebind_all_references is due.
+    bool copy_from(const ReferenceTracker& other,
+                   const std::function<std::string(FileID)>& path_of);
 
     /// Applies parser-only metadata enrichment (complexity, signature, doc
     /// comment) to already-processed symbols. Replaces the old mutable
@@ -581,15 +638,14 @@ class ReferenceTracker {
         /// tombstones only live between a symbol removal and its file's
         /// next reindex. Use find_ref()/for_each_live_ref(), which skip
         /// tombstones and bounds-check.
-        absl::flat_hash_map<FileID, std::vector<StoredRef>> refs_by_file;
-        /// Append-only interned name pool for StoredRef::name_id. deque:
-        /// element addresses stable under append, copied whole on RCU
-        /// clone (the single writer keeps the tracker-side intern table
-        /// consistent with it). Never shrinks; vocabulary is bounded.
-        std::deque<std::string> ref_names;
-        absl::flat_hash_map<SymbolID, std::vector<uint64_t>> incoming_refs;
-        absl::flat_hash_map<SymbolID, std::vector<uint64_t>> outgoing_refs;
-        absl::flat_hash_map<FileID, std::vector<ScopeInfo>> scopes_by_file;
+        CowMap<FileID, std::vector<StoredRef>, 1> refs_by_file;
+        /// Append-only interned name pool for StoredRef::name_id (the single
+        /// writer keeps the tracker-side intern table consistent with it).
+        /// Never shrinks; vocabulary is bounded.
+        CowVector<std::string> ref_names;
+        CowMap<SymbolID, std::vector<uint64_t>> incoming_refs;
+        CowMap<SymbolID, std::vector<uint64_t>> outgoing_refs;
+        CowMap<FileID, std::vector<ScopeInfo>, 1> scopes_by_file;
         ReferenceStats stats{};
 
         /// Resolves a global ref id to its stored slot; nullptr when the
@@ -610,15 +666,8 @@ class ReferenceTracker {
         /// Count of live references (tombstones excluded).
         size_t live_ref_count() const;
 
-        /// Incoming-reference count EXCLUDING the symbol's own definition-site
-        /// self-reference. Extractors emit a `usage` reference at the
-        /// definition line whose source and target are the symbol itself, so
-        /// raw incoming_ref_count reports 1 for an uncalled method/function in
-        /// languages that emit it (Go methods, Python/JS/TS functions). The
-        /// per-hit `callers` field means real reference traffic, so this is
-        /// the accessor it must read. Recursion (a self-call on a line other
-        /// than the definition) still counts, and the definition self-ref
-        /// stays in the refs total and in incoming_ref_count.
+        /// Incoming references without those that the symbol makes to itself
+        /// on its own definition line. Recursion on another line counts.
         int caller_count(SymbolID symbol_id) const;
 
         /// Number of live Call references named `name` (bare, or a
@@ -658,8 +707,9 @@ class ReferenceTracker {
 
         /// One call site attributed (or attributable) to `name`. `caller` is
         /// the enclosing symbol the reference was extracted inside (0 = file
-        /// scope); `target` is the resolved definition for confirmed sites
-        /// and 0 for dynamic/unresolved ones.
+        /// scope); `target` is the resolved definition for confirmed sites,
+        /// the bodiless declaration for dynamic sites that resolve to one,
+        /// and 0 for the rest.
         struct CallSite {
             FileID file_id{};
             int line{};
@@ -686,13 +736,21 @@ class ReferenceTracker {
         /// Collects every live Call reference attributable to `name` (exact,
         /// or a qualified "Type.name" spelling for unresolved sites). Full
         /// ref scan; callers/inspect query paths only, never /search.
+        /// A bare `name` includes the C++ out-of-line definitions
+        /// ("Type::name").
         CallersResult collect_callers(std::string_view name) const;
+
+        /// find_symbols_by_name without the symbols no call can reach.
+        std::vector<SymbolHandle> find_callables_by_name(
+            std::string_view name) const;
 
         /// Number of live Call refs whose SOURCE is `symbol_id` that dispatch
         /// dynamically (unresolved + foreign_receiver): how many calls this
         /// function makes whose target is not statically known.
         int count_dynamic_calls_out(SymbolID symbol_id) const;
 
+        /// Symbols named `name`, then the C++ members defined out of line as
+        /// "Type::name".
         std::vector<SymbolHandle> find_symbols_by_name(
             std::string_view name) const;
         std::vector<Reference> get_symbol_references(
@@ -728,11 +786,18 @@ class ReferenceTracker {
     /// safe even after the explicit pin leaves scope.
     std::shared_ptr<const Snapshot> pin() const { return load_snapshot(); }
 
+    /// Function literals without a name in `outer`, in order of place, but not
+    /// those in a named function inside it. Their calls are calls of `outer`.
+    static std::vector<SymbolID> unnamed_functions_in(
+        const Snapshot& s, const EnhancedSymbol& outer);
+
   private:
     AtomicSharedPtr<const Snapshot> snapshot_;
     mutable std::mutex write_mu_;
     /// Non-null only inside a bulk window (guarded by write_mu_).
     std::shared_ptr<Snapshot> staging_;
+    bool counts_wait_{};  // see set_counts_wait; guarded by write_mu_
+    bool counts_due_{};
 
     std::shared_ptr<const Snapshot> load_snapshot() const;
     template <class Fn>
@@ -751,7 +816,7 @@ class ReferenceTracker {
     absl::flat_hash_map<std::pair<FileID, uint64_t>, SymbolID>
         reference_cache_;
     /// Writer-side intern table for Snapshot::ref_names (name -> pool id).
-    absl::flat_hash_map<std::string, uint32_t> ref_name_ids_;
+    CowMap<std::string, uint32_t> ref_name_ids_;
     absl::flat_hash_map<uint64_t, ScopeChainCacheEntry> scope_chain_cache_;  // hash-cons table
     const PathAttrRegistry* attr_registry_{&PathAttrRegistry::builtin()};
 
@@ -773,13 +838,19 @@ class ReferenceTracker {
         /// may name the defining file — matched against this stem.
         std::string stem;
     };
+    FileResolutionMeta resolution_meta(std::string_view path) const;
     absl::flat_hash_map<FileID, FileResolutionMeta> file_resolution_meta_;
-    // owner type -> field name -> bare field type (cross-file), for
-    // field-access receiver resolution (e.App.Method(): App is a field of
-    // e's type). Guarded by the snapshot write path.
-    absl::flat_hash_map<std::string,
-                        absl::flat_hash_map<std::string, std::string>>
-        field_types_;
+    /// The struct and class fields each file declares.
+    CowMap<FileID, std::vector<FieldType>> field_types_by_file_;
+    /// owner type -> field name -> bare field type, over all files, for
+    /// field-access receiver resolution (e.App.Method(): App is a field of
+    /// e's type). Null after a file's fields changed, until the next pass.
+    using FieldTypes =
+        absl::flat_hash_map<std::string,
+                            absl::flat_hash_map<std::string, std::string>>;
+    std::shared_ptr<const FieldTypes> field_types_;
+    void collect_field_types();
+    void bind_references(bool anew);
 
     SymbolID next_symbol_id_{1};
     uint64_t next_ref_id_{1};
@@ -800,6 +871,10 @@ class ReferenceTracker {
         const Symbol& symbol, std::span<const ScopeInfo> scopes);
 
 
+    /// Embedding a type in a Go struct declares a field in the same place; the
+    /// struct is what extends the type, not the field.
+    static SymbolID extending_type(const Snapshot& s, SymbolID at_location);
+
     SymbolID find_symbol_at_location(const Snapshot& s, FileID file_id,
                                      int line, int col) const;
     /// Interns a reference name into the snapshot pool (writer-side;
@@ -807,9 +882,15 @@ class ReferenceTracker {
     /// by the single-writer discipline of write_snapshot).
     uint32_t intern_ref_name(Snapshot& s, std::string_view name);
 
+    /// What each type extends, by the name's id, as far as the references are
+    /// bound.
+    using ExtendsByType = absl::flat_hash_map<SymbolID, std::vector<uint32_t>>;
+
     SymbolID resolve_reference_target(
         const Snapshot& s, const StoredRef& ref, FileID owner_fid,
-        std::string_view name, std::span<const SymbolID> file_symbol_ids);
+        std::string_view name,
+        std::span<const EnhancedSymbol* const> file_symbols,
+        const ExtendsByType& extends);
 
     void update_reference_stats(Snapshot& s);
     void update_reference_stats_for_symbol(Snapshot& s, SymbolID symbol_id);
@@ -819,7 +900,8 @@ class ReferenceTracker {
 
     FunctionTreeNode build_tree_node(
         const Snapshot& s, SymbolID symbol_id, int depth, int max_depth,
-        absl::flat_hash_map<SymbolID, bool>& visited) const;
+        const std::function<bool(const EnhancedSymbol&)>& leave_out,
+        absl::flat_hash_set<SymbolID>& visited) const;
 
     static uint64_t fnv1a_hash_name(std::string_view name);
 };

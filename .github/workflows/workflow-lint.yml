@@ -1,10 +1,11 @@
 name: workflow lint
 
-# actionlint over every workflow, with shellcheck over each run: block, so a broken step fails here in seconds instead of
-# after its job has waited its turn on a self-hosted runner. shellcheck findings of warning and above fail it. It always
-# runs (no path filter): it is the one check every change gets, the heavy workflows skip changes to .github/ and docs.
-# Both tools are pinned and their downloads checked against the sha256 their releases publish; actionlint skips shellcheck
-# silently when it cannot find one, so the job brings its own.
+# actionlint over every workflow, with shellcheck over each run: block, so that a broken step fails here in seconds and not
+# after its job has waited its turn (lci-cpp #23 waited three times 45 minutes for a quote error that failed in one second).
+# shellcheck findings of warning and above fail it. It has no path filter: the build and the benchmarks skip a change that
+# only touches .github/, so this is the check such a change gets.
+# Both tools are pinned, and their downloads checked against the sha256 their releases publish. actionlint skips shellcheck
+# without a word when it finds none, so the job brings its own.
 on:
   pull_request:
   push:
@@ -39,3 +40,12 @@ jobs:
           tar -xzf "$tools/al.tgz" -C "$tools" actionlint
           tar -xJf "$tools/sc.txz" -C "$tools" --strip-components=1 "shellcheck-${SHELLCHECK_VERSION}/shellcheck"
           "$tools/actionlint" -color -shellcheck "$tools/shellcheck"
+
+  # The scripts a workflow's verdict depends on.
+  scripts:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - name: Benchmark gate tests
+        run: python3 -m unittest discover -v -s tests/scripts

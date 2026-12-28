@@ -17,6 +17,7 @@
 #include <fstream>
 #include <memory>
 #include <string>
+#include <vector>
 
 namespace lci {
 namespace mcp {
@@ -85,7 +86,9 @@ class SearchCallersFixture : public ::testing::Test {
                    "\n"
                    "func (t *T) callerA() int { return t.target() }\n"
                    "\n"
-                   "func (t *T) callerB() int { return t.target() }\n");
+                   "func (t *T) callerB() int { return t.target() }\n"
+                   "\n"
+                   "func (t *T) login() int { return 2 }\n");
 
         Config config;
         config.project.root = temp_dir_.string();
@@ -140,6 +143,33 @@ class SearchCallersFixture : public ::testing::Test {
 TEST_F(SearchCallersFixture, UncalledMethodReportsZeroCallers) {
     // At HEAD the definition self-reference makes this report 1.
     EXPECT_EQ(search_callers("uncalled", "uncalled"), 0);
+}
+
+// By default the words of a pattern and their synonyms are searched too. Done
+// to a regular expression that finds every line one of its pieces matches
+// ("func" here); done to an inverted search it brings back the very lines to
+// leave out, since "login" does not hold "signin".
+TEST_F(SearchCallersFixture, ARegexOrInvertedPatternIsNotExpanded) {
+    auto lines = [&](const std::string& pattern, const std::string& flags) {
+        nlohmann::json params;
+        params["pattern"] = pattern;
+        params["flags"] = flags;
+        auto result = handle_search(params, *indexer_, search_engine_.get());
+        EXPECT_FALSE(result.is_error) << result.text;
+        std::vector<int> found;
+        auto json = nlohmann::json::parse(result.text);
+        for (const auto& group : json["results"]) {
+            for (const auto& hit : group["hits"]) {
+                found.push_back(hit["line"].get<int>());
+            }
+        }
+        std::sort(found.begin(), found.end());
+        return found;
+    };
+    EXPECT_EQ(lines("func .*uncalled", "rx"), std::vector<int>{5});
+    const auto others = lines("login", "iv");
+    EXPECT_FALSE(others.empty());
+    EXPECT_EQ(std::count(others.begin(), others.end(), 13), 0);
 }
 
 TEST_F(SearchCallersFixture, MethodWithTwoCallSitesReportsTwoCallers) {

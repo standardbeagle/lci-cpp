@@ -107,6 +107,8 @@ nlohmann::json side_effect_to_json(const SideEffectInfo& info,
     item["is_pure"] = info.is_pure;
     if (info.purity_score > 0.0) item["purity_score"] = info.purity_score;
 
+    if (!info.unknown_calls.empty()) item["unknown_calls"] = info.unknown_calls;
+
     auto local_cats = categories_to_strings(info.categories);
     if (!local_cats.empty()) item["local_categories"] = local_cats;
 
@@ -721,11 +723,13 @@ ToolResult side_effect_summary(SideEffectAnalyzer& analyzer,
     int with_io = 0;
     int with_throws = 0;
     int with_external = 0;
+    int with_unknown_calls = 0;
 
     for (const auto& [key, info] : analyzer.results()) {
         ++total;
         if (info.is_pure) {
             ++pure_count;
+            if (!info.unknown_calls.empty()) ++with_unknown_calls;
         } else {
             ++impure_count;
         }
@@ -760,6 +764,7 @@ ToolResult side_effect_summary(SideEffectAnalyzer& analyzer,
     nlohmann::json summary;
     summary["total_functions"] = total;
     summary["pure_functions"] = pure_count;
+    summary["pure_with_unknown_calls"] = with_unknown_calls;
     summary["impure_functions"] = impure_count;
     summary["purity_ratio"] =
         total > 0 ? static_cast<double>(pure_count) / total : 0.0;

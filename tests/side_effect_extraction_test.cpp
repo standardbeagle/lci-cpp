@@ -2721,4 +2721,185 @@ TEST_F(SideEffectExtraction, DroppedErrorDetailCutsOnUtf8Boundary) {
     EXPECT_EQ(dropped->detail, "`" + stmt.substr(0, 55) + "...`");
 }
 
+// A function written inside another had no result of its own, so the names of
+// its callees alone decided, and one that throws read as pure.
+TEST_F(SideEffectExtraction, NestedFunctionHasItsOwnEffects) {
+    constexpr std::string_view src =
+        "def outer():\n"
+        "    seen = []\n"
+        "    def fails():\n"
+        "        raise ValueError()\n"
+        "    def notes(x):\n"
+        "        seen = x\n"
+        "        return x\n"
+        "    def plain(x):\n"
+        "        y = x\n"
+        "        return y\n"
+        "    try:\n"
+        "        fails()\n"
+        "    except ValueError:\n"
+        "        pass\n";
+    const auto* fails = analyze(Language::Python, ".py", src, "fails");
+    ASSERT_NE(fails, nullptr);
+    EXPECT_EQ(fails->start_line, 3);
+    EXPECT_FALSE(fails->is_pure);
+    EXPECT_TRUE(fails->categories & side_effect::kThrow);
+
+    const auto* plain = analyze(Language::Python, ".py", src, "plain");
+    ASSERT_NE(plain, nullptr);
+    EXPECT_TRUE(plain->is_pure);
+
+    // The enclosing function keeps the effects of what is written inside it.
+    const auto* outer = analyze(Language::Python, ".py", src, "outer");
+    ASSERT_NE(outer, nullptr);
+    EXPECT_TRUE(outer->categories & side_effect::kThrow);
+    EXPECT_FALSE(outer->error_findings.empty());
+}
+
+TEST_F(SideEffectExtraction, NestedWriteIsToTheEnclosingFunction) {
+    constexpr std::string_view src =
+        "function outer() {\n"
+        "  let count = 0;\n"
+        "  function bump() { count = count + 1; }\n"
+        "  function risky() { try { bump(); } catch (e) {} }\n"
+        "  return bump;\n"
+        "}\n";
+    const auto* bump = analyze(Language::JavaScript, ".js", src, "bump");
+    ASSERT_NE(bump, nullptr);
+    EXPECT_TRUE(bump->categories & side_effect::kClosureWrite);
+    EXPECT_FALSE(bump->categories & side_effect::kGlobalWrite);
+
+    // One finding for the swallowed error, not one per enclosing function.
+    analyze(Language::JavaScript, ".js", src, "risky");
+    size_t findings = 0;
+    for (const auto& [key, info] : analyzer_->results()) {
+        findings += info.error_findings.size();
+    }
+    EXPECT_EQ(findings, 1u);
+}
+
+// Only the functions around a nested one lend it their names: not a sibling,
+// not a block of its own, and all of them, not just the outermost.
+TEST_F(SideEffectExtraction, NestedWriteKnowsOnlyTheFunctionsAroundIt) {
+    constexpr std::string_view src =
+        "let count = 0;\n"
+        "function outer() {\n"
+        "  function a() { let count = 1; return count; }\n"
+        "  function b() { count = 2; }\n"
+        "  function own(c) { count = 1; if (c) { let count = 2; } }\n"
+        "  function middle(p) {\n"
+        "    function inner() { p = 1; }\n"
+        "    return inner;\n"
+        "  }\n"
+        "}\n";
+    const auto writes = [&](std::string_view name) {
+        const auto* info =
+            analyze(Language::JavaScript, ".js", src, std::string(name));
+        return info == nullptr ? ~0u
+                               : info->categories & (side_effect::kGlobalWrite |
+                                                     side_effect::kClosureWrite);
+    };
+    EXPECT_EQ(writes("b"), side_effect::kGlobalWrite);
+    EXPECT_EQ(writes("own"), side_effect::kGlobalWrite);
+    EXPECT_EQ(writes("inner"), side_effect::kClosureWrite);
+}
+
+// The other way round: names of an inner function are none of the outer one.
+TEST_F(SideEffectExtraction, InnerNamesDoNotJudgeTheOuterFunction) {
+    constexpr std::string_view src =
+        "let count = 0;\n"
+        "function hides() {\n"
+        "  function a() { let count = 1; return count; }\n"
+        "  count = 2;\n"
+        "}\n"
+        "function outer() {\n"
+        "  function middle() {\n"
+        "    const inc = (x) => { x = x + 1; let y = 1; y = 2; return x; };\n"
+        "    return inc(1);\n"
+        "  }\n"
+        "  return middle;\n"
+        "}\n"
+        "function holds() {\n"
+        "  function hidden() {\n"
+        "    function a() { let count = 1; return count; }\n"
+        "    count = 2;\n"
+        "  }\n"
+        "}\n";
+    const auto writes = [&](std::string_view name) {
+        const auto* info =
+            analyze(Language::JavaScript, ".js", src, std::string(name));
+        return info == nullptr
+                   ? ~0u
+                   : info->categories &
+                         (side_effect::kGlobalWrite | side_effect::kParamWrite);
+    };
+    EXPECT_EQ(writes("hides"), side_effect::kGlobalWrite);
+    EXPECT_EQ(writes("hidden"), side_effect::kGlobalWrite);
+    EXPECT_EQ(writes("outer"), side_effect::kParamWrite);
+    EXPECT_EQ(writes("middle"), side_effect::kParamWrite);
+}
+
+TEST_F(SideEffectExtraction, AClosureThatReturnsAnErrorIsNotItsFunction) {
+    const auto* info = analyze(Language::Go, ".go",
+                               "package p\nfunc register() {\n"
+                               "\tcb := func() error { return nil }\n"
+                               "\t_ = cb\n}\n",
+                               "register");
+    ASSERT_NE(info, nullptr);
+    EXPECT_FALSE(info->error_handling.returns_error);
+}
+
+TEST_F(SideEffectExtraction, NestedGeneratorHasItsOwnEffects) {
+    const auto* gen = analyze(Language::JavaScript, ".js",
+                              "function outer() {\n"
+                              "  const gen = function*() { throw new Error(); };\n"
+                              "  return gen;\n"
+                              "}\n",
+                              "gen");
+    ASSERT_NE(gen, nullptr);
+    EXPECT_TRUE(gen->categories & side_effect::kThrow);
+}
+
+TEST_F(SideEffectExtraction, NestedFunctionCountsItsCatches) {
+    const auto* inner = analyze(Language::Python, ".py",
+                                "def outer():\n"
+                                "    def inner():\n"
+                                "        try:\n"
+                                "            raise ValueError()\n"
+                                "        except ValueError:\n"
+                                "            handle()\n"
+                                "    inner()\n",
+                                "inner");
+    ASSERT_NE(inner, nullptr);
+    EXPECT_EQ(inner->error_handling.throw_count, 1);
+    EXPECT_EQ(inner->error_handling.catch_count, 1);
+}
+
+TEST_F(SideEffectExtraction, ArrowFunctionIsPlacedWhereItsSymbolIs) {
+    const auto* info = analyze(Language::TypeScript, ".ts",
+                               "const check = (n: number): void => {\n"
+                               "  if (n < 0) throw new TypeError('n');\n"
+                               "};\n",
+                               "check");
+    ASSERT_NE(info, nullptr);
+    // Column 7 is that of `check`, where the symbol is, not of `(n: number)`.
+    EXPECT_EQ(analyzer_->results().find("test.ts", 1, 7), info);
+}
+
+TEST_F(SideEffectExtraction, OsFileCallsAreIo) {
+    const auto io = [this](std::string_view call) {
+        const std::string src =
+            "package p\nfunc f() { " + std::string(call) + " }\n";
+        const auto* info = analyze(Language::Go, ".go", src, "f");
+        return info != nullptr && (info->categories & side_effect::kIO) != 0;
+    };
+    EXPECT_TRUE(io("os.Create(name)"));
+    EXPECT_TRUE(io("os.Remove(name)"));
+    EXPECT_TRUE(io("os.Stat(name)"));
+    EXPECT_FALSE(io("os.Getenv(name)"));
+    EXPECT_FALSE(io("list.Remove(name)"));
+    EXPECT_FALSE(io("model.Create(name)"));
+    EXPECT_FALSE(io("Create(name)"));
+}
+
 }  // namespace lci

@@ -122,6 +122,13 @@ class ContextExtractor {
         int max_context_lines,
         std::string_view content = {}) const;
 
+    /// The window of extract() without blocks, for a match whose byte offset
+    /// is known. It reads only the lines it returns; counting lines from the
+    /// top for every match of a file is quadratic in the matches.
+    static SearchContext extract_lines_at(std::string_view content,
+                                          size_t match_offset, int match_line,
+                                          int num_lines);
+
   private:
     const FileContentStore& store_;
     int default_context_lines_;

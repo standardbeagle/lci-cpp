@@ -4,7 +4,7 @@
   "gopls_version": "golang.org/x/tools/gopls v0.23.0",
   "schema": "lci.comprehension.tool-surface.v1",
   "source": "live JSON-RPC tools/list from `lci mcp`",
-  "tool_count": 15,
+  "tool_count": 16,
   "tools": [
     {
       "answer": [
@@ -34,8 +34,12 @@
             "description": "Filter by symbol kinds (same as list_symbols)",
             "type": "string"
           },
+          "locals": {
+            "description": "Include variables and parameters inside functions (default: false; locals_left_out counts them)",
+            "type": "boolean"
+          },
           "max": {
-            "description": "Max symbols (default: 100)",
+            "description": "Max symbols (default: 100); has_more and more_hint say when some are left out",
             "type": "integer"
           },
           "path": {
@@ -735,6 +739,34 @@
       "oracle_output": "",
       "output_schema": null,
       "question": "Which Go source lines contain an @lci semantic annotation?"
+    },
+    {
+      "answer": [
+        "pb.RootCmd.AddCommand(cmd.NewSuperuserCommand(pb))",
+        "return pb.Execute()"
+      ],
+      "description": "Read functions by name instead of reading files: the whole code of each target as plain text under its file and lines, doc comment included. Use it in place of sed, cat or a file read when you know a name or a line. A target over max_lines answers with its head, an outline of the rest and the target that shows it.",
+      "input_schema": {
+        "properties": {
+          "max_lines": {
+            "description": "Most lines for one target (default: 200)",
+            "type": "integer"
+          },
+          "targets": {
+            "description": "REQUIRED: one or more, comma-separated: Name, Type.Name, path/File.cs:Name, or path/File.cs:120-180 (the functions those lines touch)",
+            "type": "string"
+          }
+        },
+        "required": [
+          "targets"
+        ],
+        "type": "object"
+      },
+      "name": "show",
+      "oracle_command": "sed -n '164,172p' pocketbase.go",
+      "oracle_output": "// Start starts the application, aka. registers the default system\n// commands (serve, superuser, version) and executes pb.RootCmd.\nfunc (pb *PocketBase) Start() error {\n\t// register system commands\n\tpb.RootCmd.AddCommand(cmd.NewSuperuserCommand(pb))\n\tpb.RootCmd.AddCommand(cmd.NewServeCommand(pb, !pb.hideStartBanner))\n\n\treturn pb.Execute()\n}",
+      "output_schema": null,
+      "question": "What is the whole body of PocketBase.Start?"
     },
     {
       "answer": [

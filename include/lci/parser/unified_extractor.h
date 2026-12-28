@@ -4,6 +4,7 @@
 #include <memory>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include <absl/container/flat_hash_map.h>
@@ -21,6 +22,7 @@
 // <tree_sitter/api.h> include as a conflicting declaration.
 extern "C" {
 struct TSNode;
+struct TSPoint;
 struct TSTree;
 }
 
@@ -137,6 +139,18 @@ class UnifiedExtractor {
     // Returns cached type or queries and caches it.
     std::string_view get_node_type(TSNode node);
 
+    /// The first child that is no attribute, annotation or decorator; null
+    /// when there is none.
+    TSNode first_declaring_child(TSNode node);
+
+    /// Where a declaration is placed: past the attributes in front of it, so
+    /// that `[Fact]` on a line of its own does not move the method up.
+    TSPoint declaration_start(TSNode node);
+
+    /// Where the symbol of a function is placed: `const f = () => 1` starts at
+    /// `f`. The facts about a function find its symbol by this place.
+    TSPoint function_start(TSNode node);
+
     // True when entering this node swaps in a fresh local type env (a
     // function/method definition in every language whose reference handler
     // clears local_var_types_). visit_node snapshots the enclosing env on
@@ -147,6 +161,9 @@ class UnifiedExtractor {
 
     // Returns true if the node type represents a function definition.
     static bool is_function_node(std::string_view node_type);
+
+    // Returns true if variables inside the node are local to it.
+    static bool is_local_owner_node(std::string_view node_type);
 
     // Returns true if the node type represents a loop construct.
     static bool is_loop_node(std::string_view node_type);
@@ -192,6 +209,8 @@ class UnifiedExtractor {
     /// scan_declared_visibility adjusted for Rust (no pub = private; mod
     /// tests = private test scaffolding).
     SymbolVisibility effective_visibility(TSNode node);
+    SymbolVisibility csharp_default_visibility(TSNode node);
+    bool is_abstract_method(TSNode node);
     /// Rust: item under `mod tests` or carrying #[cfg(test)].
     bool is_rust_test_scaffold(TSNode node);
     /// A function_definition directly in a class body (Python def in a
@@ -221,11 +240,19 @@ class UnifiedExtractor {
     void extract_kotlin_companion(TSNode node);
     void extract_struct(TSNode node);
     void extract_enum(TSNode node);
+    void add_enum_member(TSNode name_node);
     void extract_trait(TSNode node);
     void extract_impl(TSNode node);
     void extract_module(TSNode node);
     void extract_namespace(TSNode node);
     void extract_variable(TSNode node);
+    /// Adds one variable per name that a destructuring pattern declares.
+    void extract_pattern_variables(TSNode pattern);
+    /// The names that a pattern, or a list of targets, declares or assigns.
+    /// `a.b` and `a[0]` in it use `a` and are left out.
+    void pattern_names(TSNode pattern, int depth,
+                       std::vector<TSNode>& names);
+    void add_symbol(std::string_view name, SymbolType type, TSNode span);
     /// Python `name = value` at module or class-body level -> Variable.
     /// Function-local assignments are deliberately not indexed.
     void extract_python_assignment(TSNode node);
@@ -246,10 +273,14 @@ class UnifiedExtractor {
     void extract_constructor(TSNode node);
     void extract_property(TSNode node);
     void extract_field(TSNode node);
+    void extract_cpp_fields(TSNode node);
+    void extract_go_embedded_field(TSNode node);
 
     // --- Language-specific extraction (in parse_methods.cpp) ---
     // Java
     void extract_java_constructor(TSNode node);
+    /// Name of the C# type that `node` is declared in; empty outside one.
+    std::string_view enclosing_type_name(TSNode node);
     void extract_annotation_type(TSNode node);
     void extract_java_import(TSNode node);
     void extract_package_declaration(TSNode node);
@@ -258,6 +289,7 @@ class UnifiedExtractor {
     void extract_csharp_property(TSNode node);
     void extract_using_directive(TSNode node);
     void extract_delegate(TSNode node);
+    void extract_csharp_declarators(TSNode node, SymbolType type);
     void extract_event(TSNode node);
     void extract_csharp_field(TSNode node);
     // PHP
@@ -332,6 +364,20 @@ class UnifiedExtractor {
 
     // --- Side effect tracking (in unified_extractor_side_effects.cpp) ---
     void process_side_effect_node(TSNode node, std::string_view node_type);
+    void begin_inner_function(TSNode node, std::string_view node_type);
+    void begin_side_effects(TSNode node, std::string_view node_type,
+                            int enclosing_frame);
+    void analyze_nested_functions();
+    void walk_side_effects(TSNode node, int depth);
+
+    /// The guard and the branch that were in force before a node.
+    struct SideEffectArm {
+        bool guarded = false;
+        uint32_t branch_before = 0;
+    };
+    SideEffectArm enter_side_effect_arm(TSNode node,
+                                        std::string_view node_type);
+    void leave_side_effect_arm(const SideEffectArm& arm);
     // Registers the current function's parameters (and Go/method receiver) with
     // the side-effect sink so end_function can tell a param write from a global
     // write. Called once on entry to the outermost tracked function.
@@ -379,6 +425,10 @@ class UnifiedExtractor {
     std::vector<Import> imports_;
     std::vector<ScopeInfo> scopes_;
     std::vector<Reference> references_;
+    /// Where a declaration gives its own name: that names, it does not use.
+    absl::flat_hash_set<std::pair<int, int>> declared_names_;
+    /// The names that a Python `global` or `nonlocal` of this file gives.
+    absl::flat_hash_set<std::string> outer_names_;
     absl::flat_hash_map<PositionKey, DeclarationInfo, PositionKeyHash>
         declarations_;
     std::vector<std::pair<PositionKey, int>> complexity_;
@@ -401,14 +451,20 @@ class UnifiedExtractor {
     // far inside an 8 MiB stack at visit_node's frame size.
     static constexpr int kMaxVisitDepth = 512;
     int visit_depth_{};
+    // Open is_local_owner_node nodes: a variable found while it is above
+    // zero is local to a function.
+    int function_body_depth_{};
     bool depth_limit_hit_{};
 
     // Side-effect sink (optional). When set, the tree walk drives the
     // SideEffectAnalyzer per-function lifecycle. se_func_depth_ tracks function
     // nesting so effects in nested functions/closures are conservatively
     // attributed to the enclosing top-level function (the analyzer holds one
-    // function context at a time).
+    // function context at a time); nested_functions_ are those with a name,
+    // which get a result of their own afterwards, each with the analyzer's
+    // frame of names around it.
     SideEffectAnalyzer* side_effects_{};
+    std::vector<std::pair<TSNode, int>> nested_functions_;
     int se_func_depth_{};
     // Depth of enclosing cleanup-guard scopes (defer/finally/ensure/using/
     // with); >0 means calls here carry guarded release/acquire credit.
@@ -432,6 +488,11 @@ class UnifiedExtractor {
     // reference walk, so a linear vector scan made the walk O(refs^2) per
     // file; a hash set keeps each probe O(1). Cleared per file in init().
     absl::flat_hash_set<uintptr_t> handled_nodes_;
+
+    void note_declared_name(TSNode node, std::string_view node_type);
+    /// True when a `global` or `nonlocal` of the function around it names it.
+    bool named_outer_in_function(TSNode name) const;
+    void keep_one_reference_per_site();
 
     // Scope-based type resolution (SCIP base case): per-function map of local
     // identifier -> type name, built syntactically (receiver, typed params,

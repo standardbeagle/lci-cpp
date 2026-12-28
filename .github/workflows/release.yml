@@ -7,281 +7,34 @@ on:
   push:
     tags:
       - "v*"
+  # A trial: builds and tests all packages as version 0.0.0. Only a pushed tag
+  # publishes. A change to this file or to release-build.yml gets its trial at the
+  # merge (merge.yml), without macOS.
+  workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
-  # Linux + Windows build on the self-hosted runners ($0). macOS builds on a
-  # GitHub-hosted runner (only billed leg). Artifact retention trimmed 5 -> 2;
-  # these are consumed by the publish job in the same run.
-  build-linux:
-    runs-on: [self-hosted, linux, lci-linux]
-    timeout-minutes: 60
-    # Cap parallelism on the shared self-hosted runner — an uncapped 12-way
-    # compile spiked RAM and froze the WSL VM. cmake honors this with no number.
-    env:
-      CMAKE_BUILD_PARALLEL_LEVEL: "6"
-      CTEST_PARALLEL_LEVEL: "6"
-    name: build / lci-linux-amd64
-    steps:
-      - uses: actions/checkout@v4
-
-      # zip/unzip/curl/tar are required by bootstrap-vcpkg.sh; without zip it
-      # fails 'Could not find zip'. Install whatever is missing.
-      - name: Ensure build tools
-        run: |
-          need=""
-          command -v ninja  >/dev/null || need="$need ninja-build"
-          command -v gcc-13 >/dev/null || need="$need gcc-13"
-          command -v g++-13 >/dev/null || need="$need g++-13"
-          command -v zip      >/dev/null || need="$need zip"
-          command -v unzip    >/dev/null || need="$need unzip"
-          command -v curl     >/dev/null || need="$need curl"
-          command -v tar      >/dev/null || need="$need tar"
-          command -v rpmbuild >/dev/null || need="$need rpm"
-          # CPACK_DEBIAN_PACKAGE_SHLIBDEPS computes the .deb's Depends with this.
-          command -v dpkg-shlibdeps >/dev/null || need="$need dpkg-dev"
-          # Static tcmalloc_minimal (LCI_ENABLE_TCMALLOC, Linux default ON):
-          # without the archive the build downgrades to glibc malloc with a
-          # ~24% slower cold start — the release must not ship that way.
-          [ -e /usr/lib/x86_64-linux-gnu/libtcmalloc_minimal.a ] || need="$need libgoogle-perftools-dev"
-          if [ -n "$need" ]; then
-            sudo apt-get update
-            sudo apt-get install -y $need
-          fi
-
-      # run-vcpkg@v11 fatally errors ('pathspec vcpkg did not match') when a
-      # vcpkg checkout already exists in the workspace on a persistent
-      # self-hosted runner (it is not a git submodule). Remove it so the action
-      # clones the pinned commit fresh, matching the ephemeral-runner path.
-      - name: Clean stale vcpkg
-        run: rm -rf "${{ github.workspace }}/vcpkg"
-
-      - name: Set up vcpkg
-        uses: lukka/run-vcpkg@v11
-        with:
-          vcpkgGitCommitId: "f3e10653cc27d62a37a3763cd84b38bca07c6075"
-
-      - name: Configure
-        env:
-          CC: gcc-13
-          CXX: g++-13
-        run: |
-          cmake --preset release \
-            -G Ninja \
-            -DFETCHCONTENT_BASE_DIR=$PWD/.deps-release-gcc-13 \
-            -DLCI_VERSION="${GITHUB_REF_NAME#v}" \
-            -DCMAKE_TOOLCHAIN_FILE=$VCPKG_ROOT/scripts/buildsystems/vcpkg.cmake
-
-      - name: Build
-        run: cmake --build build/release --parallel
-
-      # Same gate as ci.yml's Linux leg: the full ctest preset (unit,
-      # integration goldens, soak), so a tag cannot ship a binary that only
-      # the unit suite has seen.
-      - name: Test (full ctest preset)
-        run: ctest --preset release --parallel "${CTEST_PARALLEL_LEVEL:-4}"
-
-      - name: Binary reports the tag's version
-        run: |
-          reported="$(./build/release/src/lci --version)"
-          echo "$reported"
-          [ "${reported##* }" = "${GITHUB_REF_NAME#v}" ]
-
-      - name: Package
-        run: |
-          cd build/release
-          cpack -G TGZ
-          cpack -G DEB
-          cpack -G RPM
-
-      - name: Upload artifacts
-        uses: actions/upload-artifact@v4
-        with:
-          name: lci-linux-amd64
-          path: |
-            build/release/lci-*.tar.gz
-            build/release/lci-*.deb
-            build/release/lci-*.rpm
-            build/release/src/lci
-          retention-days: 2
-
-      - name: Reclaim build space
-        if: always()
-        run: rm -rf build/release
-
-  # Windows — self-hosted (lci-windows). $0 billed. Ships a single TGZ
-  # (lci-<ver>-win64.tar.gz) — install.ps1 and updater::select_asset both match
-  # *win64*.tar.gz, and Windows 10+ ships tar.exe, so no ZIP generator is
-  # needed. Unit suite (lci_tests) gates the package, mirroring build-linux.
-  build-windows:
-    runs-on: [self-hosted, windows, lci-windows]
-    timeout-minutes: 75
-    # Cap parallelism on the shared self-hosted runner — see build-linux.
-    env:
-      CMAKE_BUILD_PARALLEL_LEVEL: "6"
-      CTEST_PARALLEL_LEVEL: "6"
-    name: build / lci-windows-amd64
-    steps:
-      - uses: actions/checkout@v4
-
-      # run-vcpkg@v11 fatally errors when a vcpkg checkout already exists in the
-      # workspace on a persistent self-hosted runner; remove it so the action
-      # clones the pinned commit fresh.
-      - name: Clean stale vcpkg
-        run: if (Test-Path "${{ github.workspace }}/vcpkg") { Remove-Item -Recurse -Force "${{ github.workspace }}/vcpkg" }
-
-      - name: Set up vcpkg
-        uses: lukka/run-vcpkg@v11
-        with:
-          vcpkgGitCommitId: "f3e10653cc27d62a37a3763cd84b38bca07c6075"
-
-      # x64-windows-static-md links the vcpkg deps (abseil, re2, xxhash, ...)
-      # statically INTO lci.exe while keeping the dynamic CRT (/MD) that the
-      # project and its FetchContent deps already use. Without this the default
-      # x64-windows triplet builds those deps as DLLs that the CPack TGZ does
-      # not bundle, so the shipped binary fails to load on any machine without
-      # them (the libprofiler.so.0 failure's Windows analogue). Keep this in
-      # lockstep with the ci.yml windows leg so the unit gate exercises the same
-      # linkage that ships.
-      - name: Configure
-        run: |
-          cmake --preset release `
-            "-DFETCHCONTENT_BASE_DIR=$PWD/.deps-msvc" `
-            -DVCPKG_TARGET_TRIPLET=x64-windows-static-md `
-            "-DLCI_VERSION=$($env:GITHUB_REF_NAME -replace '^v','')" `
-            -DCMAKE_TOOLCHAIN_FILE="$env:VCPKG_ROOT/scripts/buildsystems/vcpkg.cmake"
-
-      - name: Build
-        run: cmake --build build/release --parallel --config Release
-
-      # Full unit suite. The seven Unix-socket / POSIX-path suites once excluded
-      # here (followups #4) are re-enabled: the socket fixtures take a
-      # platform-correct address (tests/helpers/test_socket.h) and report_to_json
-      # path normalization is now separator-independent (git/serialize.cpp).
-      - name: Test (unit suite)
-        timeout-minutes: 20
-        run: |
-          & build/release/tests/Release/lci_tests.exe
-          if ($LASTEXITCODE -ne 0) { throw "lci_tests failed ($LASTEXITCODE)" }
-
-      - name: Binary reports the tag's version
-        run: |
-          $exe = Get-ChildItem -Path build/release -Recurse -Filter lci.exe |
-                 Where-Object { $_.FullName -notmatch 'CMakeFiles' } |
-                 Select-Object -First 1
-          if (-not $exe) { throw "lci.exe not found under build/release" }
-          $reported = & $exe.FullName --version
-          Write-Output $reported
-          $expected = $env:GITHUB_REF_NAME -replace '^v',''
-          if (($reported -split ' ')[-1] -ne $expected) { throw "reported '$reported', tag is $expected" }
-
-      # Use CMake's cpack explicitly. Chocolatey ships its own cpack.exe
-      # (a NuGet packer) that shadows CMake's on the runner PATH; a bare
-      # `cpack` resolves to it and fails with "not found or not a .nuspec
-      # file. 'TGZ'". Resolve cpack next to the cmake on PATH instead.
-      - name: Package
-        run: |
-          $cpack = Join-Path (Split-Path (Get-Command cmake).Source) "cpack.exe"
-          cd build/release
-          & $cpack -G TGZ -C Release
-          if ($LASTEXITCODE -ne 0) { throw "cpack failed ($LASTEXITCODE)" }
-
-      - name: Upload artifacts
-        uses: actions/upload-artifact@v4
-        with:
-          name: lci-windows-amd64
-          path: build/release/lci-*.tar.gz
-          retention-days: 2
-
-      # A daemon a test left running holds its lci.exe open, which would fail
-      # the removal below. Only lci.exe from this workspace's build tree is
-      # stopped: the host may run other copies.
-      - name: Stop this build's daemons
-        if: always()
-        run: |
-          $tree = [IO.Path]::GetFullPath('build/release') + '\'
-          Get-Process lci -ErrorAction SilentlyContinue |
-            Where-Object { $_.Path -and $_.Path.StartsWith($tree, [StringComparison]::OrdinalIgnoreCase) } |
-            Stop-Process -Force
-
-      - name: Reclaim build space
-        if: always()
-        run: if (Test-Path build/release) { Remove-Item -Recurse -Force build/release }
-
-  # macOS — GitHub-hosted (the only billed leg). Native arm64 (macos-latest is
-  # Apple Silicon); ships lci-<ver>-Darwin.tar.gz, which install.sh's Darwin
-  # branch and updater::select_asset both match. x86_64 macs are not served by
-  # this artifact (universal binary is a tracked follow-up).
-  build-macos:
-    runs-on: macos-latest
-    timeout-minutes: 70
-    name: build / lci-darwin-arm64
-    env:
-      VCPKG_BINARY_SOURCES: "clear;x-gha,readwrite"
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Export GitHub Actions cache variables
-        uses: actions/github-script@v7
-        with:
-          script: |
-            core.exportVariable('ACTIONS_CACHE_URL', process.env.ACTIONS_CACHE_URL || '');
-            core.exportVariable('ACTIONS_RUNTIME_TOKEN', process.env.ACTIONS_RUNTIME_TOKEN || '');
-
-      - name: Set up vcpkg
-        uses: lukka/run-vcpkg@v11
-        with:
-          vcpkgGitCommitId: "f3e10653cc27d62a37a3763cd84b38bca07c6075"
-
-      - name: Install tools
-        run: brew install ninja
-
-      - name: Configure
-        run: |
-          cmake --preset release \
-            -G Ninja \
-            -DFETCHCONTENT_BASE_DIR=$PWD/.deps-ninja \
-            -DLCI_VERSION="${GITHUB_REF_NAME#v}" \
-            -DCMAKE_TOOLCHAIN_FILE=$VCPKG_ROOT/scripts/buildsystems/vcpkg.cmake
-
-      - name: Build
-        run: cmake --build build/release --parallel
-
-      # FSEvents teardown abort fixed by patch-efsw.cmake (drains+releases the
-      # dispatch queue on teardown).
-      - name: Test (unit suite)
-        run: ./build/release/tests/lci_tests
-
-      - name: Binary reports the tag's version
-        run: |
-          reported="$(./build/release/src/lci --version)"
-          echo "$reported"
-          [ "${reported##* }" = "${GITHUB_REF_NAME#v}" ]
-
-      - name: Package
-        run: |
-          cd build/release
-          cpack -G TGZ
-
-      - name: Upload artifacts
-        uses: actions/upload-artifact@v4
-        with:
-          name: lci-darwin-arm64
-          path: build/release/lci-*.tar.gz
-          retention-days: 2
-
-      - name: Reclaim build space
-        if: always()
-        run: rm -rf build/release
+  build:
+    uses: ./.github/workflows/release-build.yml
+    with:
+      tag: ${{ github.event_name == 'push' && github.ref_name || 'v0.0.0' }}
 
   release:
-    needs: [build-linux, build-windows, build-macos]
-    runs-on: [self-hosted, linux, lci-linux]
+    needs: build
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
     timeout-minutes: 30
     name: publish
+    permissions:
+      contents: write
     steps:
+      - name: Only on GitHub's machines
+        if: runner.environment != 'github-hosted'
+        run: |
+          echo "::error::A job that can publish runs on GitHub's machines only."
+          exit 1
       - uses: actions/checkout@v4
 
       - name: Download all artifacts

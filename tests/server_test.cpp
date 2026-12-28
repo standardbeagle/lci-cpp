@@ -1,20 +1,25 @@
 #include <gtest/gtest.h>
 
 #include <lci/config.h>
+#include <lci/core/subprocess.h>
 #include <lci/indexing/master_index.h>
 #include <lci/mcp/runtime.h>
 #include <lci/search/search_engine.h>
+#include <lci/server/client.h>
 #include <lci/server/server.h>
 #include <lci/server/request_decode.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cctype>
 #include <chrono>
 #include <cstring>
 #include <functional>
 #include <future>
+#include <mutex>
 #include <filesystem>
 #include <fstream>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <thread>
@@ -23,6 +28,8 @@
 #include <httplib.h>
 #include <nlohmann/json.hpp>
 
+#include "lci_binary.h"
+#include "portable_env.h"
 #include "test_socket.h"
 #include "unique_temp.h"
 
@@ -478,6 +485,43 @@ TEST(ServerLifecycleTest, ConcurrentStartAndShutdownAreSerialized) {
     EXPECT_FALSE(server.is_running());
 }
 
+TEST(ServerLifecycleTest, EnginePublishedDuringShutdownLeavesNoWatcher) {
+    // `lci mcp` publishes its engine from the warmup thread, and a client
+    // that hangs up early has the transport thread in shutdown() then. The
+    // publish starts the watch path, so the two met on an unguarded pointer
+    // (TSan caught it), and a publish that came last left a watcher running
+    // on a server that had shut down.
+    TempDir tmp;
+    tmp.write_file("main.go", "package main\nfunc Add() {}\n");
+    Config config;
+    config.project.root = tmp.path().string();
+    config.index.watch_mode = true;
+    MasterIndex indexer(config);
+    indexer.index_directory(config.project.root);
+    SearchEngine engine(indexer);
+    IndexServer server(config, indexer, nullptr);
+    server.set_socket_path(test::next_test_server_address());
+
+    for (int i = 0; i < 5; ++i) {
+        ASSERT_TRUE(server.start());
+        std::thread warmup([&] { server.set_search_engine(&engine); });
+        EXPECT_TRUE(server.shutdown());
+        warmup.join();
+        EXPECT_FALSE(server.is_watching()) << "round " << i;
+        server.set_search_engine(nullptr);
+    }
+
+    // The order the loop may never draw: the publish strictly last.
+    server.set_search_engine(&engine);
+    EXPECT_FALSE(server.is_watching());
+
+    // A restart opens the watch path again.
+    ASSERT_TRUE(server.start());
+    EXPECT_TRUE(server.is_watching());
+    EXPECT_TRUE(server.shutdown());
+    EXPECT_FALSE(server.is_watching());
+}
+
 #ifdef _WIN32
 TEST(ServerLifecycleFailureTest, MalformedPortReturnsFalse) {
     TempDir tmp;
@@ -897,6 +941,68 @@ TEST_F(ServerTest, SearchEndpoint) {
 // Rich asserts on the search result row shape: every documented field
 // must be present, typed, and (where applicable) populated.
 
+// A source file need not be UTF-8. A reply that quotes such a line used to
+// fail whole, with a 500 and no body.
+class NonUtf8SourceTest : public ServerTest {
+  protected:
+    void SetUp() override {
+        // Latin-1: 0xE9 is e-acute, and starts no valid UTF-8 sequence here.
+        tmp_.write_file("legacy.go",
+                        "package main\n"
+                        "// caf\xE9 counter\n"
+                        "func LegacyCount(a int) int { // r\xE9sum\xE9\n"
+                        "    return a\n"
+                        "}\n"
+                        "func UseIt() int { return LegacyCount(1) }\n");
+        ServerTest::SetUp();
+    }
+
+    nlohmann::json expect_ok(const std::string& path,
+                             const nlohmann::json& body) {
+        auto cli = make_client();
+        auto res = cli.Post(path, body.dump(), "application/json");
+        if (!res) {
+            ADD_FAILURE() << path << " gave no response";
+            return {};
+        }
+        EXPECT_EQ(res->status, 200) << path << ": " << res->body;
+        return nlohmann::json::parse(res->body, nullptr, false);
+    }
+};
+
+TEST_F(NonUtf8SourceTest, SearchAnswersWhenAHitLineIsNotUtf8) {
+    auto j = expect_ok("/search", {{"pattern", "counter"}});
+    ASSERT_TRUE(j.is_object());
+    ASSERT_EQ(j["results"].size(), 1u);
+    EXPECT_EQ(j["results"][0]["line"], 2);
+}
+
+TEST_F(NonUtf8SourceTest, SearchAnswersWhenOnlyTheContextIsNotUtf8) {
+    auto j = expect_ok("/search",
+                       {{"pattern", "return a"}, {"max_context_lines", 5}});
+    ASSERT_TRUE(j.is_object());
+    EXPECT_FALSE(j["results"].empty());
+}
+
+TEST_F(NonUtf8SourceTest, DefinitionReferencesAndInspectAnswer) {
+    auto defs = expect_ok("/definition", {{"pattern", "LegacyCount"}});
+    ASSERT_TRUE(defs.is_object());
+    ASSERT_EQ(defs["definitions"].size(), 1u);
+    // The declaration line itself, with the bad bytes replaced.
+    EXPECT_NE(defs["definitions"][0]["signature"].get<std::string>().find(
+                  "r\xEF\xBF\xBDsum\xEF\xBF\xBD"),
+              std::string::npos);
+
+    auto refs = expect_ok("/references", {{"pattern", "LegacyCount"}});
+    ASSERT_TRUE(refs.is_object());
+    EXPECT_GE(refs["references"].size(), 2u);
+
+    auto inspected = expect_ok("/inspect-symbol", {{"name", "LegacyCount"},
+                                                   {"include", "all"}});
+    ASSERT_TRUE(inspected.is_object());
+    EXPECT_EQ(inspected["count"], 1);
+}
+
 TEST_F(ServerTest, SearchResultRowHasRequiredFields) {
     auto j = post("/search", {{"pattern", "Add"}});
     ASSERT_TRUE(j.contains("results"));
@@ -1221,6 +1327,32 @@ TEST_F(ServerTest, ListSymbolsEndpoint) {
     }
 }
 
+TEST_F(ServerTest, AReferenceIsTheWholeNameNotAPartOfAnother) {
+    const auto whole = post("/references", {{"pattern", "Add"}});
+    ASSERT_FALSE(whole["references"].empty());
+    // `Ad` is a part of `Add` and names nothing here.
+    const auto part = post("/references", {{"pattern", "Ad"}});
+    EXPECT_TRUE(part["references"].empty()) << part.dump();
+}
+
+TEST_F(ServerTest, AnUnknownKindIsAnErrorNotEveryKind) {
+    const std::vector<std::pair<std::string, nlohmann::json>> requests = {
+        {"/list-symbols", {{"kind", "propperty"}}},
+        {"/browse-file", {{"file", "main.go"}, {"kind", "propperty"}}},
+        {"/inspect-symbol", {{"name", "Add"}, {"type", "propperty"}}}};
+    for (const auto& [path, body] : requests) {
+        const auto j = post(path, body);
+        EXPECT_FALSE(j.contains("symbols")) << path;
+        EXPECT_NE(j.value("error", "").find("propperty"), std::string::npos)
+            << path << j.dump();
+    }
+    const auto properties = post("/list-symbols", {{"kind", "property"}});
+    ASSERT_TRUE(properties.contains("symbols")) << properties.dump();
+    for (const auto& s : properties["symbols"]) {
+        EXPECT_EQ(s["type"], "property");
+    }
+}
+
 TEST_F(ServerTest, ListSymbolsWithFilters) {
     auto j = post("/list-symbols", {
         {"kind", "function"},
@@ -1402,6 +1534,19 @@ TEST_F(ServerAmbiguousBrowseTest, BasenamePicksSmallestPathAndListsTheRest) {
     EXPECT_FALSE(exact.contains("ambiguous")) << exact.dump();
 }
 
+TEST_F(ServerTest, ShowEndpoint) {
+    auto j = post("/show", {{"targets", {"Add", "NoSuchName"}}});
+    EXPECT_NE(j["text"].get<std::string>().find("func Add("),
+              std::string::npos)
+        << j;
+    EXPECT_EQ(j["not_found"], nlohmann::json({"NoSuchName"}));
+    for (const nlohmann::json& bad :
+         {nlohmann::json{{"targets", "Add"}}, nlohmann::json::object(),
+          nlohmann::json{{"targets", {"Add"}}, {"max_lines", 0}}}) {
+        EXPECT_TRUE(post("/show", bad).contains("error")) << bad;
+    }
+}
+
 TEST_F(ServerTest, BrowseFileWithStats) {
     auto j = post("/browse-file", {
         {"file", "main.go"},
@@ -1541,6 +1686,57 @@ TEST_F(ServerTest, TreeOptionsBlockShape) {
     EXPECT_EQ(opts["exclude_pattern"].get<std::string>(), "");
 
     EXPECT_GE(tree["total_nodes"].get<int>(), 0);
+}
+
+TEST_F(ServerTest, TreeNamesTheCallsItDoesNotShow) {
+    TempDir tmp;
+    tmp.write_file("a.go",
+                   "package a\n\nfunc Top(x Unknown) {\n\tLeft()\n\tRight()\n"
+                   "\tx.Hidden()\n}\n\nfunc Left() { Shared() }\n\n"
+                   "func Right() { Shared() }\n\nfunc Shared() { Deep() }\n\n"
+                   "func Deep() {}\n");
+    tmp.write_file("b/b.go", "package b\n\nfunc Top() {}\n");
+    Config config;
+    config.project.root = tmp.path().string();
+    MasterIndex indexer(config);
+    indexer.index_directory(config.project.root);
+    SearchEngine engine(indexer);
+    IndexServer server(config, indexer, &engine);
+    server.set_socket_path(test::next_test_server_address());
+    ASSERT_TRUE(server.start());
+    Client client(server.socket_path());
+    const auto tree = [&](int depth, const std::string& exclude) {
+        TreeRequest req;
+        req.function_name = "Top";
+        req.max_depth = depth;
+        req.exclude = exclude;
+        std::string err;
+        auto got = client.get_tree(req, err);
+        EXPECT_TRUE(got.has_value()) << err;
+        return got ? (*got)["tree"] : nlohmann::json();
+    };
+
+    const auto full = tree(5, "");
+    EXPECT_EQ(full["root"]["unplaced_calls"], nlohmann::json({"Unknown.Hidden"}))
+        << full.dump(2);
+    ASSERT_EQ(full["root"]["children"].size(), 2u);
+    EXPECT_EQ(full["root"]["children"][1]["shown_elsewhere"],
+              nlohmann::json({"Shared"}));
+    EXPECT_EQ(full["other_definitions"], nlohmann::json({"b/b.go:3"}));
+
+    EXPECT_EQ(tree(1, "")["root"]["children"][0]["below_max_depth"],
+              nlohmann::json({"Shared"}));
+    const auto cut = tree(5, "^a\\.go$");
+    EXPECT_TRUE(cut["root"]["children"].empty());
+    EXPECT_EQ(cut["root"]["excluded"], nlohmann::json({"Left", "Right"}));
+
+    TreeRequest bad;
+    bad.function_name = "Top";
+    bad.exclude = "(";
+    std::string err;
+    EXPECT_FALSE(client.get_tree(bad, err).has_value());
+    EXPECT_NE(err.find("exclude"), std::string::npos) << err;
+    server.shutdown();
 }
 
 TEST_F(ServerTest, TreeFunctionNotFoundReturnsError) {
@@ -1993,9 +2189,313 @@ TEST(ServerRegistryTest, DeadEntryIsNotReportedAndIsRemoved) {
 
     auto still = list_server_instances(reg);
     EXPECT_EQ(still.size(), 1u) << "unreachable server must not be listed";
+
+    // The live server scans the registry too, once, as it starts. On Windows
+    // nobody can delete a file while that scan reads it, so one of our scans
+    // may leave the entry to the next one.
+    const auto deadline =
+        std::chrono::steady_clock::now() + std::chrono::seconds(20);
+    while (std::filesystem::exists(dead) &&
+           std::chrono::steady_clock::now() < deadline) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        list_server_instances(reg);
+    }
     EXPECT_FALSE(std::filesystem::exists(dead))
         << "its registry entry must be reaped";
 }
+
+TEST(ServerRegistryTest, DeadEntryAnotherScanIsReadingGoesWithTheNextScan) {
+    TempDir registry;
+    const std::string reg = registry.path().string();
+    ReaperServer live(/*idle_timeout_sec=*/0, reg, /*max_instances=*/0);
+    ASSERT_TRUE(live.server().start());
+    auto found = list_server_instances(reg);
+    ASSERT_EQ(found.size(), 1u);
+    const std::string fname =
+        std::filesystem::path(found[0].entry_path).filename().string();
+    const auto dead =
+        registry.path() /
+        (fname.substr(0, fname.rfind('-') + 1) + "deadbeef.json");
+    std::ofstream(dead) << nlohmann::json{
+        {"pid", 999999},
+        {"address", (registry.path() / "gone.sock").string()},
+        {"root", "/nonexistent"}}.dump();
+
+    {
+        std::ifstream reader(dead);
+        ASSERT_TRUE(reader.is_open());
+        EXPECT_EQ(list_server_instances(reg).size(), 1u);
+#ifdef _WIN32
+        EXPECT_TRUE(std::filesystem::exists(dead))
+            << "Windows deleted a file that is open for reading";
+#endif
+    }
+    EXPECT_EQ(list_server_instances(reg).size(), 1u);
+    EXPECT_FALSE(std::filesystem::exists(dead));
+}
+
+// A server asked to stop answers nothing from the moment its listener stops, and
+// holds its address until its owner has torn it down. These tests own the server,
+// so they decide when that is.
+
+TEST(ServerExitTest, SilenceIsNotTheEnd) {
+    using Clock = std::chrono::steady_clock;
+    TempDir registry;
+    const std::string reg = registry.path().string();
+    ReaperServer owner(/*idle_timeout_sec=*/0, reg, /*max_instances=*/0);
+    ASSERT_TRUE(owner.server().start());
+    const auto found = list_server_instances(reg);
+    ASSERT_EQ(found.size(), 1u);
+    const auto shortly = std::chrono::milliseconds(200);
+    EXPECT_FALSE(wait_for_server_exit(found[0], Clock::now(), shortly))
+        << "it serves";
+
+    Client client(owner.address());
+    std::string err;
+    ASSERT_TRUE(client.shutdown(false, err)) << err;
+    ASSERT_TRUE(wait_until([&] { return !client.is_server_running(); },
+                           std::chrono::milliseconds(10000)));
+    EXPECT_FALSE(wait_for_server_exit(found[0], Clock::now(), shortly))
+        << "it still holds its address";
+
+    owner.server().shutdown();
+    EXPECT_TRUE(wait_for_server_exit(found[0], Clock::now()));
+}
+
+TEST(ServerExitTest, RegistryEntryIsFoundByAddress) {
+    TempDir registry;
+    const std::string reg = registry.path().string();
+    ReaperServer owner(/*idle_timeout_sec=*/0, reg, /*max_instances=*/0);
+    const auto unknown = registered_instance(reg, owner.address());
+    EXPECT_EQ(unknown.address, owner.address());
+    EXPECT_EQ(unknown.pid, 0u);
+    EXPECT_TRUE(unknown.entry_path.empty());
+
+    ASSERT_TRUE(owner.server().start());
+    const auto listed = list_server_instances(reg);
+    ASSERT_EQ(listed.size(), 1u);
+    const auto found = registered_instance(reg, owner.address());
+    EXPECT_EQ(found.address, listed[0].address);
+    EXPECT_EQ(found.pid, listed[0].pid);
+    EXPECT_EQ(found.root, listed[0].root);
+    EXPECT_EQ(found.entry_path, listed[0].entry_path);
+}
+
+TEST(ServerExitTest, RestartAfterAnUnfinishedBuildBuildsAgain) {
+    TempDir tmp;
+    tmp.write_file("a.go", "package main\n\nfunc Again() {}\n");
+    Config config;
+    config.project.root = tmp.path().string();
+    IndexServer server(config);
+    server.set_socket_path(test::next_test_server_address());
+    ::setenv("LCI_DEBUG_INDEX_DELAY_MS", "3000", 1);
+    ASSERT_TRUE(server.start());
+    ::unsetenv("LCI_DEBUG_INDEX_DELAY_MS");
+    server.shutdown();
+    ASSERT_FALSE(server.is_ready());
+
+    ASSERT_TRUE(server.start());
+    const auto deadline =
+        std::chrono::steady_clock::now() + std::chrono::seconds(10);
+    while (!server.is_ready() && std::chrono::steady_clock::now() < deadline) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    EXPECT_TRUE(server.is_ready()) << server.index_error();
+    server.shutdown();
+}
+
+TEST(ServerExitTest, SuccessorOnTheAddressIsNotTheOldServer) {
+    TempDir registry;
+    const std::string reg = registry.path().string();
+    ReaperServer owner(/*idle_timeout_sec=*/0, reg, /*max_instances=*/0);
+    ASSERT_TRUE(owner.server().start());
+    const auto found = list_server_instances(reg);
+    ASSERT_EQ(found.size(), 1u);
+
+    // The first look finds the successor, which is up for a while already.
+    const auto asked = std::chrono::steady_clock::now();
+    std::this_thread::sleep_for(std::chrono::milliseconds(500));
+    owner.server().shutdown();
+    ASSERT_TRUE(owner.server().start());
+    std::this_thread::sleep_for(std::chrono::milliseconds(200));
+    EXPECT_TRUE(wait_for_server_exit(found[0], asked));
+    EXPECT_TRUE(owner.server().is_running());
+}
+
+TEST(ServerExitTest, StatusAndDebugDoNotReportTheServerOfAnotherRoot) {
+    const auto lci_bin = test::lci_binary_path();
+    ASSERT_TRUE(std::filesystem::exists(lci_bin)) << lci_bin;
+    TempDir served;
+    TempDir wanted;
+    served.write_file("a.go", "package main\n");
+    wanted.write_file("b.go", "package main\n");
+    const std::string wanted_root =
+        std::filesystem::canonical(wanted.path()).string();
+    Config config;
+    config.project.root = std::filesystem::canonical(served.path()).string();
+    MasterIndex indexer(config);
+    SearchEngine engine(indexer);
+    IndexServer server(config, indexer, &engine);
+    server.set_socket_path(get_socket_path_for_root(wanted_root));
+    ASSERT_TRUE(server.start());
+
+    std::string out;
+    EXPECT_TRUE(subprocess::run_capture(
+        {lci_bin.string(), "status", "-r", wanted_root}, "", out));
+    EXPECT_EQ(out.substr(0, out.find_first_of("\r\n")), "Status: not running");
+    EXPECT_EQ(out.find("Root"), std::string::npos) << out;
+    EXPECT_FALSE(subprocess::run_capture(
+        {lci_bin.string(), "debug", "info", "-r", wanted_root}, "", out));
+    EXPECT_NE(out.find("server not running"), std::string::npos) << out;
+    EXPECT_EQ(out.find("Root Path"), std::string::npos) << out;
+    server.shutdown();
+}
+
+#ifndef _WIN32  // there the pid of the entry would be this test's own
+TEST(ServerExitTest, ShutdownCommandReturnsWhenTheServerIsGone) {
+    const auto lci_bin = test::lci_binary_path();
+    ASSERT_TRUE(std::filesystem::exists(lci_bin)) << lci_bin;
+    TempDir tmp;
+    tmp.write_file("a.go", "package main\n");
+    Config config;
+    config.project.root = std::filesystem::canonical(tmp.path()).string();
+    MasterIndex indexer(config);
+    SearchEngine engine(indexer);
+    IndexServer server(config, indexer, &engine);
+    server.set_socket_path(get_socket_path_for_root(config.project.root));
+    ASSERT_TRUE(server.start());
+
+    std::atomic<bool> tearing_down{false};
+    std::thread owner([&] {
+        EXPECT_TRUE(wait_until([&] { return !server.is_running(); },
+                               std::chrono::milliseconds(20000)));
+        // A teardown that takes its time: it ends a running index build.
+        std::this_thread::sleep_for(std::chrono::milliseconds(1500));
+        tearing_down.store(true, std::memory_order_release);
+        server.shutdown();
+    });
+    std::string out;
+    const bool ok = subprocess::run_capture(
+        {lci_bin.string(), "shutdown", "-r", config.project.root}, "", out);
+    const bool after = tearing_down.load(std::memory_order_acquire);
+    owner.join();
+    EXPECT_TRUE(ok) << out;
+    EXPECT_TRUE(after) << "said \"" << out
+                       << "\" while the server still held its address";
+}
+#endif
+
+// Two roots can share an address (on Windows it is one of 1,000 ports). Here the
+// server of one root sits on the address of another, which has no server.
+TEST(ServerExitTest, ShutdownCommandLeavesTheServerOfAnotherRoot) {
+    const auto lci_bin = test::lci_binary_path();
+    ASSERT_TRUE(std::filesystem::exists(lci_bin)) << lci_bin;
+    TempDir served;
+    TempDir wanted;
+    served.write_file("a.go", "package main\n");
+    wanted.write_file("b.go", "package main\n");
+    const std::string wanted_root =
+        std::filesystem::canonical(wanted.path()).string();
+    Config config;
+    config.project.root = std::filesystem::canonical(served.path()).string();
+    MasterIndex indexer(config);
+    SearchEngine engine(indexer);
+    IndexServer server(config, indexer, &engine);
+    const std::string address = get_socket_path_for_root(wanted_root);
+    server.set_socket_path(address);
+    ASSERT_TRUE(server.start());
+
+    ::testing::internal::CaptureStderr();
+    const int code = subprocess::run_status(
+        {lci_bin.string(), "shutdown", "-r", wanted_root});
+    const std::string out = ::testing::internal::GetCapturedStderr();
+    EXPECT_EQ(code, 1) << out;
+#ifndef _WIN32  // there a child does not write to the captured stderr
+    EXPECT_NE(out.find("serves " + config.project.root), std::string::npos)
+        << out;
+#endif
+    // An accepted request stops the listener about 100 ms after its answer.
+    std::this_thread::sleep_for(std::chrono::milliseconds(500));
+    EXPECT_TRUE(server.is_running()) << out;
+    EXPECT_TRUE(Client(address).is_server_running()) << out;
+    server.shutdown();
+}
+
+#ifndef _WIN32  // there the pid of the entry would be this test's own
+TEST(ServerExitTest, ShutdownCommandFindsItsServerBehindAnotherRoot) {
+    const auto lci_bin = test::lci_binary_path();
+    ASSERT_TRUE(std::filesystem::exists(lci_bin)) << lci_bin;
+    struct Served {
+        explicit Served(const std::string& address) {
+            tmp.write_file("a.go", "package main\n");
+            config.project.root =
+                std::filesystem::canonical(tmp.path()).string();
+            config.server.max_instances = 0;  // evicts nobody
+            indexer = std::make_unique<MasterIndex>(config);
+            engine = std::make_unique<SearchEngine>(*indexer);
+            server = std::make_unique<IndexServer>(config, *indexer,
+                                                   engine.get());
+            server->set_socket_path(address);
+        }
+        TempDir tmp;
+        Config config;
+        std::unique_ptr<MasterIndex> indexer;
+        std::unique_ptr<SearchEngine> engine;
+        std::unique_ptr<IndexServer> server;
+    };
+    // A registry of its own: the user's lists the servers in use here.
+    // Under /tmp: a socket path is short, and macOS's TMPDIR is not.
+    struct RuntimeDir {
+        RuntimeDir() {
+            std::filesystem::create_directory(path);
+            std::filesystem::permissions(path,
+                                         std::filesystem::perms::owner_all);
+        }
+        ~RuntimeDir() {
+            std::error_code ec;
+            std::filesystem::remove_all(path, ec);
+        }
+        const std::filesystem::path path{"/tmp/lci_rt_" + test::unique_suffix()};
+    } runtime;
+    const char* old = std::getenv("XDG_RUNTIME_DIR");
+    const std::string saved = old != nullptr ? old : "";
+    ::setenv("XDG_RUNTIME_DIR", runtime.path.c_str(), 1);
+    struct Restore {
+        const std::string* saved;
+        ~Restore() {
+            if (saved != nullptr) {
+                ::setenv("XDG_RUNTIME_DIR", saved->c_str(), 1);
+            } else {
+                ::unsetenv("XDG_RUNTIME_DIR");
+            }
+        }
+    } restore{old != nullptr ? &saved : nullptr};
+    ASSERT_TRUE(user_runtime_dir().starts_with(runtime.path.string()))
+        << user_runtime_dir();
+
+    // The wanted server had to bind elsewhere; the registry knows where.
+    Served wanted(test::next_test_server_address());
+    wanted.server->enable_instance_registry(user_runtime_dir());
+    ASSERT_TRUE(wanted.server->start());
+    Served other(get_socket_path_for_root(wanted.config.project.root));
+    ASSERT_TRUE(other.server->start());
+
+    std::thread owner([&] {
+        EXPECT_TRUE(wait_until([&] { return !wanted.server->is_running(); },
+                               std::chrono::milliseconds(20000)));
+        wanted.server->shutdown();
+    });
+    std::string out;
+    EXPECT_TRUE(subprocess::run_capture(
+        {lci_bin.string(), "shutdown", "-r", wanted.config.project.root}, "",
+        out))
+        << out;
+    owner.join();
+    std::this_thread::sleep_for(std::chrono::milliseconds(500));
+    EXPECT_TRUE(other.server->is_running()) << out;
+    other.server->shutdown();
+}
+#endif
 
 TEST(ServerRegistryTest, StartingServerIsNotReportedAndKeepsItsEntry) {
     // A server publishes its entry before its socket accepts. A scan in that
@@ -2301,11 +2801,14 @@ TEST(ServerLifecycleTest, SearchesSurviveReindexReplacingTheEngine) {
     std::atomic<bool> stop{false};
     std::atomic<int> ok{0};
     std::atomic<int> failed{0};
+    std::mutex failures_mu;
+    std::string failures;  // what each failed search met, and after how long
     std::vector<std::thread> searchers;
     for (int t = 0; t < 4; ++t) {
         searchers.emplace_back([&] {
             auto cli = test::make_test_http_client(server.socket_path());
             while (!stop.load(std::memory_order_acquire)) {
+                const auto sent = std::chrono::steady_clock::now();
                 auto res = cli.Post("/search",
                                     R"({"pattern":"ENGINETOKEN","max_results":100})",
                                     "application/json");
@@ -2313,6 +2816,15 @@ TEST(ServerLifecycleTest, SearchesSurviveReindexReplacingTheEngine) {
                     ok.fetch_add(1, std::memory_order_relaxed);
                 } else {
                     failed.fetch_add(1, std::memory_order_relaxed);
+                    const auto took =
+                        std::chrono::duration_cast<std::chrono::milliseconds>(
+                            std::chrono::steady_clock::now() - sent);
+                    std::lock_guard lock(failures_mu);
+                    failures += (res ? std::to_string(res->status) + " " +
+                                           res->body
+                                     : httplib::to_string(res.error())) +
+                                " after " + std::to_string(took.count()) +
+                                " ms\n";
                 }
             }
         });
@@ -2337,8 +2849,279 @@ TEST(ServerLifecycleTest, SearchesSurviveReindexReplacingTheEngine) {
     for (auto& t : searchers) t.join();
 
     EXPECT_GT(ok.load(), 0);
-    EXPECT_EQ(failed.load(), 0);
+    EXPECT_EQ(failed.load(), 0) << failures;
     EXPECT_TRUE(server.is_running());
+    EXPECT_TRUE(server.shutdown());
+}
+
+// -- A failed index build ------------------------------------------------------
+//
+// A startup build that failed used to publish an engine over the empty index:
+// every search answered "no matches". One that threw ended the process.
+
+namespace {
+/// More files than the budget allows, with a policy that refuses them.
+Config rejected_corpus(TempDir& tmp) {
+    for (int i = 0; i < 4; ++i) {
+        tmp.write_file("f" + std::to_string(i) + ".go",
+                       "package main\nfunc Kept() {}\n");
+    }
+    Config config;
+    config.project.root = tmp.path().string();
+    config.index.watch_mode = false;
+    config.index.max_file_count = 1;
+    config.index.overflow_policy = "reject";
+    return config;
+}
+}  // namespace
+
+TEST(FailedBuildTest, QueriesAndStatusReportItAndTheServerExits) {
+    TempDir tmp;
+    IndexServer server(rejected_corpus(tmp));
+    server.set_socket_path(test::next_test_server_address());
+    ASSERT_TRUE(server.start());
+
+    // A client that waits for the index gets the reason, not a stall.
+    Client client(server.socket_path());
+    std::string error;
+    EXPECT_FALSE(client.wait_for_ready(std::chrono::seconds{30}, error));
+    EXPECT_NE(error.find("index build failed"), std::string::npos) << error;
+    EXPECT_NE(error.find("index.max_file_count=1"), std::string::npos) << error;
+    EXPECT_FALSE(server.is_ready());
+
+    auto cli = test::make_test_http_client(server.socket_path());
+    auto res = cli.Post("/search", R"({"pattern":"Kept"})",
+                        "application/json");
+    ASSERT_TRUE(res);
+    EXPECT_EQ(res->status, 503);
+    EXPECT_NE(res->body.find("index build failed"), std::string::npos);
+
+    // It holds the config it started with, so it must not stay and fail the
+    // next command too.
+    EXPECT_TRUE(wait_until([&] { return !server.is_running(); },
+                           std::chrono::milliseconds(30000)));
+    server.shutdown();
+}
+
+TEST(FailedBuildTest, ThrowingBuildDoesNotEndTheProcess) {
+    TempDir tmp;
+    tmp.write_file("a.go", "package main\n");
+    Config config;
+    config.project.root = tmp.path().string();
+    config.index.watch_mode = false;
+    IndexServer server(config);
+    server.set_socket_path(test::next_test_server_address());
+    server.index().set_post_parse_hook(
+        [] { throw std::runtime_error("disk on fire"); });
+    ASSERT_TRUE(server.start());
+    ASSERT_TRUE(wait_until([&] { return !server.index_error().empty(); },
+                           std::chrono::milliseconds(20000)));
+    EXPECT_NE(server.index_error().find("disk on fire"), std::string::npos);
+    server.index().set_post_parse_hook(nullptr);
+    EXPECT_TRUE(server.shutdown());
+}
+
+TEST(FailedBuildTest, FailedReindexKeepsThePreviousIndex) {
+    TempDir tmp;
+    tmp.write_file("a.go", "package main\nfunc Kept() {}\n");
+    Config config;
+    config.project.root = tmp.path().string();
+    config.index.watch_mode = false;
+    IndexServer server(config);
+    server.set_socket_path(test::next_test_server_address());
+    ASSERT_TRUE(server.start());
+    ASSERT_TRUE(wait_until([&] { return server.is_ready(); },
+                           std::chrono::milliseconds(20000)));
+
+    std::atomic<bool> threw{false};
+    server.index().set_post_parse_hook([&] {
+        threw.store(true);
+        throw std::runtime_error("disk on fire");
+    });
+    auto cli = test::make_test_http_client(server.socket_path());
+    ASSERT_TRUE(cli.Post("/reindex", "{}", "application/json"));
+    ASSERT_TRUE(wait_until([&] { return threw.load() && server.is_ready(); },
+                           std::chrono::milliseconds(20000)));
+    auto res = cli.Post("/search", R"({"pattern":"Kept"})",
+                        "application/json");
+    ASSERT_TRUE(res);
+    EXPECT_EQ(res->status, 200);
+    EXPECT_NE(res->body.find("a.go"), std::string::npos);
+    EXPECT_TRUE(server.index_error().empty());
+    server.index().set_post_parse_hook(nullptr);
+    EXPECT_TRUE(server.shutdown());
+}
+
+// request_stop() reached for the pipeline of the build that threw.
+TEST(FailedBuildTest, AThrowingScanLeavesNothingToStop) {
+    TempDir tmp;
+    tmp.write_file("a.go", "package main\nfunc Kept() {}\n");
+    Config config;
+    config.project.root = tmp.path().string();
+    config.index.watch_mode = false;
+    IndexServer server(config);
+    server.set_socket_path(test::next_test_server_address());
+    std::atomic<bool> fail{true};
+    server.index().set_build_step_hook([&](MasterIndex::BuildStep step) {
+        if (step == MasterIndex::BuildStep::Scanning && fail.exchange(false)) {
+            throw std::runtime_error("disk on fire");
+        }
+    });
+    ASSERT_TRUE(server.start());
+    ASSERT_TRUE(wait_until([&] { return !server.index_error().empty(); },
+                           std::chrono::milliseconds(20000)));
+    EXPECT_FALSE(server.index().has_active_pipeline());
+
+    // The next build stops the last one first, and forgets its failure.
+    auto cli = test::make_test_http_client(server.socket_path());
+    ASSERT_TRUE(cli.Post("/reindex", "{}", "application/json"));
+    EXPECT_TRUE(server.index_error().empty()) << server.index_error();
+    EXPECT_TRUE(wait_until([&] { return server.is_ready(); },
+                           std::chrono::milliseconds(20000)));
+    EXPECT_TRUE(server.shutdown());
+}
+
+// What a build has half written is no index to answer from.
+TEST(FailedBuildTest, AReindexThatThrowsHalfWayIsNotServed) {
+    TempDir tmp;
+    tmp.write_file("a.go", "package main\nfunc Kept() {}\n");
+    Config config;
+    config.project.root = tmp.path().string();
+    config.index.watch_mode = false;
+    IndexServer server(config);
+    server.set_socket_path(test::next_test_server_address());
+    ASSERT_TRUE(server.start());
+    ASSERT_TRUE(wait_until([&] { return server.is_ready(); },
+                           std::chrono::milliseconds(20000)));
+    std::string error;
+    EXPECT_TRUE(server.index_is_whole(error));
+
+    // An engine published while the build is half way ends neither the build nor
+    // the wait for its result.
+    SearchEngine early(server.index());
+    std::atomic<bool> ready_half_way{true};
+    std::atomic<bool> fail{true};
+    server.index().set_build_step_hook([&](MasterIndex::BuildStep step) {
+        if (step == MasterIndex::BuildStep::Committing && fail.exchange(false)) {
+            server.set_search_engine(&early);
+            ready_half_way = server.is_ready();
+            throw std::runtime_error("out of memory");
+        }
+    });
+    auto cli = test::make_test_http_client(server.socket_path());
+    ASSERT_TRUE(cli.Post("/reindex", "{}", "application/json"));
+    ASSERT_TRUE(wait_until([&] { return !server.index_error().empty(); },
+                           std::chrono::milliseconds(20000)));
+    EXPECT_FALSE(ready_half_way);
+    EXPECT_FALSE(server.is_ready());
+    EXPECT_FALSE(server.index_is_whole(error));
+    EXPECT_NE(error.find("out of memory"), std::string::npos) << error;
+    auto res = cli.Post("/search", R"({"pattern":"Kept"})", "application/json");
+    ASSERT_TRUE(res);
+    EXPECT_EQ(res->status, 503);
+
+    // Nor when an engine is published over it: the engine is withdrawn only
+    // after the build's thread has seen the failure, and the owner of an
+    // in-process index may publish its own at that moment.
+    SearchEngine late(server.index());
+    server.set_search_engine(&late);
+    EXPECT_FALSE(server.is_ready());
+    res = cli.Post("/search", R"({"pattern":"Kept"})", "application/json");
+    ASSERT_TRUE(res);
+    EXPECT_EQ(res->status, 503);
+    EXPECT_NE(res->body.find("out of memory"), std::string::npos) << res->body;
+
+    ASSERT_TRUE(cli.Post("/reindex", "{}", "application/json"));
+    ASSERT_TRUE(wait_until([&] { return server.is_ready(); },
+                           std::chrono::milliseconds(20000)));
+    EXPECT_TRUE(server.index_is_whole(error));
+    res = cli.Post("/search", R"({"pattern":"Kept"})", "application/json");
+    ASSERT_TRUE(res);
+    EXPECT_EQ(res->status, 200);
+    EXPECT_NE(res->body.find("a.go"), std::string::npos);
+
+    // With that build over, the owner can take its engine back and publish
+    // another, once: the thread needs a moment more to end than its build.
+    SearchEngine next(server.index());
+    server.set_search_engine(nullptr);
+    server.set_search_engine(&next);
+    EXPECT_TRUE(wait_until([&] { return server.is_ready(); },
+                           std::chrono::milliseconds(5000)));
+    EXPECT_TRUE(server.shutdown());
+}
+
+// The old generation stays readable until a reindex commits, so nothing may be
+// refused while it writes the new one.
+TEST(FailedBuildTest, AnOrdinaryReindexInterruptsNobody) {
+    TempDir tmp;
+    tmp.write_file("a.go", "package main\nfunc Kept() {}\n");
+    Config config;
+    config.project.root = tmp.path().string();
+    config.index.watch_mode = false;
+    IndexServer server(config);
+    server.set_socket_path(test::next_test_server_address());
+    ASSERT_TRUE(server.start());
+    ASSERT_TRUE(wait_until([&] { return server.is_ready(); },
+                           std::chrono::milliseconds(20000)));
+
+    std::atomic<bool> writing{false};
+    std::atomic<bool> go_on{false};
+    server.index().set_build_step_hook([&](MasterIndex::BuildStep step) {
+        if (step != MasterIndex::BuildStep::Committing) return;
+        writing.store(true);
+        (void)wait_until([&] { return go_on.load(); },
+                         std::chrono::milliseconds(20000));
+    });
+    auto cli = test::make_test_http_client(server.socket_path());
+    ASSERT_TRUE(cli.Post("/reindex", "{}", "application/json"));
+    ASSERT_TRUE(wait_until([&] { return writing.load(); },
+                           std::chrono::milliseconds(20000)));
+    std::string error;
+    EXPECT_TRUE(server.index_is_whole(error)) << error;
+    auto res = cli.Post("/search", R"({"pattern":"Kept"})", "application/json");
+    go_on.store(true);
+    ASSERT_TRUE(res);
+    EXPECT_EQ(res->status, 200) << res->body;
+    EXPECT_TRUE(wait_until([&] { return server.is_ready(); },
+                           std::chrono::milliseconds(20000)));
+    EXPECT_TRUE(server.shutdown());
+}
+
+// A /reindex stops the first build of an in-process owner. That build then
+// reports itself as failed, on a thread the server cannot join.
+TEST(FailedBuildTest, AReplacedFirstBuildDoesNotReportForItsSuccessor) {
+    TempDir tmp;
+    tmp.write_file("a.go", "package main\nfunc Kept() {}\n");
+    Config config;
+    config.project.root = tmp.path().string();
+    config.index.watch_mode = false;
+    MasterIndex index(config);
+    IndexServer server(config, index, nullptr);
+    server.set_socket_path(test::next_test_server_address());
+    std::atomic<bool> scanning{false};
+    std::atomic<bool> go_on{false};
+    index.set_build_step_hook([&](MasterIndex::BuildStep step) {
+        if (step != MasterIndex::BuildStep::Scanning) return;
+        scanning.store(true);
+        (void)wait_until([&] { return go_on.load(); },
+                         std::chrono::milliseconds(20000));
+    });
+    ASSERT_TRUE(server.start());
+    auto cli = test::make_test_http_client(server.socket_path());
+    ASSERT_TRUE(cli.Post("/reindex", "{}", "application/json"));
+    ASSERT_TRUE(wait_until([&] { return scanning.load(); },
+                           std::chrono::milliseconds(20000)));
+
+    server.report_first_build_failure("index cancelled");
+    EXPECT_TRUE(server.index_error().empty()) << server.index_error();
+    auto status = cli.Get("/status");
+    go_on.store(true);
+    ASSERT_TRUE(status);
+    EXPECT_TRUE(nlohmann::json::parse(status->body).value("indexing_active",
+                                                          false))
+        << status->body;
+    EXPECT_TRUE(wait_until([&] { return server.is_ready(); },
+                           std::chrono::milliseconds(20000)));
     EXPECT_TRUE(server.shutdown());
 }
 
@@ -2389,6 +3172,26 @@ TEST(ServerLifecycleTest, EditDuringStartupBuildReachesTheIndex) {
 // The reindex path is client-controlled; an unvalidated path yielded an
 // empty engine with ready:true (nonexistent root indexed "successfully") or
 // rebuilt an arbitrary directory outside the project.
+
+TEST(ReindexFolderTest, OnlyTheRootAndFoldersBelowItAreWithin) {
+    using server_request::is_within_root;
+#ifdef _WIN32
+    const std::filesystem::path root = "C:/work/project";
+    // Another drive: there is no relative path between the two.
+    EXPECT_FALSE(is_within_root(root, "D:/work/project"));
+    EXPECT_FALSE(is_within_root(root, "D:/"));
+#else
+    const std::filesystem::path root = "/work/project";
+#endif
+    EXPECT_TRUE(is_within_root(root, root));
+    EXPECT_TRUE(is_within_root(root, root / "src"));
+    // A folder whose name only starts with two dots is an ordinary one.
+    EXPECT_TRUE(is_within_root(root, root / "..cache"));
+    EXPECT_FALSE(is_within_root(root, root.parent_path()));
+    EXPECT_FALSE(is_within_root(root, root.parent_path() / "project2"));
+    // No relative path exists here either, on every platform.
+    EXPECT_FALSE(is_within_root(root, "work/project"));
+}
 
 TEST_F(ServerTest, ReindexRejectsPathOutsideProjectRoot) {
     TempDir outside;

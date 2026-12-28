@@ -14,6 +14,9 @@ class BinaryDetector {
   public:
     BinaryDetector();
 
+    /// How much of a file is_binary_by_magic_number looks at.
+    static constexpr size_t kSampleBytes = 512;
+
     /// Returns true if the file extension indicates binary content.
     bool is_binary_by_extension(std::string_view path) const;
 

@@ -25,8 +25,24 @@ namespace lci::parser {
 // Java extraction
 // ---------------------------------------------------------------------------
 
+std::string_view UnifiedExtractor::enclosing_type_name(TSNode node) {
+    for (TSNode up = ts_node_parent(node); !ts_node_is_null(up);
+         up = ts_node_parent(up)) {
+        const std::string_view type = get_node_type(up);
+        if (type != "class_declaration" && type != "struct_declaration" &&
+            type != "record_declaration" && type != "interface_declaration" &&
+            type != "record_struct_declaration") {
+            continue;
+        }
+        TSNode name = ts_node_child_by_field_name(
+            up, "name", static_cast<uint32_t>(std::strlen("name")));
+        return ts_node_is_null(name) ? std::string_view{} : node_text(name);
+    }
+    return {};
+}
+
 void UnifiedExtractor::extract_java_constructor(TSNode node) {
-    TSPoint start = ts_node_start_point(node);
+    TSPoint start = declaration_start(node);
     TSPoint end = ts_node_end_point(node);
 
     TSNode name_node = ts_node_child_by_field_name(
@@ -34,6 +50,11 @@ void UnifiedExtractor::extract_java_constructor(TSNode node) {
     if (ts_node_is_null(name_node)) return;
     std::string_view name = node_text(name_node);
     if (name.empty()) return;
+    // The C# grammar takes a call under `#if` for a constructor.
+    if (lang_ == LangId::CSharp) {
+        const std::string_view owner = enclosing_type_name(node);
+        if (!owner.empty() && name != owner) return;
+    }
 
     BlockBoundary block;
     block.start = static_cast<int>(start.row);
@@ -54,7 +75,7 @@ void UnifiedExtractor::extract_java_constructor(TSNode node) {
 }
 
 void UnifiedExtractor::extract_annotation_type(TSNode node) {
-    TSPoint start = ts_node_start_point(node);
+    TSPoint start = declaration_start(node);
     TSPoint end = ts_node_end_point(node);
 
     TSNode name_node = ts_node_child_by_field_name(
@@ -102,7 +123,7 @@ void UnifiedExtractor::extract_package_declaration(TSNode node) {
 // ---------------------------------------------------------------------------
 
 void UnifiedExtractor::extract_record(TSNode node) {
-    TSPoint start = ts_node_start_point(node);
+    TSPoint start = declaration_start(node);
     TSPoint end = ts_node_end_point(node);
 
     TSNode name_node = ts_node_child_by_field_name(
@@ -130,7 +151,7 @@ void UnifiedExtractor::extract_record(TSNode node) {
 }
 
 void UnifiedExtractor::extract_csharp_property(TSNode node) {
-    TSPoint start = ts_node_start_point(node);
+    TSPoint start = declaration_start(node);
     TSPoint end = ts_node_end_point(node);
 
     TSNode name_node = ts_node_child_by_field_name(
@@ -168,7 +189,7 @@ void UnifiedExtractor::extract_using_directive(TSNode node) {
 }
 
 void UnifiedExtractor::extract_delegate(TSNode node) {
-    TSPoint start = ts_node_start_point(node);
+    TSPoint start = declaration_start(node);
     TSPoint end = ts_node_end_point(node);
 
     TSNode name_node = ts_node_child_by_field_name(
@@ -188,74 +209,39 @@ void UnifiedExtractor::extract_delegate(TSNode node) {
     symbols_.push_back(std::move(sym));
 }
 
-void UnifiedExtractor::extract_event(TSNode node) {
-    // event_field_declaration contains variable_declaration > variable_declarator > identifier
-    uint32_t count = ts_node_child_count(node);
+// One symbol per declarator of a C# field or event declaration:
+// `int a, b;` declares two. Each symbol keeps the declaration's span.
+void UnifiedExtractor::extract_csharp_declarators(TSNode node,
+                                                  SymbolType type) {
+    const TSPoint start = declaration_start(node);
+    const TSPoint end = ts_node_end_point(node);
+    TSNode declaration = first_named_child_typed(node, "variable_declaration");
+    if (ts_node_is_null(declaration)) return;
+    const uint32_t count = ts_node_named_child_count(declaration);
     for (uint32_t i = 0; i < count; ++i) {
-        TSNode child = ts_node_child(node, i);
-        if (get_node_type(child) == "variable_declaration") {
-            uint32_t vcount = ts_node_child_count(child);
-            for (uint32_t j = 0; j < vcount; ++j) {
-                TSNode vchild = ts_node_child(child, j);
-                if (get_node_type(vchild) == "variable_declarator") {
-                    uint32_t dcount = ts_node_child_count(vchild);
-                    for (uint32_t k = 0; k < dcount; ++k) {
-                        TSNode dchild = ts_node_child(vchild, k);
-                        if (get_node_type(dchild) == "identifier") {
-                            TSPoint start = ts_node_start_point(node);
-                            TSPoint end = ts_node_end_point(node);
+        TSNode declarator = ts_node_named_child(declaration, i);
+        if (get_node_type(declarator) != "variable_declarator") continue;
+        TSNode name = first_named_child_typed(declarator, "identifier");
+        if (ts_node_is_null(name)) continue;
 
-                            Symbol sym;
-                            sym.name = std::string(node_text(dchild));
-                            sym.type = SymbolType::Event;
-                            sym.file_id = file_id_;
-                            sym.line = static_cast<int>(start.row) + 1;
-                            sym.column = static_cast<int>(start.column) + 1;
-                            sym.end_line = static_cast<int>(end.row) + 1;
-                            sym.end_column = static_cast<int>(end.column) + 1;
-                            symbols_.push_back(std::move(sym));
-                            return;
-                        }
-                    }
-                }
-            }
-        }
+        Symbol sym;
+        sym.name = std::string(node_text(name));
+        sym.type = type;
+        sym.file_id = file_id_;
+        sym.line = static_cast<int>(start.row) + 1;
+        sym.column = static_cast<int>(start.column) + 1;
+        sym.end_line = static_cast<int>(end.row) + 1;
+        sym.end_column = static_cast<int>(end.column) + 1;
+        symbols_.push_back(std::move(sym));
     }
 }
 
-void UnifiedExtractor::extract_csharp_field(TSNode node) {
-    // field_declaration > variable_declaration > variable_declarator > identifier
-    uint32_t count = ts_node_child_count(node);
-    for (uint32_t i = 0; i < count; ++i) {
-        TSNode child = ts_node_child(node, i);
-        if (get_node_type(child) == "variable_declaration") {
-            uint32_t vcount = ts_node_child_count(child);
-            for (uint32_t j = 0; j < vcount; ++j) {
-                TSNode vchild = ts_node_child(child, j);
-                if (get_node_type(vchild) == "variable_declarator") {
-                    uint32_t dcount = ts_node_child_count(vchild);
-                    for (uint32_t k = 0; k < dcount; ++k) {
-                        TSNode dchild = ts_node_child(vchild, k);
-                        if (get_node_type(dchild) == "identifier") {
-                            TSPoint start = ts_node_start_point(node);
-                            TSPoint end = ts_node_end_point(node);
+void UnifiedExtractor::extract_event(TSNode node) {
+    extract_csharp_declarators(node, SymbolType::Event);
+}
 
-                            Symbol sym;
-                            sym.name = std::string(node_text(dchild));
-                            sym.type = SymbolType::Field;
-                            sym.file_id = file_id_;
-                            sym.line = static_cast<int>(start.row) + 1;
-                            sym.column = static_cast<int>(start.column) + 1;
-                            sym.end_line = static_cast<int>(end.row) + 1;
-                            sym.end_column = static_cast<int>(end.column) + 1;
-                            symbols_.push_back(std::move(sym));
-                            return;
-                        }
-                    }
-                }
-            }
-        }
-    }
+void UnifiedExtractor::extract_csharp_field(TSNode node) {
+    extract_csharp_declarators(node, SymbolType::Field);
 }
 
 // ---------------------------------------------------------------------------
@@ -263,7 +249,7 @@ void UnifiedExtractor::extract_csharp_field(TSNode node) {
 // ---------------------------------------------------------------------------
 
 void UnifiedExtractor::extract_php_property(TSNode node) {
-    const TSPoint start = ts_node_start_point(node);
+    const TSPoint start = declaration_start(node);
     const TSPoint end = ts_node_end_point(node);
     const uint32_t count = ts_node_child_count(node);
     for (uint32_t i = 0; i < count; ++i) {
@@ -289,7 +275,7 @@ void UnifiedExtractor::extract_php_property(TSNode node) {
 }
 
 void UnifiedExtractor::extract_php_trait(TSNode node) {
-    TSPoint start = ts_node_start_point(node);
+    TSPoint start = declaration_start(node);
     TSPoint end = ts_node_end_point(node);
 
     TSNode name_node = ts_node_child_by_field_name(
@@ -323,7 +309,7 @@ void UnifiedExtractor::extract_php_namespace(TSNode node) {
     std::string_view name = node_text(name_node);
     if (name.empty()) return;
 
-    TSPoint start = ts_node_start_point(node);
+    TSPoint start = declaration_start(node);
     TSPoint end = ts_node_end_point(node);
 
     BlockBoundary block;
@@ -358,7 +344,7 @@ void UnifiedExtractor::extract_php_const(TSNode node) {
         node, "name", static_cast<uint32_t>(std::strlen("name")));
 
     if (!ts_node_is_null(name_node)) {
-        TSPoint start = ts_node_start_point(node);
+        TSPoint start = declaration_start(node);
         TSPoint end = ts_node_end_point(node);
 
         Symbol sym;
@@ -385,7 +371,7 @@ void UnifiedExtractor::extract_php_const(TSNode node) {
                 cname = first_named_child_typed(child, "name");
             if (ts_node_is_null(cname)) continue;
 
-            TSPoint start = ts_node_start_point(node);
+            TSPoint start = declaration_start(node);
             TSPoint end = ts_node_end_point(node);
 
             Symbol sym;
@@ -462,7 +448,7 @@ void UnifiedExtractor::extract_zig_struct(TSNode node) {
 
     if (name.empty() || symbol_type == SymbolType::Variable) return;
 
-    TSPoint start = ts_node_start_point(node);
+    TSPoint start = declaration_start(node);
     TSPoint end = ts_node_end_point(node);
 
     BlockBoundary block;
@@ -489,7 +475,7 @@ void UnifiedExtractor::extract_zig_struct(TSNode node) {
 // ---------------------------------------------------------------------------
 
 void UnifiedExtractor::extract_struct_specifier(TSNode node) {
-    TSPoint start = ts_node_start_point(node);
+    TSPoint start = declaration_start(node);
     TSPoint end = ts_node_end_point(node);
 
     TSNode name_node = ts_node_child_by_field_name(
@@ -517,7 +503,7 @@ void UnifiedExtractor::extract_struct_specifier(TSNode node) {
 }
 
 void UnifiedExtractor::extract_enum_specifier(TSNode node) {
-    TSPoint start = ts_node_start_point(node);
+    TSPoint start = declaration_start(node);
     TSPoint end = ts_node_end_point(node);
 
     TSNode name_node = ts_node_child_by_field_name(
@@ -552,7 +538,7 @@ void UnifiedExtractor::extract_cpp_namespace(TSNode node) {
     std::string_view name = node_text(name_node);
     if (name.empty()) return;
 
-    TSPoint start = ts_node_start_point(node);
+    TSPoint start = declaration_start(node);
     TSPoint end = ts_node_end_point(node);
 
     BlockBoundary block;
@@ -619,7 +605,7 @@ void UnifiedExtractor::extract_rust_use(TSNode node) {
 // ---------------------------------------------------------------------------
 
 void UnifiedExtractor::extract_kotlin_object(TSNode node) {
-    TSPoint start = ts_node_start_point(node);
+    TSPoint start = declaration_start(node);
     TSPoint end = ts_node_end_point(node);
 
     // tree-sitter-kotlin is fieldless: no `name` field exists — the object

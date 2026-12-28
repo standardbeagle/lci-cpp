@@ -221,6 +221,11 @@ class FileContentStore {
     std::vector<FileID> batch_add_files(
         const std::vector<std::pair<std::string, std::string_view>>& files);
 
+    /// Replaces everything held by what `other` holds, under the same ids and
+    /// sharing its bytes; `path_of` gives the paths here.
+    void copy_from(const FileContentStore& other,
+                   const std::function<std::string(const std::string&)>& path_of);
+
     /// Removes a file from the store by path.
     void invalidate_file(const std::string& path);
 
@@ -231,6 +236,9 @@ class FileContentStore {
     /// reindex publish step to drop prior-generation entries atomically
     /// once the new generation's snapshot is live.
     void retain_only(const absl::flat_hash_set<FileID>& keep);
+
+    /// From now on nothing is evicted; the owner bounds what it adds.
+    void keep_everything();
 
     /// Removes the entries with these ids (one snapshot publish for all).
     void erase_ids(const absl::flat_hash_set<FileID>& drop);

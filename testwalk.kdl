@@ -28,9 +28,19 @@ tier "models" {
   statewalk "check" "models/statewalk/server-lifecycle.kdl"
   statewalk "check" "models/statewalk/freshness-unwatched.kdl"
   statewalk "check" "models/statewalk/freshness-watched.kdl"
+  statewalk "check" "models/statewalk/worktree-lifecycle.kdl"
+  statewalk "check" "models/races/failed-build-race.kdl"
+  statewalk "check" "models/races/half-written-index-race.kdl"
+  statewalk "check" "models/races/late-engine-race.kdl"
+  statewalk "check" "models/races/lost-events-race.kdl"
+  statewalk "check" "models/races/flush-during-rewatch-race.kdl"
+  statewalk "check" "models/races/shutdown-wait-race.kdl"
+  statewalk "check" "models/races/shutdown-right-root.kdl"
+  statewalk "check" "models/races/worktree-copy-race.kdl"
   statewalk "tlc" "models/statewalk/server-lifecycle.kdl"
   statewalk "tlc" "models/statewalk/freshness-unwatched.kdl"
   statewalk "tlc" "models/statewalk/freshness-watched.kdl"
+  statewalk "tlc" "models/statewalk/worktree-lifecycle.kdl"
 
   tlc "models/tla/MC.tla" "--config" "models/tla/fixed.cfg" "--workers" "4"
   tlc "models/tla/MC.tla" "--config" "models/tla/as-built-reads.cfg" "--workers" "4"
@@ -41,6 +51,11 @@ tier "models" {
   tlc "models/tla/MC.tla" "--config" "models/tla/pre-fix-reads.cfg" "--workers" "4" "--expect-violation"
   tlc "models/tla/MC.tla" "--config" "models/tla/pre-fix-strict.cfg" "--workers" "4" "--expect-violation"
   tlc "models/tla/MC.tla" "--config" "models/tla/pre-fix-updates.cfg" "--workers" "4" "--expect-violation"
+
+  // The watch path against a shutdown on another thread (WatchShutdown.tla), and its pre-fix design.
+  tlc "models/tla/WatchShutdown.tla" "--config" "models/tla/watch-shutdown.cfg" "--workers" "4"
+  tlc "models/tla/WatchShutdown.tla" "--config" "models/tla/pre-fix-watch-race.cfg" "--workers" "4" "--expect-violation"
+  tlc "models/tla/WatchShutdown.tla" "--config" "models/tla/pre-fix-watch-leak.cfg" "--workers" "4" "--expect-violation"
 }
 
 // The generated scenarios, driven against the release build. They stay on models/run.sh for now:

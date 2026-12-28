@@ -15,6 +15,7 @@
 #include <string>
 #include <string_view>
 
+#include <lci/core/callers_report.h>
 #include <lci/indexing/pipeline_scanner.h>
 #include <lci/semantic/fuzzy_matcher.h>
 #include <nlohmann/json.hpp>
@@ -399,6 +400,29 @@ nlohmann::json apply_max_limit(nlohmann::json symbols, int max_results) {
 
 }  // namespace symbol_filters
 
+namespace {
+void print_what_has_no_symbol(const nlohmann::json& result) {
+    if (const std::string reason = result.value("symbols_unknown", "");
+        !reason.empty()) {
+        std::printf("  symbols unknown (%s): this file was indexed as text "
+                    "only; search it or read it\n",
+                    reason.c_str());
+    }
+    if (const int unread = result.value("unread_parts", 0); unread > 0) {
+        std::printf("  ... %d part%s of the file could not be parsed, from line "
+                    "%d on; symbols there can be missing: read the file\n",
+                    unread, unread == 1 ? "" : "s",
+                    result.value("first_unread_line", 0));
+    }
+    const int bodiless = result.value("declarations_without_body", 0);
+    if (bodiless == 0) return;
+    std::printf("  ... %d declaration%s without a body not listed; read the "
+                "file for %s\n",
+                bodiless, bodiless == 1 ? "" : "s",
+                bodiless == 1 ? "it" : "them");
+}
+}  // namespace
+
 int run_symbols(const GlobalFlags& flags, const std::string& kind,
                 bool exported, const std::string& file,
                 const std::string& name, const std::string& receiver,
@@ -520,9 +544,10 @@ int run_symbols(const GlobalFlags& flags, const std::string& kind,
     }
 
     if (showing < total_after_filter) {
-        std::fprintf(stderr, "\n(%d of %d shown, use --max to see more)\n",
-                     showing, total_after_filter);
+        std::printf("\n(%d of %d shown, use --max to see more)\n", showing,
+                    total_after_filter);
     }
+    print_what_has_no_symbol(result);
 
     return 0;
 }
@@ -673,9 +698,34 @@ int run_inspect(const GlobalFlags& flags, const std::string& name,
                 }
                 std::printf("\n");
             }
-            std::printf("  Refs: %d incoming, %d outgoing\n",
-                        sym.value("incoming_refs", 0),
+            // A resolved count of 0 is no proof of an unused symbol while
+            // calls of its name stay unattributed: name them beside it.
+            const int dynamic = sym.value("dynamic_callers", 0);
+            const int unresolved = sym.value("unresolved_callers", 0);
+            const int incoming = sym.value("incoming_refs", 0);
+            std::string in = std::to_string(incoming) + " incoming";
+            if (dynamic + unresolved > 0) {
+                in = incoming > 0 ? std::to_string(incoming) +
+                                        " confirmed incoming"
+                                  : std::string("none confirmed incoming");
+                if (dynamic > 0) {
+                    in += " + " + std::to_string(dynamic) + " " +
+                          sym.value("dynamic_certainty", "possible") +
+                          " (receiver type unknown)";
+                }
+                if (unresolved > 0) {
+                    in += " + " + std::to_string(unresolved) + " unresolved";
+                }
+            }
+            std::printf("  Refs: %s, %d outgoing\n", in.c_str(),
                         sym.value("outgoing_refs", 0));
+            if (sym.contains("lines_with_name")) {
+                std::printf("  Lines with this name: %d%s (lci refs %s)\n",
+                            sym["lines_with_name"].get<int>(),
+                            sym.value("lines_with_name_more", false) ? "+" : "",
+                            std::string(last_name(sym.value("name", name)))
+                                .c_str());
+            }
             ++idx;
         }
     }
@@ -683,12 +733,135 @@ int run_inspect(const GlobalFlags& flags, const std::string& name,
     return 0;
 }
 
+// -- show command -------------------------------------------------------------
+
+int run_show(const GlobalFlags& flags, const std::vector<std::string>& targets,
+             int max_lines, const std::string& at, bool json_output) {
+    Config cfg;
+    if (std::string err = load_config_with_overrides(flags, cfg); !err.empty()) {
+        std::cerr << "Error: " << err << "\n";
+        return 1;
+    }
+    std::string error;
+    auto client = ensure_server_running(cfg, flags, error);
+    if (client && !at.empty()) client->set_timeout(Client::kCommitTimeout);
+    auto shown = client ? client->show(targets, max_lines, at, error)
+                        : std::nullopt;
+    if (!shown) {
+        std::cerr << "Error: show failed: " << error << "\n";
+        return 1;
+    }
+    if (json_output) {
+        std::cout << shown->dump(2) << "\n";
+    } else {
+        std::cout << shown->at("text").get_ref<const std::string&>();
+    }
+    return shown->at("not_found").empty() ? 0 : 1;
+}
+
+// -- changed command ----------------------------------------------------------
+
+int run_changed(const GlobalFlags& flags, const std::string& range,
+                bool json_output) {
+    Config cfg;
+    if (std::string err = load_config_with_overrides(flags, cfg); !err.empty()) {
+        std::cerr << "Error: " << err << "\n";
+        return 1;
+    }
+    std::string error;
+    auto client = ensure_server_running(cfg, flags, error);
+    if (client) client->set_timeout(Client::kCommitTimeout);
+    const auto found = client ? client->changed(range, error) : std::nullopt;
+    if (!found) {
+        std::cerr << "Error: changed failed: " << error << "\n";
+        return 1;
+    }
+    if (json_output) {
+        std::cout << found->dump(2) << "\n";
+        return 0;
+    }
+    std::string file;
+    for (const auto& f : found->at("functions")) {
+        if (f.at("file") != file) {
+            file = f.at("file").get<std::string>();
+            std::cout << file << "\n";
+        }
+        const std::string change = f.at("change");
+        const int before = f.value("lines_before", 0);
+        const int after = f.value("lines_after", 0);
+        std::cout << "  " << change << " " << f.at("name").get<std::string>();
+        if (change == "removed") {
+            std::cout << ", " << before << " lines\n";
+            continue;
+        }
+        std::cout << ":" << f.at("line").get<int>() << ", ";
+        if (change == "changed" && before != after) {
+            std::cout << before << " -> ";
+        }
+        std::cout << after << " lines\n";
+    }
+    const auto& others = found->at("other_files");
+    if (!others.empty()) {
+        std::cout << "Changed outside of the functions lci knows:\n";
+        for (const auto& path : others) {
+            std::cout << "  " << path.get<std::string>() << "\n";
+        }
+    }
+    const auto& unknown = found->at("not_compared");
+    if (!unknown.empty()) {
+        std::cout << "Not compared:\n";
+        for (const auto& path : unknown) {
+            std::cout << "  " << path.at("file").get<std::string>() << " ("
+                      << path.at("reason").get<std::string>() << ")\n";
+        }
+    }
+    if (others.empty() && unknown.empty() && found->at("functions").empty()) {
+        std::cout << "No indexed file changed.\n";
+    }
+    return 0;
+}
+
 // -- browse command -----------------------------------------------------------
 
+namespace {
+
+/// Says what the outline left out, in the answer itself and with the command
+/// that shows it.
+void print_browse_left_out(const nlohmann::json& result,
+                           const std::string& file_path, const std::string& at,
+                           const std::string& kind, bool exported,
+                           const std::string& sort, bool show_locals) {
+    std::string command = "lci browse '" + file_path + "'";
+    if (!at.empty()) command += " --at '" + at + "'";
+    if (!kind.empty()) command += " --kind " + kind;
+    if (exported) command += " --exported";
+    if (!sort.empty() && sort != "line") command += " --sort " + sort;
+    if (show_locals) command += " --locals";
+
+    const int total = result.value("total", 0);
+    const int left_out = total - static_cast<int>(result["symbols"].size());
+    const int locals = result.value("locals_left_out", 0);
+    if (left_out > 0) {
+        std::printf("  ... %d of %d symbols not shown; all of them: %s "
+                    "--max %d\n",
+                    left_out, total, command.c_str(), total);
+    }
+    print_what_has_no_symbol(result);
+    if (locals > 0) {
+        std::printf("  ... %d local variable%s left out; with them: %s "
+                    "--locals --max %d\n",
+                    locals, locals == 1 ? "" : "s", command.c_str(),
+                    total + locals);
+    }
+}
+
+}  // namespace
+
 int run_browse(const GlobalFlags& flags, const std::string& file_path,
+               const std::string& at,
                const std::string& kind, bool exported,
-               const std::string& sort, bool show_imports, bool show_stats,
-               bool json_output) {
+               const std::string& sort, int max_results, bool show_locals,
+               bool show_imports, bool show_stats, bool json_output) {
     Config cfg;
     if (std::string err = load_config_with_overrides(flags, cfg); !err.empty()) {
         std::cerr << "Error: " << err << "\n";
@@ -702,10 +875,15 @@ int run_browse(const GlobalFlags& flags, const std::string& file_path,
         return 1;
     }
 
+    if (!at.empty()) client->set_timeout(Client::kCommitTimeout);
+
     BrowseFileRequest req;
     req.file = file_path;
+    req.at = at;
     req.kind = kind;
     req.sort = sort;
+    req.max = max_results;
+    req.locals = show_locals;
     req.show_imports = show_imports;
     req.show_stats = show_stats;
     if (exported) {
@@ -733,6 +911,18 @@ int run_browse(const GlobalFlags& flags, const std::string& file_path,
             std::printf(" (%s)", lang.c_str());
         }
         std::printf("\n");
+    }
+    if (result->contains("ambiguous")) {
+        const auto& paths = (*result)["ambiguous"];
+        const int total = result->value("ambiguous_total", 0);
+        std::printf("%d files end in this path; this is the first. Give "
+                    "more of the path for another:\n",
+                    total);
+        for (const auto& path : paths)
+            std::printf("  %s\n", path.get<std::string>().c_str());
+        if (const int more = total - static_cast<int>(paths.size()); more > 0)
+            std::printf("  ... and %d more (lci list names every file)\n",
+                        more);
     }
 
     if (result->contains("stats") && !(*result)["stats"].is_null()) {
@@ -773,6 +963,8 @@ int run_browse(const GlobalFlags& flags, const std::string& file_path,
                         sym.value("type", "").c_str(), sig.c_str(),
                         exp_str.c_str());
         }
+        print_browse_left_out(*result, file_path, at, kind, exported, sort,
+                              show_locals);
     }
 
     return 0;

@@ -275,6 +275,25 @@
     },
     {
       "answer": [
+        "pb.RootCmd.AddCommand(cmd.NewSuperuserCommand(pb))",
+        "return pb.Execute()"
+      ],
+      "name": "show",
+      "variants": [
+        {
+          "id": "current",
+          "production_faithful": true,
+          "text": "pocketbase.go:164-172 method PocketBase.Start\n// Start starts the application, aka. registers the default system\n// commands (serve, superuser, version) and executes pb.RootCmd.\nfunc (pb *PocketBase) Start() error {\n\t// register system commands\n\tpb.RootCmd.AddCommand(cmd.NewSuperuserCommand(pb))\n\tpb.RootCmd.AddCommand(cmd.NewServeCommand(pb, !pb.hideStartBanner))\n\n\treturn pb.Execute()\n}"
+        },
+        {
+          "id": "annotated",
+          "production_faithful": true,
+          "text": "BODY OF PocketBase.Start [whole] kind=method @ pocketbase.go:164-172\n// Start starts the application, aka. registers the default system\n// commands (serve, superuser, version) and executes pb.RootCmd.\nfunc (pb *PocketBase) Start() error {\n\t// register system commands\n\tpb.RootCmd.AddCommand(cmd.NewSuperuserCommand(pb))\n\tpb.RootCmd.AddCommand(cmd.NewServeCommand(pb, !pb.hideStartBanner))\n\n\treturn pb.Execute()\n}"
+        }
+      ]
+    },
+    {
+      "answer": [
         "Execute"
       ],
       "name": "side_effects",

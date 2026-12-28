@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <fstream>
 #include <string>
 #include <thread>
 
@@ -69,16 +70,47 @@ FileScanner::FileScanner(const Config& config)
     }
 }
 
-ScanResult FileScanner::scan(bool apply_budget) {
+namespace {
+void sort_by_path(std::vector<LeftOutPath>& paths) {
+    std::sort(paths.begin(), paths.end(),
+              [](const LeftOutPath& a, const LeftOutPath& b) {
+                  return a.path < b.path;
+              });
+}
+}  // namespace
+
+void FileScanner::leave_out_binary_content(ScanResult& result) const {
+    std::string head;
+    std::erase_if(result.tasks, [&](const FileTask& task) {
+        head.assign(BinaryDetector::kSampleBytes, '\0');
+        std::ifstream in(task.path, std::ios::binary);
+        in.read(head.data(), static_cast<std::streamsize>(head.size()));
+        head.resize(static_cast<size_t>(in.gcount()));
+        if (!binary_detector_.is_binary_by_magic_number(head)) return false;
+        result.left_out.push_back(
+            {std::filesystem::path(task.path)
+                 .lexically_relative(config_.project.root)
+                 .generic_string(),
+             "binary"});
+        return true;
+    });
+    sort_by_path(result.left_out);
+}
+
+ScanResult FileScanner::scan(bool apply_budget) const {
     ScanResult result;
-    auto& tasks = result.tasks;
     absl::flat_hash_set<uint64_t> visited_inodes;
     std::filesystem::path root(config_.project.root);
 
-    std::error_code ec;
-    if (!std::filesystem::exists(root, ec) || ec) return result;
+    // A root that is missing is one that cannot be read, not an empty one.
+    walk_directory(root, "", visited_inodes, result);
+    sort_by_path(result.left_out);
+    spend_budget(result, apply_budget);
+    return result;
+}
 
-    walk_directory(root, "", visited_inodes, tasks);
+void FileScanner::spend_budget(ScanResult& result, bool apply_budget) const {
+    auto& tasks = result.tasks;
 
     // Sort by priority descending so high-priority files are processed
     // first. Within the same priority bucket, sort by path ascending so
@@ -90,7 +122,7 @@ ScanResult FileScanner::scan(bool apply_budget) {
                   return a.path < b.path;
               });
 
-    if (!apply_budget) return result;
+    if (!apply_budget) return;
 
     // Corpus budget: the priority sort above means the budget is spent on
     // the most valuable files first, and the cut point is deterministic.
@@ -108,7 +140,7 @@ ScanResult FileScanner::scan(bool apply_budget) {
         }
         running_bytes += tasks[i].size;
     }
-    if (cut == tasks.size()) return result;  // within budget
+    if (cut == tasks.size()) return;  // within budget
 
     int64_t over_bytes = 0;
     for (size_t i = cut; i < tasks.size(); ++i) over_bytes += tasks[i].size;
@@ -125,13 +157,12 @@ ScanResult FileScanner::scan(bool apply_budget) {
             " (raise the limits, tighten exclude patterns, or set "
             "index.overflow_policy \"reduced\")";
         tasks.clear();
-        return result;
+        return;
     }
 
     result.skipped_files = static_cast<int>(tasks.size() - cut);
     result.skipped_bytes = over_bytes;
     tasks.resize(cut);
-    return result;
 }
 
 bool path_admissible_for_index(const std::filesystem::path& path,
@@ -161,7 +192,7 @@ void FileScanner::walk_directory(
     const std::filesystem::path& dir,
     const std::string& rel_prefix,
     absl::flat_hash_set<uint64_t>& visited_inodes,
-    std::vector<FileTask>& out) {
+    ScanResult& out) const {
 
     // Symlink cycle detection: track visited directory identities
     uint64_t dir_id = get_inode(dir);
@@ -170,10 +201,18 @@ void FileScanner::walk_directory(
     }
 
     std::error_code ec;
+    const auto unreadable = [&out](const std::filesystem::path& path) {
+        std::string name = path.generic_string();
+        while (name.size() > 1 && name.back() == '/') name.pop_back();
+        out.unreadable.push_back(std::move(name));
+    };
     auto iter = std::filesystem::directory_iterator(dir, ec);
-    if (ec) return;
+    if (ec) return unreadable(dir);
 
-    for (const auto& entry : iter) {
+    std::error_code walk_ec;  // increment(ec): the range-for form throws
+    for (; iter != std::filesystem::directory_iterator();
+         iter.increment(walk_ec)) {
+        const auto& entry = *iter;
         std::string name = entry.path().filename().generic_string();
         if (name.empty()) continue;
         std::string rel_path =
@@ -183,30 +222,49 @@ void FileScanner::walk_directory(
         // a followed one must still land under the root. is_directory and
         // is_regular_file both follow the link, so this gate must come first.
         if (entry.is_symlink(ec) || ec) {
-            if (ec) continue;
-            if (!config_.index.follow_symlinks) continue;
+            if (ec) {
+                unreadable(entry.path());
+                continue;
+            }
+            if (!config_.index.follow_symlinks) {
+                out.left_out.push_back({rel_path, "symlink"});
+                continue;
+            }
             if (!path_admissible_for_index(entry.path(), config_.project.root,
                                            true)) {
+                out.left_out.push_back({rel_path, "symlink out of the root"});
                 continue;
             }
         }
 
         if (entry.is_directory(ec)) {
-            if (ec) continue;
-
-            if (directory_pruned(rel_path)) continue;
+            if (const auto reason = directory_left_out_by(rel_path);
+                !reason.empty()) {
+                out.left_out.push_back({rel_path + '/', reason});
+                continue;
+            }
 
             walk_directory(entry.path(), rel_path, visited_inodes, out);
             continue;
         }
 
-        if (!entry.is_regular_file(ec) || ec) continue;
-
-        auto file_size = static_cast<int64_t>(entry.file_size(ec));
-        if (ec) continue;
-
-        if (!should_process_file(entry.path(), rel_path, file_size))
+        const bool regular = !ec && entry.is_regular_file(ec);
+        if (!ec && !regular) continue;
+        const auto file_size =
+            ec ? int64_t{0} : static_cast<int64_t>(entry.file_size(ec));
+        if (ec) {
+            unreadable(entry.path());
             continue;
+        }
+
+        std::string_view reason = file_left_out_by(entry.path(), rel_path);
+        if (reason.empty() && file_size > config_.index.max_file_size) {
+            reason = "larger than max_file_size";
+        }
+        if (!reason.empty()) {
+            out.left_out.push_back({std::move(rel_path), reason});
+            continue;
+        }
 
         FileTask task;
         // generic_string(), not string(): file-map keys are matched by exact
@@ -220,8 +278,9 @@ void FileScanner::walk_directory(
         task.language = detect_language(task.path);
         task.size = file_size;
         task.priority = get_file_priority(task.path);
-        out.push_back(std::move(task));
+        out.tasks.push_back(std::move(task));
     }
+    if (walk_ec) unreadable(dir);
 }
 
 FileScanner::CompiledGlob FileScanner::compile_glob(std::string pattern) {
@@ -266,6 +325,11 @@ bool FileScanner::matches_compiled(const CompiledGlob& glob,
 }
 
 bool FileScanner::directory_pruned(std::string_view rel_dir) const {
+    return !directory_left_out_by(rel_dir).empty();
+}
+
+std::string_view FileScanner::directory_left_out_by(
+    std::string_view rel_dir) const {
     const size_t slash = rel_dir.rfind('/');
     const std::string_view dirname =
         slash == std::string_view::npos ? rel_dir : rel_dir.substr(slash + 1);
@@ -277,13 +341,13 @@ bool FileScanner::directory_pruned(std::string_view rel_dir) const {
     // list, which the hidden-dir skip must still win against).
     if (!dirname.empty() && dirname[0] == '.' &&
         !hidden_path_explicitly_included(rel_dir, dirname)) {
-        return true;
+        return "hidden";
     }
     if (config_.index.respect_gitignore &&
         gitignore_parser_.should_ignore(rel_dir, true)) {
-        return true;
+        return ".gitignore";
     }
-    if (should_exclude(rel_dir)) return true;
+    if (should_exclude(rel_dir)) return "exclude pattern";
     // An exclude whose last segment is a wildcard under this directory
     // ("**/node_modules/**", "out/*") covers everything inside it but never
     // matches the directory's own path, so the walk used to enter the tree
@@ -293,7 +357,8 @@ bool FileScanner::directory_pruned(std::string_view rel_dir) const {
     std::string dir_with_slash;
     dir_with_slash.reserve(rel_dir.size() + 1);
     dir_with_slash.append(rel_dir).push_back('/');
-    return should_exclude(dir_with_slash);
+    return should_exclude(dir_with_slash) ? "exclude pattern"
+                                          : std::string_view{};
 }
 
 bool FileScanner::directory_admitted(std::string_view rel_dir) const {
@@ -310,7 +375,7 @@ bool FileScanner::file_admitted(const std::filesystem::path& path,
          i = rel_path.find('/', i + 1)) {
         if (directory_pruned(rel_path.substr(0, i))) return false;
     }
-    return file_rules_pass(path, rel_path);
+    return file_left_out_by(path, rel_path).empty();
 }
 
 bool FileScanner::should_exclude(std::string_view rel_path) const {
@@ -340,34 +405,34 @@ bool FileScanner::hidden_path_explicitly_included(
     return false;
 }
 
-bool FileScanner::should_process_file(
-    const std::filesystem::path& path,
-    std::string_view rel_path,
-    int64_t file_size) const {
-    return file_rules_pass(path, rel_path) &&
-           file_size <= config_.index.max_file_size;
-}
-
-bool FileScanner::file_rules_pass(const std::filesystem::path& path,
-                                  std::string_view rel_path) const {
-    if (binary_detector_.is_binary_by_extension(path.string())) return false;
-
+std::string_view FileScanner::file_left_out_by(
+    const std::filesystem::path& path, std::string_view rel_path) const {
+    if (binary_detector_.is_binary_by_extension(path.string())) return "binary";
     if (config_.index.respect_gitignore &&
-        gitignore_parser_.should_ignore(rel_path, false))
-        return false;
-
-    if (should_exclude(rel_path)) return false;
-    if (!should_include(rel_path)) return false;
-
+        gitignore_parser_.should_ignore(rel_path, false)) {
+        return ".gitignore";
+    }
+    if (should_exclude(rel_path)) return "exclude pattern";
+    if (!should_include(rel_path)) return "no include pattern";
     // Attribute gate, path-only (there is no content yet): an attribute that
     // does not activate Index keeps its files out of the index entirely.
     // Every shipped attribute activates it, so a default corpus is scanned
     // exactly as before.
     if (!attr_registry_.activates(attr_classifier_.classify(rel_path),
                                   Capability::Index)) {
-        return false;
+        return "path attribute";
     }
-    return true;
+    return {};
+}
+
+void FileScanner::admit(ScanResult& listed) const {
+    const std::filesystem::path root(config_.project.root);
+    std::erase_if(listed.tasks, [&](FileTask& task) {
+        task.priority = get_file_priority(task.path);
+        return task.size <= 0 || task.size > config_.index.max_file_size ||
+               !file_admitted(root / task.path, task.path);
+    });
+    spend_budget(listed, true);
 }
 
 int FileScanner::get_file_priority(std::string_view path) {

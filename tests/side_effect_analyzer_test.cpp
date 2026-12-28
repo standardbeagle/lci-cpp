@@ -13,6 +13,7 @@
 #include <algorithm>
 #include <filesystem>
 #include <fstream>
+#include <map>
 #include <string>
 
 #ifndef _WIN32
@@ -770,6 +771,62 @@ TEST(GraphPropagatorTest, ReachabilityTieBreaksToSmallestSource) {
     EXPECT_EQ(winner, expected);
 }
 #endif  // !_WIN32
+
+// "Pure" about a function whose callee is not known is a guess: the record
+// names the calls, and so does the record of every caller.
+TEST(TransitivePropagation, APureFunctionNamesTheCallsItCannotKnow) {
+    auto dir = lci::test::unique_temp_dir("lci_se_unknown_");
+    std::filesystem::create_directories(dir);
+    {
+        std::ofstream o(dir / "a.go");
+        o << "package main\n\n"
+             "func one() int { return 1 }\n"
+             "func two() int { return one() + one() }\n"
+             "func trims(s string) string { return text.Reverse(s) }\n"
+             "func outer(s string) string { return trims(s) }\n"
+             "func loop(s string) string { trims(s); return loop(s) }\n"
+             "func makes() func() { return func() { text.Reverse(s) } }\n"
+             "func fIO() { println(1); text.Reverse(s) }\n"
+             "func logs() func() { return func() { fIO() } }\n";
+    }
+    Config config;
+    config.project.root = dir.string();
+    MasterIndex indexer(config);
+    indexer.index_directory(dir.string());
+    SideEffectAnalyzer analyzer("generic");
+    analyzer.populate_from_index(indexer);
+    analyzer.propagate_transitive(indexer);
+    analyzer.propagate_transitive(indexer);  // a second run adds nothing
+
+    auto snap = indexer.ref_tracker().pin();
+    const std::map<std::string, std::vector<std::string>> expected = {
+        {"makes", {"Reverse"}},
+        {"one", {}},          {"two", {}},           {"trims", {"Reverse"}},
+        {"outer", {"trims"}}, {"loop", {"trims"}}, {"fIO", {}}};
+    for (const auto& [name, unknown] : expected) {
+        auto sym = snap->find_symbol_by_name(name);
+        ASSERT_NE(sym, nullptr) << name;
+        auto info = analyzer.get_result(
+            indexer.get_file_path(sym->symbol.file_id), sym->symbol.line,
+            sym->symbol.column);
+        ASSERT_NE(info, nullptr) << name;
+        EXPECT_EQ(info->unknown_calls, unknown) << name;
+        EXPECT_EQ(info->is_pure, name != "fIO") << name;
+        EXPECT_DOUBLE_EQ(info->purity_score, name == "fIO"     ? 0.0
+                                             : unknown.empty() ? 1.0
+                                                               : 0.8)
+            << name;
+    }
+
+    // Effects reach the function literal and the function around it.
+    for (const std::string name : {"logs", ""}) {
+        int impure = 0;
+        for (const auto& [key, info] : analyzer.results()) {
+            impure += info.function_name == name && !info.is_pure;
+        }
+        EXPECT_EQ(impure, 1) << name;
+    }
+}
 
 // The fixpoint must iterate a sorted symbol order. Probe note: by_symbol is
 // keyed by SymbolID (an integer), and absl's integer hash carries no

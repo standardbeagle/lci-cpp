@@ -72,6 +72,7 @@ struct ServerInstance {
     std::string entry_path;  // registry file backing this entry
     std::filesystem::file_time_type last_activity{};
     bool root_exists{};      // false once the indexed root is deleted
+    bool shares_process{};   // its process serves other worktrees too
 };
 
 /// Enumerates this user's live servers registered under `dir`, ordered
@@ -84,6 +85,29 @@ struct ServerInstance {
 /// itself.
 std::vector<ServerInstance> list_server_instances(
     const std::string& dir, const std::string& exclude_entry = {});
+
+/// How long `lci shutdown` waits for a server to exit. Longer than the 5 s
+/// after which a forced shutdown ends a process whose teardown hangs.
+inline constexpr std::chrono::milliseconds kServerExitLimit{10000};
+
+/// What the registry in `dir` says about the server on `address`, read from its
+/// own entry: no server is asked. Only the address is set if there is no entry.
+ServerInstance registered_instance(const std::string& dir,
+                                   const std::string& address);
+
+/// The memory this process holds, in MB, after giving freed memory back to
+/// the system if it is more than `cap_mb`. -1 when the platform does not say.
+long own_memory_mb(int cap_mb);
+
+/// Waits until the server behind `inst` is gone: it no longer answers and has
+/// given its address back. A server stops answering first and tears down
+/// afterwards (it ends a running index build), so silence alone does not mean
+/// that its address is free. `asked` is when it accepted the request to stop:
+/// a server that is up for less time than since then is a successor. False when
+/// `limit`, counted from `asked`, passes first; it looks at least once.
+bool wait_for_server_exit(const ServerInstance& inst,
+                          std::chrono::steady_clock::time_point asked,
+                          std::chrono::milliseconds limit = kServerExitLimit);
 
 // -- JSON request/response types ----------------------------------------------
 
@@ -158,6 +182,12 @@ struct DefinitionLocation {
     int column{};
     std::string signature;
     std::string doc_comment;
+};
+
+struct DefinitionList {
+    std::vector<DefinitionLocation> definitions;
+    /// All there are in the index; more than are listed when a limit cut them.
+    int total{};
 };
 
 struct ReferencesRequest {
@@ -271,14 +301,19 @@ struct InspectSymbolEntry {
 
 struct BrowseFileRequest {
     std::string file;
+    std::string at;  // a commit; empty for the files as they are
     std::optional<int> file_id;
     std::string kind;
     std::optional<bool> exported;
     std::string sort;
     int max{};
     std::string include;
+    bool locals{};
     bool show_imports{};
     bool show_stats{};
+    /// XXH64 of the content the caller holds, as 16 hex digits. An index that
+    /// holds other content answers with an error.
+    std::string if_content_hash;
 };
 
 struct BrowseFileInfoEntry {
@@ -342,6 +377,9 @@ inline constexpr size_t kMinServerWorkerThreads = 2 * kMaxQueuedRequests;
 /// snapshots (karpathy-principles rule 3). Mutexes remain on the write
 /// side only (engine handoff, indexing-thread swap, lifecycle). The server
 /// itself is thread-safe via cpp-httplib's internal thread pool.
+struct CommitIndex;
+class CommitIndexes;
+
 class IndexServer {
   public:
     /// Creates a server that owns its own index (starts indexing on Start).
@@ -389,6 +427,44 @@ class IndexServer {
     /// dispatch_wire provides both).
     void set_mcp_dispatcher(std::function<std::string(const std::string&)> d);
 
+    /// This server is one of several in its process: whoever holds them keeps
+    /// the process within its memory, a forced /shutdown ends the process only
+    /// if this server's own teardown hangs while `running`, how many of them
+    /// are not being stopped, is zero, and for eviction the servers of a
+    /// process count as one. Set before start().
+    void share_process(std::shared_ptr<const std::atomic<int>> running) {
+        others_running_ = std::move(running);
+    }
+
+    /// Starts with few worker threads and adds one, up to the usual number,
+    /// when a request finds none free; they stay. Set before start().
+    void idle_with_few_workers() { few_idle_workers_ = true; }
+
+    /// Installs the handler of POST /worktree: it gets the request body, has
+    /// this process serve another worktree, and returns why not, or nothing.
+    /// Unset => 501.
+    void set_worktree_adder(std::function<std::string(const std::string&)> a) {
+        worktree_adder_ = std::move(a);
+    }
+
+    /// Asked on the build thread before the first build for the index of
+    /// another worktree to start from (MasterIndex::index_directory). It may
+    /// wait for one. Set before start().
+    void set_sibling_index(std::function<std::shared_ptr<MasterIndex>()> s) {
+        sibling_index_ = std::move(s);
+    }
+
+    /// Gives up the memory of the commits that were asked for.
+    void forget_commits();
+    CommitIndexes& commits() { return *commits_; }
+
+    /// When a request other than /ping last came in.
+    std::chrono::steady_clock::time_point last_activity() const {
+        return std::chrono::steady_clock::time_point(
+            std::chrono::nanoseconds(
+                last_activity_ns_.load(std::memory_order_acquire)));
+    }
+
     /// Installs a callback invoked when the server decides to stop itself
     /// (idle timeout, project root deleted, RSS self-cap). Runs on the
     /// reaper thread AFTER the listener has been stopped and the shutdown
@@ -406,9 +482,26 @@ class IndexServer {
     /// True once the index is built and the search engine is published
     /// (the same condition /status reports as ready).
     bool is_ready() const {
-        return engine_published() &&
-               !indexing_active_.load(std::memory_order_acquire);
+        return serving() && !indexing_active_.load(std::memory_order_acquire);
     }
+
+    /// Why the last index build failed, with no index to serve instead.
+    /// Empty while a build runs and once one has succeeded. /status reports
+    /// it as `error`, and the query endpoints answer 503 with it.
+    std::string index_error() const;
+
+    /// Reports the failed build of an externally-managed index, whose owner
+    /// builds it (set_search_engine reports the successful one).
+    void set_index_error(std::string reason);
+
+    /// The same for the first build of an in-process owner, which runs on the
+    /// owner's thread: ignored once a /reindex has taken that build's place,
+    /// whose own outcome counts.
+    void report_first_build_failure(std::string reason);
+
+    /// False, with the reason, when a failed build left the index a mix of two
+    /// generations. For readers that go to it without the engine (MCP).
+    bool index_is_whole(std::string& error) const;
 
     /// Starts listening on the Unix socket. Returns false on failure.
     bool start();
@@ -422,6 +515,9 @@ class IndexServer {
 
     /// Returns true if the server is currently running.
     bool is_running() const;
+
+    /// Returns true while the watch path follows the project root.
+    bool is_watching() const;
 
   private:
     void register_handlers();
@@ -446,18 +542,26 @@ class IndexServer {
                                httplib::Response& res);
     void handle_browse_file(const httplib::Request& req,
                             httplib::Response& res);
+    void handle_show(const httplib::Request& req, httplib::Response& res);
+    void handle_changed(const httplib::Request& req, httplib::Response& res);
 
     // -- Helpers --------------------------------------------------------------
     void json_response(httplib::Response& res, const nlohmann::json& body);
     void error_response(httplib::Response& res, int status,
                         const std::string& message);
     bool require_ready(httplib::Response& res);
+    /// The commit that the request's `at` names, or null for the files as they
+    /// are. False when it is wrong; the response then says so.
+    bool commit_asked_for(const nlohmann::json& body, std::string& at,
+                          std::shared_ptr<CommitIndex>& commit,
+                          httplib::Response& res);
 
     std::string language_from_path(const std::string& path) const;
 
     Config config_;
     std::unique_ptr<MasterIndex> owned_indexer_;
     MasterIndex* indexer_{};
+    std::unique_ptr<CommitIndexes> commits_;
     // The published search engine, and the readiness flag. It is an RCU
     // slot: a handler that uses the engine loads a shared_ptr and holds it
     // for the whole call, so a reindex that publishes a new engine frees the
@@ -472,6 +576,19 @@ class IndexServer {
         return search_engine_.load(std::memory_order_acquire) != nullptr;
     }
     void publish_engine(std::shared_ptr<SearchEngine> engine);
+
+    /// An engine is there and what it reads is one generation. An engine alone
+    /// is not enough: a build that breaks off publishes what it has written
+    /// before its thread can withdraw the engine.
+    bool serving() const;
+
+    /// Runs a build of indexer_. False when it failed, with `error` saying why.
+    /// An exception is such a failure: the build runs on its own thread, where
+    /// one that escaped would end the process.
+    bool run_build(const std::function<bool()>& build, std::string& error);
+    mutable std::mutex index_error_mu_;
+    std::string index_error_;  // Guarded by index_error_mu_.
+    std::atomic<int64_t> index_failed_at_ns_{0};  // 0 = no failed build.
 
     httplib::Server svr_;
     std::string socket_path_;
@@ -542,9 +659,23 @@ class IndexServer {
     std::atomic<int64_t> last_registry_touch_ns_{0};
     std::string registry_dir_;   // empty = registry/eviction disabled
     std::string registry_path_;  // this server's registry file, once published
+    // Tells the servers of one process apart in the registry.
+    const uint64_t serial_ = [] {
+        static std::atomic<uint64_t> last{0};
+        return ++last;
+    }();
 
     // POST /mcp dispatcher (see set_mcp_dispatcher). Set before start().
     std::function<std::string(const std::string&)> mcp_dispatcher_;
+
+    std::shared_ptr<const std::atomic<int>> others_running_;  // see share_process
+    bool few_idle_workers_{false};
+    std::function<std::string(const std::string&)> worktree_adder_;
+    std::function<std::shared_ptr<MasterIndex>()> sibling_index_;
+    // Set once teardown has finished; the watchdog of a forced /shutdown can
+    // outlive this server.
+    std::shared_ptr<std::atomic<bool>> torn_down_ =
+        std::make_shared<std::atomic<bool>>(false);
 
     // Self-stop notification (see set_self_stop_callback). Set before
     // start(); invoked from request_self_stop with the stop reason.
@@ -574,6 +705,15 @@ class IndexServer {
     // which terminates the process.
     std::thread indexing_thread_;
     std::mutex indexing_thread_mu_;
+    // The thread's body has not returned: it alone says when its build is over.
+    // Under build_end_mu_, like the next one.
+    bool own_build_running_ = false;
+    // The owner published an engine while the build ran: its end makes the
+    // engine count (models/races/late-engine-race.kdl).
+    bool engine_waits_for_build_ = false;
+    // Taken last and held for a few stores only: the build's thread takes it
+    // while indexing_thread_mu_ may be held to join that thread.
+    std::mutex build_end_mu_;
 
     // Cancels and joins any background indexing thread. Safe to call
     // multiple times. Called from shutdown().
@@ -582,17 +722,20 @@ class IndexServer {
     void stop_listener_once();
 
     // -- Watch path -----------------------------------------------------------
-    // Per-server watch pipeline, started once a built index is live and
-    // stopped (destroyed, joining the efsw worker and debounce timer) on
-    // shutdown. Lifecycle-only: never touched from a request path.
-    // Concurrency: set_search_engine/start/teardown are owner-thread
-    // operations, and the one non-owner caller — the start-up indexing
-    // thread — is joined by cancel_indexing_thread() before
-    // shutdown_locked() stops the pipeline, so no lock guards the member.
-    // No-op when watch_mode is off or a pipeline is already running.
+    // Per-server watch pipeline, stopped (destroyed, joining the efsw worker
+    // and debounce timer) on shutdown. Lifecycle-only: never touched from a
+    // request path.
+    // Concurrency: set_search_engine() starts it from the thread that built
+    // the index, which in `lci mcp` is a warmup thread that can finish while
+    // the transport thread runs shutdown(). `watch_mu_` guards the pointer,
+    // and `watch_closed_` keeps a start that arrives after shutdown() from
+    // leaving a watcher behind; the next start() opens it again
+    // (models/tla/WatchShutdown.tla).
     void start_watch_pipeline();
     void stop_watch_pipeline();
+    mutable std::mutex watch_mu_;
     std::unique_ptr<WatchPipeline> watch_pipeline_;
+    bool watch_closed_ = false;
 
     // Cancels any in-flight indexing run, joins its thread, and
     // installs `new_thread` as the active indexing thread. Atomic with
