@@ -636,20 +636,66 @@ std::vector<ProjectDictionary::Meaning> ProjectDictionary::meanings_of(
     return out;
 }
 
+std::vector<ProjectDictionary::Reading> ProjectDictionary::readings_of(
+    std::string_view question) const {
+    constexpr size_t kMostWords = 32;
+    constexpr size_t kLongestPhrase = 4;
+    constexpr size_t kMostReadings = 8;
+    std::vector<std::string> said;
+    for_each_word(question, [&](std::string_view word) {
+        if (said.size() < kMostWords) said.emplace_back(word);
+    });
+    std::vector<Reading> out;
+    const auto read = [&](const std::vector<std::string>& all, float weight) {
+        Reading reading{{}, weight};
+        for (const bool fillers : {false, true}) {
+            if (!reading.words.empty()) break;  // Only fillers were asked for.
+            for (const auto& word : all) {
+                if (is_filler(word) == fillers &&
+                    reading.words.size() < kMostWords &&
+                    std::find(reading.words.begin(), reading.words.end(),
+                              word) == reading.words.end()) {
+                    reading.words.push_back(word);
+                }
+            }
+        }
+        if (!reading.words.empty()) out.push_back(std::move(reading));
+    };
+    read(said, kOwnWord);
+    if (term_by_stem_.empty()) return out;
+    // A phrase of the glossary, said with the other names of its term. One
+    // word alone is in `meanings_of`.
+    for (size_t from = 0; from < said.size(); ++from) {
+        std::string phrase = said[from];
+        for (size_t to = from + 1;
+             to < said.size() && to - from < kLongestPhrase; ++to) {
+            phrase += ' ';
+            phrase += said[to];
+            const Term* term = term_for(phrase);
+            if (term == nullptr) continue;
+            const std::string key = stems_of(phrase);
+            const auto say = [&](const std::string& name) {
+                if (out.size() >= kMostReadings || stems_of(name) == key) return;
+                std::vector<std::string> other(said.begin(),
+                                               said.begin() + from);
+                for_each_word(name, [&](std::string_view word) {
+                    other.emplace_back(word);
+                });
+                other.insert(other.end(), said.begin() + to + 1, said.end());
+                read(other, kGlossary);
+            };
+            say(term->name);
+            for (const auto& name : term->avoid) say(name);
+        }
+    }
+    return out;
+}
+
 std::vector<FoundElement> ProjectDictionary::find(std::string_view question,
                                                   size_t limit,
                                                   const Wanted& wanted) const {
-    std::vector<std::string> words;
-    std::vector<std::string> fillers;
-    for_each_word(question, [&](std::string_view word) {
-        auto& list = is_filler(word) ? fillers : words;
-        if (std::find(list.begin(), list.end(), word) == list.end()) {
-            list.emplace_back(word);
-        }
-    });
-    if (words.empty()) words = std::move(fillers);
-    if (words.empty() || elements_.empty()) return {};
-    if (words.size() > 32) words.resize(32);
+    if (elements_.empty()) return {};
+    const std::vector<Reading> readings = readings_of(question);
 
     struct Score {
         float sum{};
@@ -658,57 +704,68 @@ std::vector<FoundElement> ProjectDictionary::find(std::string_view question,
         float covered{};
         uint32_t matched{};
     };
-    absl::flat_hash_map<uint32_t, Score> scores;
-    float whole = 0.0F;
-    const auto all = static_cast<double>(elements_.size());
-    for (size_t w = 0; w < words.size(); ++w) {
-        const auto meanings = meanings_of(words[w]);
-        // How telling the word is: by its own spread, or as an unknown word.
-        size_t spread = 0;
-        for (const Meaning& m : meanings) {
-            if (m.weight == kOwnWord) spread = postings_[m.word].size();
-        }
-        const auto telling = static_cast<float>(
-            std::log(1.0 + (all - static_cast<double>(spread) + 0.5) /
-                               (static_cast<double>(spread) + 0.5)));
-        whole += telling;
-        for (const Meaning& m : meanings) {
-            const auto& postings = postings_[m.word];
-            const auto rarity = static_cast<float>(
-                std::log(1.0 +
-                         (all - static_cast<double>(postings.size()) + 0.5) /
-                             (static_cast<double>(postings.size()) + 0.5)));
-            for (const Posting& p : postings) {
-                const float points =
-                    m.weight * p.weight * std::min(rarity, telling);
-                Score& s = scores[p.element];
-                if (s.word != static_cast<int>(w)) {
-                    s.word = static_cast<int>(w);
-                    s.best_of_word = 0.0F;
-                    s.covered += telling * m.weight;
-                    s.matched |= 1U << w;
-                }
-                if (points > s.best_of_word) {
-                    s.sum += points - s.best_of_word;
-                    s.best_of_word = points;
-                }
-            }
-        }
-    }
-
     struct Ranked {
         uint32_t element;
         float score;
         uint32_t matched;
+        uint32_t reading;
     };
-    std::vector<Ranked> ranked;
-    ranked.reserve(scores.size());
-    for (const auto& [element, s] : scores) {
-        const float share = s.covered / whole;
-        ranked.push_back({element,
-                          s.sum * share * share * elements_[element].prior,
-                          s.matched});
+    // Of an element that several readings find, the best counts.
+    absl::flat_hash_map<uint32_t, Ranked> best_of;
+    absl::flat_hash_map<uint32_t, Score> scores;
+    const auto all = static_cast<double>(elements_.size());
+    for (uint32_t r = 0; r < readings.size(); ++r) {
+        const auto& words = readings[r].words;
+        scores.clear();
+        float whole = 0.0F;
+        for (size_t w = 0; w < words.size(); ++w) {
+            const auto meanings = meanings_of(words[w]);
+            // How telling the word is: by its own spread, or as an unknown word.
+            size_t spread = 0;
+            for (const Meaning& m : meanings) {
+                if (m.weight == kOwnWord) spread = postings_[m.word].size();
+            }
+            const auto telling = static_cast<float>(
+                std::log(1.0 + (all - static_cast<double>(spread) + 0.5) /
+                                   (static_cast<double>(spread) + 0.5)));
+            whole += telling;
+            for (const Meaning& m : meanings) {
+                const auto& postings = postings_[m.word];
+                const auto rarity = static_cast<float>(
+                    std::log(1.0 +
+                             (all - static_cast<double>(postings.size()) + 0.5) /
+                                 (static_cast<double>(postings.size()) + 0.5)));
+                for (const Posting& p : postings) {
+                    const float points =
+                        m.weight * p.weight * std::min(rarity, telling);
+                    Score& s = scores[p.element];
+                    if (s.word != static_cast<int>(w)) {
+                        s.word = static_cast<int>(w);
+                        s.best_of_word = 0.0F;
+                        s.covered += telling * m.weight;
+                        s.matched |= 1U << w;
+                    }
+                    if (points > s.best_of_word) {
+                        s.sum += points - s.best_of_word;
+                        s.best_of_word = points;
+                    }
+                }
+            }
+        }
+
+        for (const auto& [element, s] : scores) {
+            const float share = s.covered / whole;
+            const Ranked found{element,
+                               readings[r].weight * s.sum * share * share *
+                                   elements_[element].prior,
+                               s.matched, r};
+            const auto [it, is_new] = best_of.try_emplace(element, found);
+            if (!is_new && found.score > it->second.score) it->second = found;
+        }
     }
+    std::vector<Ranked> ranked;
+    ranked.reserve(best_of.size());
+    for (const auto& [element, found] : best_of) ranked.push_back(found);
     // A heap with the best on top: only as many are sorted, and shown to
     // `wanted`, as the answer needs.
     const auto worse = [](const Ranked& a, const Ranked& b) {
@@ -725,6 +782,7 @@ std::vector<FoundElement> ProjectDictionary::find(std::string_view question,
         const auto& symbol = elements_[best.element].symbol;
         if (wanted && !wanted(*symbol)) continue;
         FoundElement found{symbol, best.score, {}};
+        const auto& words = readings[best.reading].words;
         for (size_t w = 0; w < words.size(); ++w) {
             if ((best.matched & (1U << w)) != 0) {
                 found.matched.push_back(words[w]);

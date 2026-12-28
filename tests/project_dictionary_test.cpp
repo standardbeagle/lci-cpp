@@ -121,6 +121,24 @@ TEST_F(ProjectDictionaryTest, GlossaryComesBeforeEverythingElse) {
     EXPECT_EQ(first("sandbox folder"), "FolderFor");
 }
 
+TEST_F(ProjectDictionaryTest, PhraseToAvoidFindsWhatTheTermNames) {
+    write("src/Paths.cs",
+          "public class Paths { public string BranchArea() { return null; } }\n");
+    index();
+    EXPECT_NE(first("private zone"), "BranchArea");
+    EXPECT_NE(first("open the private zone"), "BranchArea");
+
+    write("GLOSSARY.md",
+          "**Branch area**: where a branch is worked on.\n"
+          "_Avoid_: private zone\n");
+    index();
+    EXPECT_EQ(first("private zone"), "BranchArea");
+    EXPECT_EQ(first("open the private zone"), "BranchArea");
+    // Half of the phrase is not the phrase.
+    EXPECT_NE(first("private"), "BranchArea");
+    EXPECT_EQ(first("branch area"), "BranchArea");
+}
+
 TEST_F(ProjectDictionaryTest, WithoutTheGlossaryItsWordFindsNothingOfIt) {
     index();
     EXPECT_FALSE(word("sandbox").contains("term"));

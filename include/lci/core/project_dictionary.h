@@ -126,6 +126,13 @@ class ProjectDictionary {
     void read_glossary(const MasterIndex& index);
     void add_elements(const MasterIndex& index);
     std::vector<Meaning> meanings_of(const std::string& word) const;
+    /// The question in the words it has, and once more for each other name of
+    /// a glossary term that it says in several words.
+    struct Reading {
+        std::vector<std::string> words;
+        float weight;
+    };
+    std::vector<Reading> readings_of(std::string_view question) const;
     std::vector<Meaning> named_where_comments_say(WordId word,
                                                   size_t limit) const;
 

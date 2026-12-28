@@ -179,8 +179,7 @@ def rates(rows, way):
 def with_servers_of_its_own():
     """No server of an earlier run answers: the sockets are in a new folder.
 
-    `lci shutdown` comes back while the server is still on its way out, and
-    the next command can then meet the old one.
+    `lci shutdown` comes back while the server is still on its way out.
     """
     folder = tempfile.TemporaryDirectory(
         prefix="lci-", dir="/tmp", ignore_cleanup_errors=True)
