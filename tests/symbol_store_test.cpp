@@ -694,17 +694,13 @@ TEST(SymbolLocationIndexTest, BenchmarkPositionLookup) {
 // ---------------------------------------------------------------------------
 TEST(SymbolStoreTest, SetUpdateCostPerSymbolIndependentOfNameBucketSize) {
     constexpr int kSymbolCount = 20000;
-    constexpr int kSharedNameCount = 5;
     auto build = [](bool shared_names) {
-        static const char* kNames[kSharedNameCount] = {
-            "render", "get", "set", "init", "constructor"};
         SymbolStore store(kSymbolCount);
         for (int i = 0; i < kSymbolCount; ++i) {
             // One file per symbol so the file bucket stays size 1 and the
             // measured dimension is the shared-name bucket.
             const std::string name =
-                shared_names ? kNames[i % kSharedNameCount]
-                             : "unique_" + std::to_string(i);
+                shared_names ? "render" : "unique_" + std::to_string(i);
             store.set(static_cast<SymbolID>(i + 1),
                       make_symbol(static_cast<SymbolID>(i + 1),
                                   name, SymbolType::Function,
@@ -753,7 +749,7 @@ TEST(SymbolStoreTest, SetUpdateCostPerSymbolIndependentOfNameBucketSize) {
     EXPECT_EQ(shared.stats().total_symbols, kSymbolCount);
     EXPECT_EQ(unique.get_symbols_by_name("render").size(), 0u);
     EXPECT_EQ(shared.get_symbols_by_name("render").size(),
-              static_cast<size_t>(kSymbolCount / kSharedNameCount));
+              static_cast<size_t>(kSymbolCount));
     std::printf("[ SetUpdateScaling ] unique=%lldns/sym shared=%lldns/sym ratio=%.2f\n",
                 unique_ns, shared_ns, ratio);
     std::fflush(stdout);
