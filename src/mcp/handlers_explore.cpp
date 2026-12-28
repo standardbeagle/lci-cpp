@@ -668,17 +668,15 @@ ToolResult handle_inspect_symbol(const nlohmann::json& params,
 
 ToolResult handle_show(const nlohmann::json& params, MasterIndex& indexer) {
     const std::string targets = params.value("targets", "");
-    if (targets.empty()) {
-        return make_error_response("show", "'targets' parameter is required");
-    }
     const int max_lines = params.value("max_lines", kShowMaxLines);
     if (max_lines < 1) {
         return make_error_response("show", "'max_lines' must be 1 or more");
     }
     ShownSource shown = show_source(indexer, {targets}, max_lines);
-    const auto asked = 1 + std::count(targets.begin(), targets.end(), ',');
-    return {std::move(shown.text),
-            std::cmp_equal(shown.not_found.size(), asked)};
+    if (shown.asked == 0) {
+        return make_error_response("show", "'targets' parameter is required");
+    }
+    return {std::move(shown.text), shown.not_found.size() == shown.asked};
 }
 
 // -- handle_callers -----------------------------------------------------------

@@ -26,6 +26,8 @@ struct ShownSource {
     std::string text;
     /// The targets that named nothing; `text` says why.
     std::vector<std::string> not_found;
+    /// How many targets were asked for; blank ones do not count.
+    size_t asked{};
 };
 
 /// The code behind each target (or comma list of them), with the comment and

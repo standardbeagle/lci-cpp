@@ -128,6 +128,18 @@ std::string_view trimmed(std::string_view s) {
     return s.substr(first, s.find_last_not_of(" \t") - first + 1);
 }
 
+/// The first line of the block comment that ends line `last`, or 0 when there
+/// is more than that comment on its lines.
+int first_line_of_block_comment(const SourceFile& file, int last) {
+    std::string_view text = trimmed(file.line(last));
+    text.remove_suffix(2);
+    for (int n = last;; text = trimmed(file.line(--n))) {
+        if (text.find("*/") != std::string_view::npos) return 0;
+        if (text.starts_with("/*")) return n;
+        if (n == 1 || text.find("/*") != std::string_view::npos) return 0;
+    }
+}
+
 /// The first line of the comments, attributes and decorators right above
 /// `line`, or `line` itself.
 int first_line_with_comment(const SourceFile& file, int line) {
@@ -138,21 +150,18 @@ int first_line_with_comment(const SourceFile& file, int line) {
     int first = line;
     while (first > 1) {
         const std::string_view above = trimmed(file.line(first - 1));
-        if (above.ends_with("*/")) {
-            int open = first - 1;
-            while (open > 1 &&
-                   file.line(open).find("/*") == std::string_view::npos) {
-                --open;
-            }
-            if (!trimmed(file.line(open)).starts_with("/*")) break;
+        const bool line_comment = above.starts_with("//") ||
+                                  (hash_comments && above.starts_with("#"));
+        if (!line_comment && above.ends_with("*/")) {
+            const int open = first_line_of_block_comment(file, first - 1);
+            if (open == 0) break;
             first = open;
             continue;
         }
         const bool belongs =
-            above.starts_with("//") || above.starts_with("#[") ||
+            line_comment || above.starts_with("#[") ||
             above.starts_with("@") || above.starts_with("template<") ||
             above.starts_with("template <") ||
-            (hash_comments && above.starts_with("#")) ||
             (bracket_attributes && above.starts_with("["));
         if (!belongs) break;
         --first;
@@ -273,11 +282,11 @@ std::optional<LineSpan> parse_lines(std::string_view s) {
 }
 
 /// The colon between file and name. `::` belongs to the name, and the one of
-/// `C:/src` to the file.
+/// `C:/src` to the file. One with nothing before it names no file.
 size_t file_colon(std::string_view target) {
-    for (size_t i = target.size(); i-- > 0;) {
+    for (size_t i = target.size(); i-- > 1;) {
         if (target[i] != ':') continue;
-        if (i > 0 && target[i - 1] == ':') {
+        if (target[i - 1] == ':') {
             --i;
             continue;
         }
@@ -290,6 +299,7 @@ size_t file_colon(std::string_view target) {
 void SourceAnswer::add(std::string_view target) {
     target = trimmed(target);
     if (target.empty()) return;
+    ++out_.asked;
     if (!out_.text.empty()) out_.text += '\n';
     std::string spelled(target);
     // The index holds every path with '/', on Windows too.
@@ -327,7 +337,9 @@ void SourceAnswer::add_range(std::string_view asked_file, LineSpan asked,
                                 file.path() + ": it has " +
                                 std::to_string(file.line_count()) + " lines");
     }
-    asked.last = std::min(asked.last, file.line_count());
+    const int end = std::min(asked.last, file.line_count());
+    asked.last = end;
+    if (asked.size() > max_lines_) asked.last = asked.first + max_lines_ - 1;
 
     // The functions that the lines touch, the longest first: one that does
     // not fit leaves its place to those inside it.
@@ -370,8 +382,6 @@ void SourceAnswer::add_range(std::string_view asked_file, LineSpan asked,
             cut.push_back(&t);
         }
     }
-    const int end = shown.last;
-    shown.last = std::min(end, shown.first + max_lines_ - 1);
 
     std::sort(whole.begin(), whole.end(),
               [](const Touched* a, const Touched* b) {
@@ -385,7 +395,12 @@ void SourceAnswer::add_range(std::string_view asked_file, LineSpan asked,
         out_.text += " and " + std::to_string(whole.size() - 5) + " more";
     }
     out_.text += '\n';
-    note_stale(file, file.stale());
+    note_stale(file, file.stale() ||
+                         std::any_of(whole.begin(), whole.end(),
+                                     [&](const Touched* t) {
+                                         return file.stale_at(t->sym->symbol,
+                                                              t->span);
+                                     }));
     if (choice->ambiguous_total > 1) {
         note(std::to_string(choice->ambiguous_total) +
              " files end in this path; this is the first. Give more of the "
@@ -533,8 +548,14 @@ void SourceAnswer::add_symbols(std::string_view asked_file,
     };
     std::vector<Shown> whole;
     std::vector<std::string> listed;
+    std::string unreadable;
     for (const SymbolHandle& sym : found) {
         const SourceFile file(index_, sym->symbol.file_id);
+        if (file.line_count() == 0) {
+            unreadable = file.path() + " was indexed with " + described(*sym) +
+                         ", but cannot be read now";
+            continue;
+        }
         const LineSpan span = span_of(file, sym->symbol);
         // A constructor inside the class of the same name is already there.
         if (std::any_of(whole.begin(), whole.end(), [&](const Shown& s) {
@@ -560,6 +581,10 @@ void SourceAnswer::add_symbols(std::string_view asked_file,
         print(file, span);
         whole.push_back({sym->symbol.file_id, span});
         left -= span.size();
+    }
+    if (!unreadable.empty()) {
+        if (left == max_lines_) return miss(target, unreadable);
+        note(unreadable);
     }
     if (!listed.empty()) {
         constexpr size_t kMostListed = 20;

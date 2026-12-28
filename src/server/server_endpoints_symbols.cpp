@@ -509,14 +509,16 @@ void IndexServer::handle_show(const httplib::Request& req,
         error_response(res, 400, decode_error);
         return;
     }
-    if (targets.empty() || max_lines < 1) {
-        error_response(res, 400,
-                       targets.empty() ? "targets is required"
-                                       : "max_lines must be 1 or more");
+    if (max_lines < 1) {
+        error_response(res, 400, "max_lines must be 1 or more");
         return;
     }
 
     ShownSource shown = show_source(*indexer_, targets, max_lines);
+    if (shown.asked == 0) {
+        error_response(res, 400, "targets is required");
+        return;
+    }
     json_response(res, {{"text", std::move(shown.text)},
                         {"not_found", std::move(shown.not_found)}});
 }

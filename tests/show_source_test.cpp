@@ -6,12 +6,14 @@
 
 #include <filesystem>
 #include <fstream>
+#include <limits>
 #include <memory>
 #include <sstream>
 #include <string>
 #include <vector>
 
 #include <lci/config.h>
+#include <lci/core/symbol_filter.h>
 #include <lci/core/symbol_source.h>
 #include <lci/indexing/master_index.h>
 #include <lci/mcp/handlers_explore.h>
@@ -252,6 +254,75 @@ TEST_F(ShowSourceTest, CommentBehindCodeAndBlankLineAreNotTheFunctions) {
               "a.cpp:6-9 function second\n" + numbered(src, 6, 9));
 }
 
+TEST_F(ShowSourceTest, CommentThatOnlyEndsLikeABlockCommentTakesNoCodeAlong) {
+    const std::string src =
+        "/* about the file */\n"
+        "int unrelated() { return 1; }\n"
+        "// handles the closing */\n"
+        "int line_comment() { return 2; }\n"
+        "/* a */ int x = 0; /* b */\n"
+        "int two_comments() { return 3; }\n"
+        "/* c */ int y = 0; /* d\n"
+        "   e */\n"
+        "int code_before() { return 4; }\n";
+    write("a.cpp", src);
+    index();
+    EXPECT_EQ(show("line_comment"),
+              "a.cpp:3-4 function line_comment\n" + numbered(src, 3, 4));
+    EXPECT_EQ(show("two_comments"),
+              "a.cpp:6-6 function two_comments\n" + numbered(src, 6, 6));
+    EXPECT_EQ(show("code_before"),
+              "a.cpp:9-9 function code_before\n" + numbered(src, 9, 9));
+}
+
+TEST_F(ShowSourceTest, RangeOverTheLimitNamesOnlyWhatItPrints) {
+    write("src/Mover.cs", kMover);
+    index();
+    const std::string text = show("src/Mover.cs:6-16", 8);
+    EXPECT_TRUE(text.starts_with("src/Mover.cs:6-13 method Mover.Move\n" +
+                                 numbered(kMover, 6, 13)))
+        << text;
+    EXPECT_TRUE(has(text, "lines 14-16 not shown")) << text;
+    EXPECT_FALSE(has(text, "Mover.Stop")) << text;
+}
+
+TEST_F(ShowSourceTest, LargestLimitShowsTheWholeFunction) {
+    write("src/Mover.cs", kMover);
+    index();
+    const int most = std::numeric_limits<int>::max();
+    EXPECT_EQ(show("src/Mover.cs:10-12", most), show("Move"));
+    EXPECT_EQ(show("Move", most), show("Move"));
+}
+
+TEST_F(ShowSourceTest, TargetWithoutAFileBeforeTheColonNamesNothing) {
+    write("src/Mover.cs", kMover);
+    index();
+    for (const char* target : {":10-12", ":", ":Move"}) {
+        const ShownSource shown = show_source(*index_, {target});
+        EXPECT_EQ(shown.not_found, std::vector<std::string>{target})
+            << shown.text;
+    }
+}
+
+TEST_F(ShowSourceTest, FileWhoseContentTheIndexLetGoIsReadFromDisk) {
+    write("src/Mover.cs", kMover);
+    index();
+    const std::string before = show("Move");
+    const auto chosen = find_indexed_file(*index_, "src/Mover.cs", false);
+    ASSERT_TRUE(chosen);
+    index_->file_content_store().invalidate_file_by_id(chosen->id);
+    EXPECT_EQ(show("Move"), before);
+    EXPECT_EQ(show("src/Mover.cs:10-11"), before);
+
+    write("src/Mover.cs", std::string(10, '\n') + kMover);
+    EXPECT_TRUE(has(show("src/Mover.cs:10-11"), "has changed since"));
+
+    std::filesystem::remove(root_ / "src/Mover.cs");
+    const ShownSource gone = show_source(*index_, {"Move"});
+    EXPECT_EQ(gone.not_found, std::vector<std::string>{"Move"});
+    EXPECT_TRUE(has(gone.text, "cannot be read now")) << gone.text;
+}
+
 TEST_F(ShowSourceTest, McpToolAnswersWithTheSameText) {
     write("src/Mover.cs", kMover);
     index();
@@ -260,6 +331,10 @@ TEST_F(ShowSourceTest, McpToolAnswersWithTheSameText) {
     EXPECT_EQ(ok.text, show_source(*index_, {"Move,Nope"}).text);
     EXPECT_TRUE(mcp::handle_show({{"targets", "Nope"}}, *index_).is_error);
     EXPECT_TRUE(mcp::handle_show(nlohmann::json::object(), *index_).is_error);
+    for (const char* nothing : {"Nope,", ",Nope", "Nope,,Missing", " ", ","}) {
+        EXPECT_TRUE(mcp::handle_show({{"targets", nothing}}, *index_).is_error)
+            << nothing;
+    }
 }
 
 }  // namespace
