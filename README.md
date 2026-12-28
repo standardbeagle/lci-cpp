@@ -134,9 +134,17 @@ host). Three policies bound it, all under a `server` block in `.lci.kdl`:
 | Setting | Default | Effect |
 |---|---|---|
 | `idle_timeout_sec` | `1800` | exit after this long with no real request (`/ping` doesn't count); the next command respawns |
-| `max_instances` | `8` | a starting server asks the least-recently-active servers beyond this cap to stop |
-| `max_rss_mb` | `4096` | self-cap; the server sheds cache and, if still over, exits rather than grow past this RSS (`0` disables) |
+| `max_instances` | `8` | a starting server asks the least-recently-active server processes beyond this cap to stop |
+| `max_rss_mb` | `4096` | self-cap; the server sheds cache and, if still over, exits rather than grow past this RSS (`0` disables). A process that serves several worktrees stops serving the one used longest ago |
 | — | always on | exit within ~500 ms of the indexed root being deleted |
+
+The worktrees of one repository share a process (not on Windows). The first
+command in another worktree asks the running server to serve that one too. Its
+index starts as a copy of the first one's that shares memory with it, and only
+the files whose bytes differ are parsed; when more than a tenth of them do, or
+the two configs index differently, it is built from scratch. Each worktree
+keeps a socket, an idle timeout and a line in `lci servers` of its own, and it
+never answers with another one's version of a file.
 
 `lci servers` shows what is running and which root each one serves — the socket
 name hashes the root, so the filesystem alone cannot tell you. `lci shutdown`
