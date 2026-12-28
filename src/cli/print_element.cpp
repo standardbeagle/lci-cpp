@@ -81,7 +81,12 @@ std::string meta_of(const nlohmann::json& e) {
     }
     // A resolved count of 0 is no proof of an unused symbol while calls of
     // its name stay unattributed: name them beside it.
-    std::string in = std::to_string(e.value("incoming_refs", 0)) + " incoming";
+    const int incoming = e.value("incoming_refs", 0);
+    std::string in = std::to_string(incoming) + " incoming";
+    if (e.value("dynamic_callers", 0) + e.value("unresolved_callers", 0) > 0) {
+        in = incoming > 0 ? std::to_string(incoming) + " confirmed incoming"
+                          : std::string("none confirmed incoming");
+    }
     if (const int n = e.value("dynamic_callers", 0); n > 0) {
         in += " + " + std::to_string(n) + " " +
               e.value("dynamic_certainty", "possible") +
