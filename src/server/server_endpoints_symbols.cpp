@@ -61,6 +61,18 @@ namespace {
 // "" (empty), matching Go's httpLanguageFromPath default and the field-omission
 // contract downstream.
 
+/// The `levels` of a request. Without them the endpoints answer with their
+/// older fields, which editors read.
+std::optional<LevelSet> levels_in(const nlohmann::json& body,
+                                  std::string& error) {
+    std::string list;
+    if (!server_request::optional_string(body, "levels", list, error) ||
+        list.empty()) {
+        return std::nullopt;
+    }
+    return parse_levels(list, error);
+}
+
 }  // namespace
 
 // -- Endpoint: /list-symbols --------------------------------------------------
@@ -119,6 +131,11 @@ void IndexServer::handle_list_symbols(const httplib::Request& req,
     }
 
     filter.kinds = parse_symbol_kinds(kind_str, decode_error);
+    if (!decode_error.empty()) {
+        error_response(res, 400, decode_error);
+        return;
+    }
+    const auto levels_asked = levels_in(body, decode_error);
     if (!decode_error.empty()) {
         error_response(res, 400, decode_error);
         return;
@@ -211,6 +228,7 @@ void IndexServer::handle_list_symbols(const httplib::Request& req,
 
     const int total = static_cast<int>(rows.size());
     nlohmann::json entries = nlohmann::json::array();
+    ElementLevels levels(*indexer_, *rt_snap);
     for (int i = offset;
          i < total && static_cast<int>(entries.size()) < max_results; ++i) {
         const auto& sym = rows[static_cast<size_t>(i)].sym;
@@ -226,12 +244,18 @@ void IndexServer::handle_list_symbols(const httplib::Request& req,
         // stay identical and signatures only appear where Go
         // surfaces them.
         nlohmann::json e;
-        ElementLevels::row(e, *sym, file_path);
+        if (levels_asked) {
+            levels.write(e, *sym, file_path, *levels_asked,
+                         ElementLevels::Detail::Row);
+        } else {
+            ElementLevels::row(e, *sym, file_path);
+        }
         entries.push_back(e);
     }
 
     nlohmann::json j;
     j["symbols"] = entries;
+    levels.write_costs(j);
     j["total"] = total;
     j["showing"] = static_cast<int>(entries.size());
     j["has_more"] =
@@ -272,6 +296,11 @@ void IndexServer::handle_inspect_symbol(const httplib::Request& req,
         return;
     }
 
+    const auto levels_asked = levels_in(body, decode_error);
+    if (!decode_error.empty()) {
+        error_response(res, 400, decode_error);
+        return;
+    }
     const auto type_kinds = parse_symbol_kinds(type_filter, decode_error);
     if (!decode_error.empty()) {
         error_response(res, 400, decode_error);
@@ -287,13 +316,14 @@ void IndexServer::handle_inspect_symbol(const httplib::Request& req,
 
     // Try by ID first
     if (!id_str.empty()) {
-        auto decoded = decode_symbol_id(id_str);
-        if (decoded.has_value()) {
-            auto sym =
-                rt_snap->get_enhanced_symbol(decoded.value());
-            if (sym != nullptr) {
-                matched.push_back(sym);
+        for (std::string_view list = id_str;;) {
+            const size_t comma = list.find(',');
+            if (const auto id = decode_symbol_id(list.substr(0, comma))) {
+                auto sym = rt_snap->get_enhanced_symbol(*id);
+                if (sym != nullptr) matched.push_back(std::move(sym));
             }
+            if (comma == std::string_view::npos) break;
+            list.remove_prefix(comma + 1);
         }
     }
 
@@ -334,6 +364,12 @@ void IndexServer::handle_inspect_symbol(const httplib::Request& req,
         auto fp = indexer_->get_file_path(sym->symbol.file_id);
 
         nlohmann::json e;
+        if (levels_asked) {
+            levels.write(e, *sym, fp, *levels_asked,
+                         ElementLevels::Detail::Full);
+            symbols.push_back(std::move(e));
+            continue;
+        }
         ElementLevels::name(e, *sym, fp);
         ElementLevels::id(e, *sym);
         // Consumed by the CLI's `--enhanced` / `--assembly` modes to render
@@ -383,6 +419,7 @@ void IndexServer::handle_inspect_symbol(const httplib::Request& req,
     nlohmann::json j;
     j["symbols"] = symbols;
     j["count"] = static_cast<int>(symbols.size());
+    levels.write_costs(j);
     json_response(res, j);
 }
 
@@ -411,6 +448,11 @@ void IndexServer::handle_show(const httplib::Request& req,
         error_response(res, 400, decode_error);
         return;
     }
+    const auto levels_asked = levels_in(body, decode_error);
+    if (!decode_error.empty()) {
+        error_response(res, 400, decode_error);
+        return;
+    }
     if (max_lines < 1) {
         error_response(res, 400, "max_lines must be 1 or more");
         return;
@@ -419,6 +461,13 @@ void IndexServer::handle_show(const httplib::Request& req,
     std::string at;
     std::shared_ptr<CommitIndex> commit;
     if (!commit_asked_for(body, at, commit, res)) return;
+    if (levels_asked) {
+        nlohmann::json j = levels_of(commit ? commit->index : *indexer_,
+                                     targets, *levels_asked, max_lines, at);
+        if (commit) j["commit"] = commit->commit;
+        json_response(res, j);
+        return;
+    }
     ShownSource shown = show_source(commit ? commit->index : *indexer_, targets,
                                     max_lines, at);
     if (shown.asked == 0) {
@@ -567,6 +616,11 @@ void IndexServer::handle_browse_file(const httplib::Request& req,
         return;
     }
 
+    const auto levels_asked = levels_in(body, decode_error);
+    if (!decode_error.empty()) {
+        error_response(res, 400, decode_error);
+        return;
+    }
     FileOutlineQuery query;
     query.kinds = parse_symbol_kinds(kind_str, decode_error);
     if (!decode_error.empty()) {
@@ -642,6 +696,7 @@ void IndexServer::handle_browse_file(const httplib::Request& req,
     const int total = static_cast<int>(outline.symbols.size());
 
     nlohmann::json entries = nlohmann::json::array();
+    ElementLevels levels(index, *rt_snap);
     for (const EnhancedSymbol* sym : outline.symbols) {
         if (static_cast<int>(entries.size()) >= max_results) break;
 
@@ -650,6 +705,13 @@ void IndexServer::handle_browse_file(const httplib::Request& req,
         // /browse-file (like /list-symbols) intentionally omits the
         // `signature` field, surfacing it only through /inspect-symbol.
         nlohmann::json e;
+        if (levels_asked) {
+            // The file is named once, above them.
+            levels.write(e, *sym, {}, *levels_asked,
+                         ElementLevels::Detail::Row);
+            entries.push_back(std::move(e));
+            continue;
+        }
         ElementLevels::row(e, *sym, target_path);
         // Lets the CLI's enhanced/assembly output modes find the bounds of the
         // enclosing block here as well as in /inspect-symbol.
@@ -662,6 +724,7 @@ void IndexServer::handle_browse_file(const httplib::Request& req,
     j["file"]["file_id"] = static_cast<int>(target_fid);
     j["file"]["language"] = language_from_path(target_path);
     j["symbols"] = entries;
+    levels.write_costs(j);
     j["total"] = total;
     j["showing"] = static_cast<int>(entries.size());
     j["has_more"] = static_cast<int>(entries.size()) < total;

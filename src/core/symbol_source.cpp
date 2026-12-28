@@ -10,6 +10,7 @@
 #include <utility>
 #include <vector>
 
+#include <absl/container/flat_hash_set.h>
 #include <nlohmann/json.hpp>
 
 #include <lci/core/callers_report.h>  // last_name
@@ -213,6 +214,21 @@ class SourceAnswer {
           max_lines_(std::max(1, max_lines)),
           at_(at) {}
 
+    /// Collects the elements instead of printing their code.
+    void only_elements() { elements_.emplace(); }
+    std::vector<SymbolHandle> take_elements() && {
+        return std::move(*elements_);
+    }
+    void add_all(const std::vector<std::string>& targets) {
+        for (std::string_view list : targets) {
+            while (true) {
+                const size_t comma = list.find(',');
+                add(list.substr(0, comma));
+                if (comma == std::string_view::npos) break;
+                list.remove_prefix(comma + 1);
+            }
+        }
+    }
     void add(std::string_view target);
     ShownSource take() && { return std::move(out_); }
 
@@ -265,6 +281,7 @@ class SourceAnswer {
     std::shared_ptr<const ReferenceTracker::Snapshot> symbols_;
     int max_lines_;
     std::string at_;
+    std::optional<std::vector<SymbolHandle>> elements_;
     ShownSource out_;
 };
 
@@ -340,6 +357,27 @@ void SourceAnswer::add_range(std::string_view asked_file, LineSpan asked,
     }
     const int end = std::min(asked.last, file.line_count());
     asked.last = end;
+    if (elements_) {
+        std::vector<std::pair<LineSpan, SymbolHandle>> on_them;
+        for (auto& sym : symbols_->get_file_enhanced_symbols(choice->id)) {
+            if (!is_code_with_body(*sym)) continue;
+            const LineSpan span = span_of(file, sym->symbol);
+            if (span.touches(asked)) on_them.emplace_back(span, sym);
+        }
+        if (on_them.empty()) {
+            return miss(target, "no function in " + file.path() + ":" +
+                                    to_text(asked));
+        }
+        for (const auto& [span, sym] : on_them) {
+            const bool has_another_inside = std::any_of(
+                on_them.begin(), on_them.end(), [&](const auto& other) {
+                    return other.first.size() < span.size() &&
+                           span.holds(other.first);
+                });
+            if (!has_another_inside) elements_->push_back(sym);
+        }
+        return;
+    }
     if (asked.size() > max_lines_) asked.last = asked.first + max_lines_ - 1;
 
     // The functions that the lines touch, the longest first: one that does
@@ -543,6 +581,10 @@ void SourceAnswer::add_symbols(std::string_view asked_file,
                 return sym->symbol.is_local;
             }));
     }
+    if (elements_) {
+        elements_->insert(elements_->end(), found.begin(), found.end());
+        return;
+    }
 
     int left = max_lines_;
     struct Shown {
@@ -684,21 +726,49 @@ std::string shell_quoted(std::string_view s) {
     return out + "'";
 }
 
+ElementSource element_source(const MasterIndex& index,
+                             const EnhancedSymbol& sym, int max_lines) {
+    ElementSource out;
+    const SourceFile file(index, sym.symbol.file_id);
+    if (file.line_count() == 0) return out;
+    const LineSpan span = span_of(file, sym.symbol);
+    out.stale = file.stale_at(sym.symbol, span);
+    const int last = std::min(span.last, span.first + max_lines - 1);
+    for (int n = span.first; n <= last; ++n) {
+        out.text += file.line(n);
+        out.text += '\n';
+    }
+    out.lines_left_out = span.last - last;
+    return out;
+}
+
 ShownSource show_source(const MasterIndex& index,
                         const std::vector<std::string>& targets,
                         int max_lines, const std::string& at) {
     return index.read_one_generation([&] {
         SourceAnswer answer(index, max_lines, at);
-        for (std::string_view list : targets) {
-            while (true) {
-                const size_t comma = list.find(',');
-                answer.add(list.substr(0, comma));
-                if (comma == std::string_view::npos) break;
-                list.remove_prefix(comma + 1);
-            }
-        }
+        answer.add_all(targets);
         return std::move(answer).take();
     });
+}
+
+NamedElements elements_named(const MasterIndex& index,
+                             const std::vector<std::string>& targets,
+                             const std::string& at) {
+    SourceAnswer answer(index, kShowMaxLines, at);
+    answer.only_elements();
+    answer.add_all(targets);
+    NamedElements out;
+    // Two targets can name the same one.
+    absl::flat_hash_set<SymbolID> seen;
+    for (SymbolHandle& sym : std::move(answer).take_elements()) {
+        if (seen.insert(sym->id).second) out.elements.push_back(std::move(sym));
+    }
+    ShownSource told = std::move(answer).take();
+    out.not_found = std::move(told.not_found);
+    out.why = std::move(told.text);
+    out.asked = told.asked;
+    return out;
 }
 
 }  // namespace lci

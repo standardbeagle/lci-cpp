@@ -329,6 +329,8 @@ class UnifiedExtractor {
     void process_declaration_node(TSNode node, std::string_view node_type);
     std::string extract_signature(TSNode node, std::string_view node_type);
     std::string extract_doc_comment(TSNode node);
+    /// The string that opens the body of a function or class; empty if none.
+    std::string_view python_docstring(TSNode node) const;
 
     // --- Reference extraction ---
     void process_reference_node(TSNode node, std::string_view node_type);

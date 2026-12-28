@@ -109,10 +109,12 @@ class Client {
     std::optional<nlohmann::json> browse_file(const BrowseFileRequest& req,
                                               std::string& error);
 
-    /// The code behind each target; see show_source.
+    /// The code behind each target; see show_source. With `levels` these of
+    /// each element instead; see levels_of.
     std::optional<nlohmann::json> show(const std::vector<std::string>& targets,
                                        int max_lines, const std::string& at,
-                                       std::string& error);
+                                       std::string& error,
+                                       const std::string& levels = {});
 
     /// The functions that changed between two commits, `base..head` as git
     /// writes it, or since `base`.

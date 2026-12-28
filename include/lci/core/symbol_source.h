@@ -5,6 +5,7 @@
 
 #include <nlohmann/json_fwd.hpp>
 
+#include <lci/core/reference_tracker.h>
 #include <lci/symbol.h>
 
 namespace lci {
@@ -15,6 +16,16 @@ class MasterIndex;
 /// with a `source_hint`. Nothing when the index does not hold the content.
 void attach_source_excerpt(nlohmann::json& answer, const EnhancedSymbol& sym,
                            const MasterIndex& index);
+
+struct ElementSource {
+    std::string text;
+    int lines_left_out{};
+    bool stale{};  // The file has changed since it was indexed.
+};
+/// The code of one symbol with the comment and attributes above it, at most
+/// `max_lines` lines of it.
+ElementSource element_source(const MasterIndex& index,
+                             const EnhancedSymbol& sym, int max_lines);
 
 /// Lines that one target of show_source gets when nothing else is asked for.
 inline constexpr int kShowMaxLines = 200;
@@ -43,6 +54,18 @@ ShownSource show_source(const MasterIndex& index,
                         const std::vector<std::string>& targets,
                         int max_lines = kShowMaxLines,
                         const std::string& at = {});
+
+struct NamedElements {
+    std::vector<ReferenceTracker::Snapshot::SymbolHandle> elements;
+    std::vector<std::string> not_found;
+    std::string why;  // One line for each target that named nothing.
+    size_t asked{};
+};
+/// The elements behind the same targets, without their code. Lines stand for
+/// the innermost elements that they touch.
+NamedElements elements_named(const MasterIndex& index,
+                             const std::vector<std::string>& targets,
+                             const std::string& at = {});
 
 /// One word for a shell, whatever is in it.
 std::string shell_quoted(std::string_view text);

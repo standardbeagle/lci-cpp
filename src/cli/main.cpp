@@ -53,6 +53,11 @@ static constexpr const char* kAtHelp =
     "Read the code of this commit, branch or tag instead of the files on the "
     "disk";
 
+static constexpr const char* kLevelsHelp =
+    "What to say of each symbol, comma-separated: tags, name, signature, "
+    "summary, body, parent, related, meta, or all (every one but body). "
+    "Default: tags,name,signature";
+
 /// An unset variable in `--at "$BASE"` must not read the files on the disk.
 static std::string names_a_ref(const std::string& at) {
     return at.empty() ? "names no commit, branch or tag" : "";
@@ -918,6 +923,9 @@ int main(int argc, char* argv[]) {
     int sym_max = 50;
     sym_cmd->add_option("-m,--max", sym_max, "Maximum results");
 
+    std::string sym_levels;
+    sym_cmd->add_option("--levels", sym_levels, kLevelsHelp);
+
     bool sym_json = false;
     sym_cmd->add_flag("-j,--json", sym_json, "Output as JSON");
 
@@ -925,7 +933,7 @@ int main(int argc, char* argv[]) {
         std::exit(run_symbols(gflags, sym_kind, sym_exported, sym_file,
                               sym_name, sym_receiver, sym_min_complexity,
                               sym_max_complexity, sym_sort, sym_max,
-                              sym_json));
+                              sym_levels, sym_json));
     });
 
     // -- Inspect subcommand ---------------------------------------------------
@@ -944,16 +952,15 @@ int main(int argc, char* argv[]) {
     insp_cmd->add_option("-f,--file", insp_file,
                          "File path pattern to disambiguate");
 
-    std::string insp_include = "all";
-    insp_cmd->add_option("--include", insp_include,
-                         "Sections to include (comma-separated)");
+    std::string insp_levels;
+    insp_cmd->add_option("--levels,--include", insp_levels, kLevelsHelp);
 
     bool insp_json = false;
     insp_cmd->add_flag("-j,--json", insp_json, "Output as JSON");
 
     insp_cmd->callback([&]() {
         std::exit(run_inspect(gflags, insp_name, insp_type, insp_file,
-                              insp_include, insp_json));
+                              insp_levels, insp_json));
     });
 
     // -- Show subcommand ------------------------------------------------------
@@ -978,12 +985,18 @@ int main(int argc, char* argv[]) {
     std::string show_at;
     show_cmd->add_option("--at", show_at, kAtHelp)->check(names_a_ref);
 
+    std::string show_levels;
+    show_cmd->add_option("--levels", show_levels,
+                         "Print these of each target instead of its code: "
+                         "tags, name, signature, summary, body, parent, "
+                         "related, meta, or all (every one but body)");
+
     bool show_json = false;
     show_cmd->add_flag("-j,--json", show_json, "Output as JSON");
 
     show_cmd->callback([&]() {
         std::exit(run_show(gflags, show_targets, show_max_lines, show_at,
-                            show_json));
+                            show_levels, show_json));
     });
 
     // -- Changed subcommand ---------------------------------------------------
@@ -1054,6 +1067,9 @@ int main(int argc, char* argv[]) {
     browse_cmd->add_flag("--stats", browse_stats,
                          "Show file-level statistics");
 
+    std::string browse_levels;
+    browse_cmd->add_option("--levels", browse_levels, kLevelsHelp);
+
     bool browse_json = false;
     browse_cmd->add_flag("-j,--json", browse_json, "Output as JSON");
 
@@ -1061,7 +1077,7 @@ int main(int argc, char* argv[]) {
         std::exit(run_browse(gflags, browse_file, browse_at, browse_kind,
                              browse_exported, browse_sort, browse_max,
                              browse_locals, browse_imports, browse_stats,
-                             browse_json));
+                             browse_levels, browse_json));
     });
 
     // -- Context subcommand ---------------------------------------------------

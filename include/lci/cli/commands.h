@@ -322,23 +322,26 @@ int run_symbols(const GlobalFlags& flags, const std::string& kind,
                 bool exported, const std::string& file,
                 const std::string& name, const std::string& receiver,
                 int min_complexity, int max_complexity,
-                const std::string& sort, int max_results, bool json_output);
+                const std::string& sort, int max_results,
+                const std::string& levels, bool json_output);
 
 /// inspect subcommand. Returns 0 on success, non-zero on error.
 int run_inspect(const GlobalFlags& flags, const std::string& name,
                 const std::string& type, const std::string& file,
-                const std::string& include_sections, bool json_output);
+                const std::string& levels, bool json_output);
 
 /// browse subcommand. Returns 0 on success, non-zero on error.
 int run_browse(const GlobalFlags& flags, const std::string& file_path,
                const std::string& at,
                const std::string& kind, bool exported,
                const std::string& sort, int max_results, bool show_locals,
-               bool show_imports, bool show_stats, bool json_output);
+               bool show_imports, bool show_stats, const std::string& levels,
+               bool json_output);
 
 /// show subcommand. Returns 0 when every target named something.
 int run_show(const GlobalFlags& flags, const std::vector<std::string>& targets,
-             int max_lines, const std::string& at, bool json_output);
+             int max_lines, const std::string& at, const std::string& levels,
+             bool json_output);
 
 /// changed subcommand. Returns 0 on success, non-zero on error.
 int run_changed(const GlobalFlags& flags, const std::string& range,

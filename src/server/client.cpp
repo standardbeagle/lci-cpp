@@ -366,6 +366,7 @@ std::optional<nlohmann::json> Client::list_symbols(
     if (req.max > 0) body["max"] = req.max;
     if (req.offset > 0) body["offset"] = req.offset;
     if (!req.include.empty()) body["include"] = req.include;
+    if (!req.levels.empty()) body["levels"] = req.levels;
 
     auto j = post_json("/list-symbols", body, error);
     if (!j) return std::nullopt;
@@ -385,6 +386,7 @@ std::optional<nlohmann::json> Client::inspect_symbol(
     if (!req.file.empty()) body["file"] = req.file;
     if (!req.type.empty()) body["type"] = req.type;
     if (!req.include.empty()) body["include"] = req.include;
+    if (!req.levels.empty()) body["levels"] = req.levels;
     if (req.max_depth > 0) body["max_depth"] = req.max_depth;
 
     auto j = post_json("/inspect-symbol", body, error);
@@ -407,6 +409,7 @@ std::optional<nlohmann::json> Client::browse_file(
     if (!req.sort.empty()) body["sort"] = req.sort;
     if (req.max > 0) body["max"] = req.max;
     if (!req.include.empty()) body["include"] = req.include;
+    if (!req.levels.empty()) body["levels"] = req.levels;
     if (req.locals) body["locals"] = true;
     if (req.show_imports) body["show_imports"] = true;
     if (req.show_stats) body["show_stats"] = true;
@@ -426,8 +429,9 @@ std::optional<nlohmann::json> Client::browse_file(
 
 std::optional<nlohmann::json> Client::show(
     const std::vector<std::string>& targets, int max_lines,
-    const std::string& at, std::string& error) {
+    const std::string& at, std::string& error, const std::string& levels) {
     nlohmann::json body{{"targets", targets}, {"max_lines", max_lines}};
+    if (!levels.empty()) body["levels"] = levels;
     return post_at("/show", std::move(body), at, error);
 }
 

@@ -1599,8 +1599,43 @@ std::string UnifiedExtractor::extract_signature(TSNode node,
     return sig;
 }
 
+std::string_view UnifiedExtractor::python_docstring(TSNode node) const {
+    TSNode body = ts_node_child_by_field_name(
+        node, "body", static_cast<uint32_t>(std::strlen("body")));
+    if (ts_node_is_null(body)) return {};
+    TSNode statement = ts_node_named_child(body, 0);
+    if (ts_node_is_null(statement) ||
+        get_node_type(statement) != "expression_statement") {
+        return {};
+    }
+    TSNode text = ts_node_named_child(statement, 0);
+    if (ts_node_is_null(text) || get_node_type(text) != "string") return {};
+    return node_text(text);
+}
+
 std::string UnifiedExtractor::extract_doc_comment(TSNode node) {
+    if (lang_ == LangId::Python) {
+        if (auto text = python_docstring(node); !text.empty()) {
+            return std::string(text);
+        }
+    }
+    // The comment stands above the whole of `export class`, `@decorated def`
+    // and `template <...> class`.
+    for (TSNode around = ts_node_parent(node); !ts_node_is_null(around);
+         around = ts_node_parent(around)) {
+        const std::string_view type = get_node_type(around);
+        if (type != "export_statement" && type != "decorated_definition" &&
+            type != "template_declaration") {
+            break;
+        }
+        node = around;
+    }
     TSNode prev = ts_node_prev_sibling(node);
+    // A Rust attribute is a sibling between the two.
+    while (!ts_node_is_null(prev) && get_node_type(prev) == "attribute_item") {
+        node = prev;
+        prev = ts_node_prev_sibling(node);
+    }
     if (ts_node_is_null(prev)) return {};
 
     std::string_view prev_type = get_node_type(prev);

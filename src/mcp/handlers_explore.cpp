@@ -69,85 +69,6 @@ std::string language_from_path(const std::string& path) {
     return std::string(to_string(info.language));
 }
 
-/// Parses the "include" parameter into a set of section names.
-/// Default includes: signature, ids.
-std::vector<std::string> parse_explore_includes(const std::string& include) {
-    if (include.empty()) return {"signature", "ids"};
-    auto items = parse_list(include);
-    for (auto& item : items) item = to_lower(item);
-    for (const auto& item : items) {
-        if (item == "all") {
-            return {"signature", "doc", "refs", "callers",
-                    "callees", "scope", "ids"};
-        }
-    }
-    return items;
-}
-
-/// Parses the "include" parameter for inspect_symbol.
-/// Default: all sections.
-std::vector<std::string> parse_inspect_includes(const std::string& include) {
-    if (include.empty() || to_lower(include) == "all") {
-        return {"signature", "doc", "callers", "callees",
-                "type_hierarchy", "scope", "refs", "annotations", "flags"};
-    }
-    auto items = parse_list(include);
-    for (auto& item : items) item = to_lower(item);
-    return items;
-}
-
-/// Returns true if the includes list contains the item.
-bool includes_has(const std::vector<std::string>& includes,
-                  const std::string& item) {
-    return std::find(includes.begin(), includes.end(), item) != includes.end();
-}
-
-/// Decodes function flag bits to human-readable names.
-std::vector<std::string> decode_function_flags(uint8_t flags) {
-    std::vector<std::string> result;
-    if (flags & function_flags::kAsync) result.emplace_back("async");
-    if (flags & function_flags::kGenerator) result.emplace_back("generator");
-    if (flags & function_flags::kMethod) result.emplace_back("method");
-    if (flags & function_flags::kVariadic) result.emplace_back("variadic");
-    return result;
-}
-
-/// Decodes variable flag bits to human-readable names.
-std::vector<std::string> decode_variable_flags(uint8_t flags) {
-    std::vector<std::string> result;
-    if (flags & variable_flags::kConst) result.emplace_back("const");
-    if (flags & variable_flags::kStatic) result.emplace_back("static");
-    if (flags & variable_flags::kPointer) result.emplace_back("pointer");
-    if (flags & variable_flags::kArray) result.emplace_back("array");
-    if (flags & variable_flags::kChannel) result.emplace_back("channel");
-    if (flags & variable_flags::kInterface) result.emplace_back("interface");
-    return result;
-}
-
-/// Emits the refs section shared by explore and inspect responses: ref
-/// counts plus the calls no edge carries (the no-guess policy builds none for
-/// interface/trait-mediated calls), because incoming_refs is a lower bound
-/// whenever same-name call sites stayed unresolved.
-void append_refs_section(nlohmann::json& j, const EnhancedSymbol& sym,
-                         const ReferenceTracker::Snapshot& snap,
-                         ElementLevels& levels) {
-    j["incoming_refs"] = static_cast<int>(sym.incoming_ref_count);
-    j["outgoing_refs"] = static_cast<int>(sym.outgoing_ref_count);
-    if (!is_callable(sym)) return;
-    const UnattributedCalls calls = levels.unattributed_calls(j, sym);
-    if (const int total = calls.dynamic + calls.unresolved; total > 0) {
-        j["unresolved_same_name_calls"] = total;  // back-compat
-        j["refs_note"] =
-            "incoming_refs is a lower bound: " +
-            std::to_string(calls.dynamic) + " dynamic-dispatch and " +
-            std::to_string(calls.unresolved) +
-            " unresolved same-name call site(s) are not in the "
-            "static graph";
-    }
-    int dyn_out = snap.count_dynamic_calls_out(sym.id);
-    if (dyn_out > 0) j["dynamic_calls_out"] = dyn_out;
-}
-
 struct SymbolWithFile {
     const EnhancedSymbol* sym;
     // View into the per-file interned path held by the collect loop; rows
@@ -155,70 +76,6 @@ struct SymbolWithFile {
     // symbol per list_symbols call — see handle_list_symbols).
     std::string_view file_path;
 };
-
-/// Builds a JSON object for a symbol in explore responses. An empty
-/// `file_path` leaves the file out: browse_file names it once in its header,
-/// and repeating it cost ~230 chars per row on deep absolute paths.
-nlohmann::json build_explore_symbol(const EnhancedSymbol& sym,
-                                    std::string_view file_path,
-                                    const std::vector<std::string>& includes,
-                                    const ReferenceTracker::Snapshot& snap,
-                                    ElementLevels& levels) {
-    nlohmann::json j;
-    ElementLevels::name(j, sym, file_path);
-    if (sym.is_exported) j["is_exported"] = true;
-    if (includes_has(includes, "ids")) ElementLevels::id(j, sym);
-    // A whole body in `signature` belongs to get_context, not to a listing.
-    if (includes_has(includes, "signature")) {
-        ElementLevels::declaration_line(j, sym);
-    }
-    if (includes_has(includes, "doc")) ElementLevels::doc(j, sym);
-    if (sym.complexity > 0) j["complexity"] = sym.complexity;
-    ElementLevels::parameter_count(j, sym);
-    if (includes_has(includes, "refs")) {
-        append_refs_section(j, sym, snap, levels);
-    }
-    if (includes_has(includes, "callers")) levels.caller_names(j, sym);
-    if (includes_has(includes, "callees")) levels.callee_names(j, sym);
-    if (includes_has(includes, "scope")) ElementLevels::scope_chain(j, sym);
-    return j;
-}
-
-/// Builds a JSON object for inspect_symbol responses.
-nlohmann::json build_inspect_result(const EnhancedSymbol& sym,
-                                    const std::string& file_path,
-                                    const std::vector<std::string>& includes,
-                                    const MasterIndex& indexer,
-                                    const ReferenceTracker::Snapshot& snap,
-                                    ElementLevels& levels) {
-    nlohmann::json j;
-    ElementLevels::name(j, sym, file_path);
-    ElementLevels::id(j, sym);
-    j["is_exported"] = sym.is_exported;
-    j["complexity"] = sym.complexity;
-    j["parameter_count"] = static_cast<int>(sym.parameter_count);
-    ElementLevels::receiver(j, sym);
-    if (includes_has(includes, "signature")) ElementLevels::signature(j, sym);
-    if (includes_has(includes, "doc")) ElementLevels::doc(j, sym);
-    if (includes_has(includes, "flags")) {
-        auto ff = decode_function_flags(sym.function_flags);
-        if (!ff.empty()) j["function_flags"] = std::move(ff);
-        auto vf = decode_variable_flags(sym.variable_flags);
-        if (!vf.empty()) j["variable_flags"] = std::move(vf);
-    }
-    if (includes_has(includes, "callers")) levels.caller_names(j, sym);
-    if (includes_has(includes, "callees")) levels.callee_names(j, sym);
-    if (includes_has(includes, "type_hierarchy")) {
-        levels.type_hierarchy(j, sym, /*empty_lists=*/false);
-    }
-    if (includes_has(includes, "scope")) ElementLevels::scope_chain(j, sym);
-    if (includes_has(includes, "refs")) {
-        append_refs_section(j, sym, snap, levels);
-        levels.lines_with_name(j, sym);
-    }
-    attach_source_excerpt(j, sym, indexer);
-    return j;
-}
 
 /// list_symbols filter set, read from the request once: the predicate below
 /// runs over every indexed symbol and must not allocate (karpathy #2).
@@ -362,8 +219,10 @@ ToolResult handle_list_symbols(const nlohmann::json& params,
     if (kind_str.empty()) kind_str = "all";
 
     auto rt_snap = indexer.ref_tracker().pin();
-    auto includes = parse_explore_includes(params.value("include", ""));
     std::string kind_error;
+    const auto asked = asked_levels(params.value("levels", ""),
+                                    params.value("include", ""), kind_error);
+    if (!asked) return make_error_response("list_symbols", kind_error);
     const ListFilters filters =
         make_list_filters(params, kind_str, kind_error);
     if (!kind_error.empty())
@@ -435,13 +294,15 @@ ToolResult handle_list_symbols(const nlohmann::json& params,
     symbols_json.get_ref<nlohmann::json::array_t&>().reserve(all_symbols.size());
     ElementLevels levels(indexer, *rt_snap);
     for (const auto& swf : all_symbols) {
-        symbols_json.push_back(
-            build_explore_symbol(*swf.sym, swf.file_path, includes, *rt_snap,
-                                 levels));
+        nlohmann::json row;
+        levels.write(row, *swf.sym, swf.file_path, *asked,
+                     ElementLevels::Detail::Row);
+        symbols_json.push_back(std::move(row));
     }
 
     nlohmann::json response;
     response["symbols"] = std::move(symbols_json);
+    levels.write_costs(response);
     response["total"] = total;
     response["showing"] = static_cast<int>(all_symbols.size());
     response["has_more"] =
@@ -468,7 +329,10 @@ ToolResult handle_inspect_symbol(const nlohmann::json& params,
 
     auto rt_snap = indexer.ref_tracker().pin();
     ElementLevels levels(indexer, *rt_snap);
-    auto includes = parse_inspect_includes(params.value("include", ""));
+    std::string level_error;
+    const auto asked = asked_levels(params.value("levels", ""),
+                                    params.value("include", ""), level_error);
+    if (!asked) return make_error_response("inspect_symbol", level_error);
 
     std::vector<ReferenceTracker::Snapshot::SymbolHandle> matched;
 
@@ -523,14 +387,15 @@ ToolResult handle_inspect_symbol(const nlohmann::json& params,
     for (const auto& sym : matched) {
         auto fp = indexer.get_file_path(sym->symbol.file_id);
         std::string rel(relative_to_root(fp, indexer.config().project.root));
-        symbols_json.push_back(
-            build_inspect_result(*sym, rel, includes, indexer, *rt_snap,
-                                 levels));
+        nlohmann::json row;
+        levels.write(row, *sym, rel, *asked, ElementLevels::Detail::Full);
+        symbols_json.push_back(std::move(row));
     }
 
     nlohmann::json response;
     response["symbols"] = std::move(symbols_json);
     response["count"] = static_cast<int>(matched.size());
+    levels.write_costs(response);
 
     // Empty lookup fails loud: hint + fuzzy near-miss suggestions (typo'd
     // names self-correct in one round trip; bare {count:0} teaches nothing).
@@ -556,6 +421,13 @@ ToolResult handle_show(const nlohmann::json& params, MasterIndex& indexer) {
     const int max_lines = params.value("max_lines", kShowMaxLines);
     if (max_lines < 1) {
         return make_error_response("show", "'max_lines' must be 1 or more");
+    }
+    if (const std::string list = params.value("levels", ""); !list.empty()) {
+        std::string error;
+        const auto asked = parse_levels(list, error);
+        if (!asked) return make_error_response("show", error);
+        const auto found = levels_of(indexer, {targets}, *asked, max_lines);
+        return {dump_json_lossy(found), found.at("symbols").empty()};
     }
     ShownSource shown = show_source(indexer, {targets}, max_lines);
     if (shown.asked == 0) {
@@ -657,7 +529,10 @@ ToolResult handle_browse_file(const nlohmann::json& params,
         return {dump_json_lossy(miss), false};
     }
 
-    auto includes = parse_explore_includes(params.value("include", ""));
+    std::string level_error;
+    const auto asked = asked_levels(params.value("levels", ""),
+                                    params.value("include", ""), level_error);
+    if (!asked) return make_error_response("browse_file", level_error);
     int max_results = clamp_int(params.value("max", 100), 1, kMaxOutline);
     const std::string sort_by = params.value("sort", "line");
 
@@ -682,15 +557,14 @@ ToolResult handle_browse_file(const nlohmann::json& params,
     }
 
     // Build response. The file is named ONCE in the header (root-relative);
-    // per-symbol rows omit it (empty file_path arg).
-    static const std::string kNoPerRowFile;
+    // per-symbol rows omit it.
     nlohmann::json symbols_json = nlohmann::json::array();
     symbols_json.get_ref<nlohmann::json::array_t&>().reserve(filtered.size());
     ElementLevels levels(indexer, *rt_snap);
     for (const auto& sym : filtered) {
-        symbols_json.push_back(
-            build_explore_symbol(*sym, kNoPerRowFile, includes, *rt_snap,
-                                 levels));
+        nlohmann::json row;
+        levels.write(row, *sym, {}, *asked, ElementLevels::Detail::Row);
+        symbols_json.push_back(std::move(row));
     }
 
     nlohmann::json response;
@@ -708,6 +582,7 @@ ToolResult handle_browse_file(const nlohmann::json& params,
     }
     const int showing = static_cast<int>(symbols_json.size());
     response["symbols"] = std::move(symbols_json);
+    levels.write_costs(response);
     response["total"] = total;
     response["showing"] = showing;
     response["has_more"] = showing < total;
@@ -785,10 +660,13 @@ void register_explore_handlers(McpServer& server, MasterIndex* indexer) {
            "Sort by: name (default), complexity, refs, line, params", ""},
           {"max", "integer", "Max results (default: 50, max: 500)", ""},
           {"offset", "integer", "Pagination offset", ""},
-          {"include", "string",
-           "Comma-separated extras: signature, doc, refs, callers, callees, "
-           "scope, ids, all. Default: signature,ids",
-           ""}},
+          {"levels", "string",
+           "What to say of each symbol, comma-separated: tags, name, "
+           "signature, summary, body, parent, related, meta, or all (every "
+           "one but body). Default: tags,name,signature. costs in the answer "
+           "says how many characters the others would add",
+           ""},
+          {"include", "string", "Older name of levels", ""}},
          {"kind"}},
         [indexer](const nlohmann::json& p) -> ToolResult {
             if (!indexer) {
@@ -805,23 +683,28 @@ void register_explore_handlers(McpServer& server, MasterIndex* indexer) {
 
     server.add_tool(
         {"inspect_symbol",
-         "🔎 Deep inspect a single symbol. Given a name or object ID, "
-         "returns all metadata: signature, doc, complexity, callers, "
-         "callees, type hierarchy, scope chain, flags, and a bounded "
-         "source_excerpt. Treat this output as the source-backed answer; read "
-         "the file only if you need lines outside source_excerpt. See 'info "
+         "🔎 Deep inspect a single symbol. Given a name or object IDs, "
+         "says as much of it as `levels` asks for, from its tags to its whole "
+         "code; costs says how many characters the other levels would add. "
+         "Treat this output as the source-backed answer. See 'info "
          "inspect_symbol'.",
          {{"name", "string",
            "Symbol name (exact match; may return multiple if ambiguous)",
            ""},
-          {"id", "string", "Object ID from search/list_symbols results", ""},
+          {"id", "string",
+           "Object IDs from search/list_symbols results, comma-separated",
+           ""},
           {"file", "string", "File path pattern to disambiguate", ""},
           {"type", "string",
            "Symbol type to disambiguate (e.g., 'function', 'struct')", ""},
-          {"include", "string",
-           "Sections: signature, doc, callers, callees, type_hierarchy, "
-           "scope, refs, annotations, flags, all. Default: all",
-           ""}},
+          {"levels", "string",
+           "What to say of it, comma-separated: tags, name, signature (with "
+           "its types and where they are defined), summary, body (the code), "
+           "parent, related (callers, callees, types, tests), meta (size, "
+           "complexity, last change), or all (every one but body). Default: "
+           "tags,name,signature",
+           ""},
+          {"include", "string", "Older name of levels", ""}},
          {}},
         [indexer](const nlohmann::json& p) -> ToolResult {
             if (!indexer) {
@@ -861,8 +744,9 @@ void register_explore_handlers(McpServer& server, MasterIndex* indexer) {
            "Include variables and parameters inside functions "
            "(default: false; locals_left_out counts them)",
            ""},
-          {"include", "string",
-           "Same as list_symbols. Default: signature,ids", ""},
+          {"levels", "string",
+           "Same as list_symbols. Default: tags,name,signature", ""},
+          {"include", "string", "Older name of levels", ""},
           {"show_stats", "boolean",
            "Include file-level statistics (symbol counts, avg complexity)",
            ""}},
@@ -893,7 +777,11 @@ void register_explore_handlers(McpServer& server, MasterIndex* indexer) {
            "lines touch)",
            ""},
           {"max_lines", "integer",
-           "Most lines for one target (default: 200)", ""}},
+           "Most lines for one target (default: 200)", ""},
+          {"levels", "string",
+           "Say these of each target as JSON instead of its code: tags, "
+           "name, signature, summary, body, parent, related, meta, all",
+           ""}},
          {"targets"}},
         [indexer](const nlohmann::json& p) -> ToolResult {
             if (!indexer) {

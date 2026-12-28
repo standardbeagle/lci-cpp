@@ -127,6 +127,26 @@ std::vector<FileID> MasterIndex::find_candidate_files(
     return scan_set;
 }
 
+std::shared_ptr<const ProjectDictionary> MasterIndex::dictionary() const {
+    const auto current = [this]() -> std::shared_ptr<const ProjectDictionary> {
+        const auto held = dictionary_.load(std::memory_order_acquire);
+        return held && held->generation == generation_commit_count()
+                   ? held->words
+                   : nullptr;
+    };
+    if (auto words = current()) return words;
+    std::lock_guard lock(dictionary_mu_);
+    if (auto words = current()) return words;
+    auto made = std::make_shared<HeldDictionary>();
+    // Under the generation before the read: a commit since makes it old.
+    made->words = read_one_generation([&] {
+        made->generation = generation_commit_count();
+        return std::make_shared<const ProjectDictionary>(*this);
+    });
+    dictionary_.store(made, std::memory_order_release);
+    return made->words;
+}
+
 std::vector<SearchResult> MasterIndex::search_definitions(
     const std::string& pattern) const {
     SearchOptions options;

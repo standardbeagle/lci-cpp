@@ -236,6 +236,7 @@ struct ListSymbolsRequest {
     int max{};
     int offset{};
     std::string include;
+    std::string levels;  // see Level; empty for the older fields
 };
 
 struct ListSymbolsEntry {
@@ -261,6 +262,7 @@ struct InspectSymbolRequest {
     std::string file;
     std::string type;
     std::string include;
+    std::string levels;  // see Level; empty for the older fields
     int max_depth{};
 };
 
@@ -308,6 +310,7 @@ struct BrowseFileRequest {
     std::string sort;
     int max{};
     std::string include;
+    std::string levels;  // see Level; empty for the older fields
     bool locals{};
     bool show_imports{};
     bool show_stats{};

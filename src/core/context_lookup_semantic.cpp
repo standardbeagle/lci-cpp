@@ -216,21 +216,6 @@ std::vector<EntryPointRef> get_entry_point_dependencies(
                 ref.entry_point_id.symbol_id = encode_symbol_id(node->id);
                 ref.entry_point_id.name = std::string(node->symbol.name);
                 ref.entry_point_id.type = node->symbol.type;
-                if (!named) {
-                    // Annotated emission keeps AnnotatedSymbol's fields
-                    // (synthetic map id as symbol_id, stored name; type from
-                    // the index if the synthetic id ever resolves, else
-                    // Function) — as the previous implementation emitted it.
-                    const AnnotatedSymbol* a = annotated->second;
-                    ref.entry_point_id.symbol_id =
-                        encode_symbol_id(a->symbol_id);
-                    ref.entry_point_id.name = a->name;
-                    auto synthetic_handle =
-                        snap.get_enhanced_symbol(a->symbol_id);
-                    ref.entry_point_id.type = synthetic_handle
-                        ? synthetic_handle->symbol.type
-                        : SymbolType::Function;
-                }
                 ref.type = determine_entry_point_type(ref.entry_point_id);
                 ref.path = extract_path_from_doc_comment(node->doc_comment);
                 ref.confidence = 0.8;

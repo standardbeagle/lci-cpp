@@ -8,6 +8,7 @@ add_library(lci_lib STATIC
     core/symbol_store.cpp
     core/callers_report.cpp
     core/element_levels.cpp
+    core/project_dictionary.cpp
     core/file_outline.cpp
     core/symbol_filter.cpp
     core/symbol_source.cpp
@@ -115,6 +116,7 @@ add_library(lci_lib STATIC
     cli/commands.cpp
     cli/commands_config.cpp
     cli/commands_query.cpp
+    cli/print_element.cpp
     cli/debug.cpp
     cli/memprofile.cpp
     cli/update.cpp

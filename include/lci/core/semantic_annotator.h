@@ -19,6 +19,8 @@ class MasterIndex;
 
 /// Structured metadata extracted from @lci: comments.
 struct SemanticAnnotation {
+    std::string name;  // What the author calls the element.
+    std::string desc;  // The author's one line about it.
     std::vector<std::string> labels;
     std::string category;
     absl::flat_hash_map<std::string, std::string> tags;
@@ -56,6 +58,8 @@ struct AnnotatedSymbol {
 /// Extracts and manages semantic annotations from code comments.
 ///
 /// Supports the @lci: prefix for structured metadata:
+///   @lci:name drain the work queue
+///   @lci:desc Hands waiting tasks to free workers.
 ///   @lci:labels[api,public]
 ///   @lci:category[endpoint]
 ///   @lci:tags[team=backend]
@@ -134,6 +138,8 @@ class SemanticAnnotator {
     // is non-copyable/non-movable. Karpathy: zero compile cost per annotation
     // line; matching is linear-time vs std::regex backtracking.
     struct Patterns {
+        std::unique_ptr<RE2> name;
+        std::unique_ptr<RE2> desc;
         std::unique_ptr<RE2> labels;
         std::unique_ptr<RE2> category;
         std::unique_ptr<RE2> tags;
