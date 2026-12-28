@@ -526,7 +526,7 @@ TEST(TimeFormat, UtcOffsetRespectsDst) {
 TEST_F(McpServerTest, EverySchemaParameterHasAReader) {
     namespace fs = std::filesystem;
     fs::path mcp_src =
-        fs::path(__FILE__).parent_path().parent_path() / "src" / "mcp";
+        fs::path(LCI_TESTS_SOURCE_DIR).parent_path() / "src" / "mcp";
     ASSERT_TRUE(fs::is_directory(mcp_src)) << mcp_src;
 
     auto read_src = [&](const char* name) {
@@ -541,7 +541,7 @@ TEST_F(McpServerTest, EverySchemaParameterHasAReader) {
     // outside src/mcp/ — so list_symbols also scans it. Keeps the audit honest
     // about params applied through a delegated helper.
     auto read_root = [&](const char* rel) {
-        fs::path p = fs::path(__FILE__).parent_path().parent_path() / rel;
+        fs::path p = fs::path(LCI_TESTS_SOURCE_DIR).parent_path() / rel;
         std::ifstream in(p, std::ios::binary);
         EXPECT_TRUE(in.good()) << rel;
         return std::string(std::istreambuf_iterator<char>(in),
