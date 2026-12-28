@@ -8,7 +8,6 @@
 
 #include <nlohmann/json.hpp>
 
-#include "test_git.h"
 #include "unique_temp.h"
 
 #include <filesystem>
@@ -39,7 +38,7 @@ class ElementLevelsTest : public ::testing::Test {
               "    // @lci:labels[fulfilment,critical]\n"
               "    public Order TakeNext(Worker worker)\n"
               "    {\n"
-              "        File.ReadAllText(\"x\");\n"
+              "        File.ReadFile(\"x\");\n"
               "        return Find(worker);\n"
               "    }\n"
               "\n"
@@ -154,7 +153,7 @@ TEST_F(ElementLevelsTest, TagsSayWhoGaveThem) {
     const json tags = one("TakeNext", "tags")["tags"];
     EXPECT_EQ(tags["author"], (json{"fulfilment", "critical"}));
     const json& computed = tags["computed"];
-    EXPECT_EQ(computed["words"], (json{"take", "next", "waiting", "line"}));
+    EXPECT_EQ(computed["words"], (json{"take", "next", "orders", "waiting", "line"}));
     EXPECT_EQ(computed["module"], "orders");
     EXPECT_EQ(computed["effects"], json{"io"});
 

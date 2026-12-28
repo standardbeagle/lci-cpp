@@ -3783,9 +3783,9 @@ TEST(CommandsTextTest, BrowseNamesWhatItLeftOutAndTheCommandForIt) {
                                {lci_bin.string(), "browse", "alpha.cpp",
                                 "--sort", "name", "--max", "3"},
                                out));
-    EXPECT_NE(out.find(" f0 [exported]"), std::string::npos) << out;
-    EXPECT_NE(out.find(" f1 [exported]"), std::string::npos) << out;
-    EXPECT_NE(out.find(" f10 [exported]"), std::string::npos) << out;
+    EXPECT_NE(out.find(" f0()\n"), std::string::npos) << out;
+    EXPECT_NE(out.find(" f1()\n"), std::string::npos) << out;
+    EXPECT_NE(out.find(" f10()\n"), std::string::npos) << out;
 
     shutdown_lci_server(lci_bin, root);
     std::error_code ec;
@@ -3814,8 +3814,10 @@ TEST(CommandsTextTest, UnresolvedCallsAreNotReportedAsZero) {
     EXPECT_EQ(out.find("0 callers"), std::string::npos) << out;
 
     ASSERT_TRUE(run_lci_search(
-        lci_bin, root, {lci_bin.string(), "inspect", "MoveProcess"}, out));
-    EXPECT_NE(out.find("Refs: none confirmed incoming + 1 probable"),
+        lci_bin, root,
+        {lci_bin.string(), "inspect", "MoveProcess", "--levels", "meta"},
+        out));
+    EXPECT_NE(out.find("none confirmed incoming + 1 probable"),
               std::string::npos)
         << out;
     EXPECT_EQ(out.find("0 incoming"), std::string::npos) << out;

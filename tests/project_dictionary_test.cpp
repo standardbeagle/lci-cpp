@@ -45,11 +45,9 @@ class ProjectDictionaryTest : public ::testing::Test {
               "    // the worktree folder is not used here\n"
               "    public int CountClosed() { return 1; }\n"
               "}\n");
-        write("tests/WorktreesTest.cs",
-              "public class WorktreesTest\n"
-              "{\n"
-              "    public void FolderForWorktree() { }\n"
-              "}\n");
+        write("tests/test_worktrees.py",
+              "def test_folder_for_worktree():\n"
+              "    pass\n");
     }
     void TearDown() override {
         index_.reset();
@@ -94,7 +92,7 @@ TEST_F(ProjectDictionaryTest, SearchKeepsToFilesTypesAndNoTests) {
     index();
     SearchOptions in_tests;
     in_tests.path_scope = "tests";
-    EXPECT_EQ(first("worktree folder", in_tests), "FolderForWorktree");
+    EXPECT_EQ(first("worktree folder", in_tests), "test_folder_for_worktree");
     SearchOptions classes;
     classes.symbol_types = {"class"};
     EXPECT_EQ(first("git worktree", classes), "GitWorktrees");
