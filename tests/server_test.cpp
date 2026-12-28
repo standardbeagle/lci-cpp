@@ -2285,6 +2285,35 @@ TEST(ServerExitTest, SuccessorOnTheAddressIsNotTheOldServer) {
     EXPECT_TRUE(owner.server().is_running());
 }
 
+TEST(ServerExitTest, StatusAndDebugDoNotReportTheServerOfAnotherRoot) {
+    const auto lci_bin = test::lci_binary_path();
+    ASSERT_TRUE(std::filesystem::exists(lci_bin)) << lci_bin;
+    TempDir served;
+    TempDir wanted;
+    served.write_file("a.go", "package main\n");
+    wanted.write_file("b.go", "package main\n");
+    const std::string wanted_root =
+        std::filesystem::canonical(wanted.path()).string();
+    Config config;
+    config.project.root = std::filesystem::canonical(served.path()).string();
+    MasterIndex indexer(config);
+    SearchEngine engine(indexer);
+    IndexServer server(config, indexer, &engine);
+    server.set_socket_path(get_socket_path_for_root(wanted_root));
+    ASSERT_TRUE(server.start());
+
+    std::string out;
+    EXPECT_TRUE(subprocess::run_capture(
+        {lci_bin.string(), "status", "-r", wanted_root}, "", out));
+    EXPECT_EQ(out.substr(0, out.find_first_of("\r\n")), "Status: not running");
+    EXPECT_EQ(out.find("Root"), std::string::npos) << out;
+    EXPECT_FALSE(subprocess::run_capture(
+        {lci_bin.string(), "debug", "info", "-r", wanted_root}, "", out));
+    EXPECT_NE(out.find("server not running"), std::string::npos) << out;
+    EXPECT_EQ(out.find("Root Path"), std::string::npos) << out;
+    server.shutdown();
+}
+
 #ifndef _WIN32  // there the pid of the entry would be this test's own
 TEST(ServerExitTest, ShutdownCommandReturnsWhenTheServerIsGone) {
     const auto lci_bin = test::lci_binary_path();
@@ -2339,10 +2368,15 @@ TEST(ServerExitTest, ShutdownCommandLeavesTheServerOfAnotherRoot) {
     server.set_socket_path(address);
     ASSERT_TRUE(server.start());
 
-    std::string out;
-    EXPECT_FALSE(subprocess::run_capture(
-        {lci_bin.string(), "shutdown", "-r", wanted_root}, "", out))
+    ::testing::internal::CaptureStderr();
+    const int code = subprocess::run_status(
+        {lci_bin.string(), "shutdown", "-r", wanted_root});
+    const std::string out = ::testing::internal::GetCapturedStderr();
+    EXPECT_EQ(code, 1) << out;
+#ifndef _WIN32  // there a child does not write to the captured stderr
+    EXPECT_NE(out.find("serves " + config.project.root), std::string::npos)
         << out;
+#endif
     // An accepted request stops the listener about 100 ms after its answer.
     std::this_thread::sleep_for(std::chrono::milliseconds(500));
     EXPECT_TRUE(server.is_running()) << out;
@@ -2372,6 +2406,36 @@ TEST(ServerExitTest, ShutdownCommandFindsItsServerBehindAnotherRoot) {
         std::unique_ptr<SearchEngine> engine;
         std::unique_ptr<IndexServer> server;
     };
+    // A registry of its own: the user's lists the servers in use here.
+    // Under /tmp: a socket path is short, and macOS's TMPDIR is not.
+    struct RuntimeDir {
+        RuntimeDir() {
+            std::filesystem::create_directory(path);
+            std::filesystem::permissions(path,
+                                         std::filesystem::perms::owner_all);
+        }
+        ~RuntimeDir() {
+            std::error_code ec;
+            std::filesystem::remove_all(path, ec);
+        }
+        const std::filesystem::path path{"/tmp/lci_rt_" + test::unique_suffix()};
+    } runtime;
+    const char* old = std::getenv("XDG_RUNTIME_DIR");
+    const std::string saved = old != nullptr ? old : "";
+    ::setenv("XDG_RUNTIME_DIR", runtime.path.c_str(), 1);
+    struct Restore {
+        const std::string* saved;
+        ~Restore() {
+            if (saved != nullptr) {
+                ::setenv("XDG_RUNTIME_DIR", saved->c_str(), 1);
+            } else {
+                ::unsetenv("XDG_RUNTIME_DIR");
+            }
+        }
+    } restore{old != nullptr ? &saved : nullptr};
+    ASSERT_TRUE(user_runtime_dir().starts_with(runtime.path.string()))
+        << user_runtime_dir();
+
     // The wanted server had to bind elsewhere; the registry knows where.
     Served wanted(test::next_test_server_address());
     wanted.server->enable_instance_registry(user_runtime_dir());

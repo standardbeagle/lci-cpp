@@ -249,6 +249,14 @@ ExpansionEngine::ResolveStart ExpansionEngine::resolve_start(
         matches.push_back(h);
     }
 
+    // A symbol of that very name stands before members like `Store::Open`.
+    const auto is_member = [&](const auto& h) {
+        return h->symbol.name != symbol_name;
+    };
+    if (!std::all_of(matches.begin(), matches.end(), is_member)) {
+        std::erase_if(matches, is_member);
+    }
+
     if (matches.empty()) {
         // A file-scoped miss is a hard stop: never fall back to a same-name
         // symbol from another file (that would hydrate unrelated code under
