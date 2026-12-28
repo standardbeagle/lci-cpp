@@ -868,7 +868,7 @@ ToolResult handle_browse_file(const nlohmann::json& params,
         bodiless > 0) {
         response["declarations_without_body"] = bodiless;
         response["declarations_hint"] =
-            "function declarations without a body have no symbol and are not "
+            "declarations without a body have no symbol and are not "
             "listed; read the file for them.";
     }
     if (outline.locals_left_out > 0) {

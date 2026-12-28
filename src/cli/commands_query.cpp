@@ -735,7 +735,7 @@ void print_browse_left_out(const nlohmann::json& result,
     }
     if (const int bodiless = result.value("declarations_without_body", 0);
         bodiless > 0) {
-        std::printf("  ... %d function declaration%s without a body not "
+        std::printf("  ... %d declaration%s without a body not "
                     "listed; read the file for %s\n",
                     bodiless, bodiless == 1 ? "" : "s",
                     bodiless == 1 ? "it" : "them");

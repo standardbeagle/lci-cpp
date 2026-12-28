@@ -165,6 +165,14 @@ int declarations_without_body_at(TSNode node) {
         return !ts_node_is_null(parent) &&
                std::string_view(ts_node_type(parent)) == "class_body";
     }
+    if (type == "class_specifier" || type == "struct_specifier") {
+        // `class Edge;`; in `class Edge* edge;` it is part of a declaration.
+        const std::string_view parent = ts_node_type(ts_node_parent(node));
+        return ts_node_is_null(child_by_field(node, "body")) &&
+               (parent == "translation_unit" || parent == "declaration_list" ||
+                parent == "linkage_specification" ||
+                parent.starts_with("preproc_"));
+    }
     if (type != "declaration" && type != "field_declaration") return 0;
     int found = 0;
     const uint32_t count = ts_node_child_count(node);

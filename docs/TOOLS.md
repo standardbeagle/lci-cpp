@@ -336,8 +336,8 @@ locals_left_out?, locals_hint?, stats?}`. A cut list says
 so: `total` counts every match, `showing` the listed ones, and `more_hint`
 names the `max` that lists them all. `locals_left_out` counts the matches that
 only `locals=true` lists. `declarations_without_body` counts the C and C++
-prototypes and TypeScript overload signatures of the file, which have no
-symbol. `stats`:
+prototypes and forward declarations (`class Edge;`) and the TypeScript overload
+signatures of the file, which have no symbol. `stats`:
 `symbol_count`, `function_count`, `type_count`, `exported_count`,
 `max_complexity`, `avg_complexity` (computed over the whole file, not the
 filtered subset).

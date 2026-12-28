@@ -662,6 +662,7 @@ TEST_F(AnswerCompletenessTest, TreeHoldsTheCallsOfFunctionLiterals) {
 
 TEST_F(AnswerCompletenessTest, BrowseCountsTheDeclarationsWithoutABody) {
     write("util.h",
+          "class Edge;\nclass Edge* edge;\n"
           "#define NORETURN\nNORETURN void Fatal(const char* msg, ...);\n"
           "int size, *Find(int), (*done)(int);\n"
           "struct Plan {\n  bool more() const;\n  int left;\n"
@@ -674,7 +675,7 @@ TEST_F(AnswerCompletenessTest, BrowseCountsTheDeclarationsWithoutABody) {
     write("a.go", "package a\n\nfunc Run() {}\n");
     index();
     EXPECT_EQ(browse({{"file", "util.h"}}).value("declarations_without_body", 0),
-              3);
+              4);
     EXPECT_EQ(browse({{"file", "a.ts"}}).value("declarations_without_body", 0),
               2);
     EXPECT_FALSE(
