@@ -104,6 +104,7 @@ add_library(lci_lib STATIC
     cli/ast_filters.cpp
     cli/status.cpp
     cli/server.cpp
+    cli/index_host.cpp
     cli/mcp.cpp
     cli/context.cpp
     cli/commands.cpp
@@ -116,6 +117,7 @@ add_library(lci_lib STATIC
     update/updater.cpp
     git/types.cpp
     git/provider.cpp
+    git/worktree.cpp
     git/analyzer.cpp
     git/serialize.cpp
     git/frequency_analyzer.cpp

@@ -1,0 +1,63 @@
+#pragma once
+
+#include <chrono>
+#include <memory>
+#include <mutex>
+#include <optional>
+#include <string>
+#include <vector>
+
+#include <lci/config.h>
+#include <lci/git/worktree.h>
+
+namespace lci::cli {
+
+struct GlobalFlags;
+
+/// The index servers of one process: one for each worktree of a repository
+/// that somebody asks about, on a socket of its own and with a life of its
+/// own. The index of a later one starts from that of an earlier one, so it
+/// costs only what differs between the two.
+class IndexHost {
+  public:
+    IndexHost();
+    ~IndexHost();
+    IndexHost(const IndexHost&) = delete;
+    IndexHost& operator=(const IndexHost&) = delete;
+
+    /// Starts to serve cfg.project.root. The first one decides the
+    /// repository; only other worktrees of it can follow. Returns why not, or
+    /// nothing when the server listens.
+    std::string add(const Config& cfg);
+
+    /// Clears away the servers that have stopped, and stops the one used
+    /// least recently while the process holds more memory than it may. False
+    /// when none is left; nothing can be added from then on.
+    bool tend();
+
+    /// Stops them all.
+    void stop();
+
+  private:
+    class ServedRoot;
+
+    /// POST /worktree: `add` for the root and flags in `request`.
+    std::string add_requested(const std::string& request);
+    /// The root to give up for the process to keep within its memory.
+    std::shared_ptr<ServedRoot> too_much_for_memory();
+    /// Without mu_: a server ends when its workers do, and one of them can be
+    /// waiting in add_requested.
+    static void stop_all(const std::vector<std::shared_ptr<ServedRoot>>& roots);
+
+    std::mutex mu_;  // Guards all below, and lets one server start at a time.
+    std::vector<std::shared_ptr<ServedRoot>> served_;
+    std::optional<git::RepositoryPlace> place_;
+    bool closed_{};
+    std::chrono::steady_clock::time_point memory_checked_{};
+};
+
+/// Asks a server process that runs for another worktree of the repository to
+/// serve this root too. False when there is none that does.
+bool join_index_host(const Config& cfg, const GlobalFlags& flags);
+
+}  // namespace lci::cli

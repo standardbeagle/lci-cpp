@@ -1,9 +1,8 @@
+#include "index_host.h"
+
 #include <lci/cli/commands.h>
 #include <lci/core/portable.h>
 #include <lci/core/subprocess.h>
-#include <lci/mcp/runtime.h>
-#include <lci/mcp/server.h>
-#include <lci/search/search_engine.h>
 #include <lci/server/server.h>
 #include <lci/version.h>
 
@@ -280,23 +279,25 @@ std::unique_ptr<Client> ensure_server_running(const Config& cfg,
         }
     }
 
-    std::fprintf(stderr,
-                 "Index server not running, starting in background...\n");
+    if (!join_index_host(cfg, flags)) {
+        std::fprintf(stderr,
+                     "Index server not running, starting in background...\n");
 
-    std::filesystem::path exe;
-    try {
-        exe = portable::executable_path();
-    } catch (const std::runtime_error& e) {
-        error = std::string("failed to get executable path: ") + e.what();
-        return nullptr;
-    }
+        std::filesystem::path exe;
+        try {
+            exe = portable::executable_path();
+        } catch (const std::runtime_error& e) {
+            error = std::string("failed to get executable path: ") + e.what();
+            return nullptr;
+        }
 
-    std::vector<std::string> argv =
-        build_server_spawn_argv(exe.string(), cfg, flags);
+        std::vector<std::string> argv =
+            build_server_spawn_argv(exe.string(), cfg, flags);
 
-    if (!subprocess::spawn_detached(argv, daemon_log_path(socket_path))) {
-        error = "failed to spawn background server process";
-        return nullptr;
+        if (!subprocess::spawn_detached(argv, daemon_log_path(socket_path))) {
+            error = "failed to spawn background server process";
+            return nullptr;
+        }
     }
 
     std::fprintf(stderr, "Waiting for index server to be ready...\n");
@@ -397,6 +398,10 @@ int run_server(const GlobalFlags& flags, bool daemon, bool foreground) {
         }
     }
 
+    if (daemon && join_index_host(cfg, flags)) {
+        std::printf("Index server of this repository serves this root too\n");
+        return 0;
+    }
     if (daemon) {
         // Daemonize: spawn a fully detached copy of ourselves running the
         // server loop in the foreground (--foreground short-circuits any
@@ -430,67 +435,15 @@ int run_server(const GlobalFlags& flags, bool daemon, bool foreground) {
         return 0;
     }
 
-    IndexServer server(cfg);
-    std::string socket_path = get_socket_path_for_root(cfg.project.root);
-    server.set_socket_path(socket_path);
-    // Real (CLI-launched) servers participate in the per-user instance
-    // registry so the least-recently-active ones get evicted past
-    // server.max_instances. Embedded/test servers stay out unless they
-    // opt in with their own directory.
-    server.enable_instance_registry(instance_registry_dir());
-
-    // MCP hosting: this server also answers POST /mcp, so `lci mcp`
-    // processes bridge their stdio clients here and share ONE warmed
-    // index per root instead of re-indexing per stdio process (the
-    // err-lookup batch pattern: every one-shot paid a full index build).
-    // Tool calls block on the latch until the index and the analysis
-    // runtime are warm.
-    SearchEngine mcp_engine(server.index(), cfg.synonyms);
-    mcp::McpRuntime mcp_runtime(server.index());
-    // AST-fact side effects are recorded during the server's own index
-    // build (wired before start(), which kicks that build off).
-    server.index().set_side_effect_sink(&mcp_runtime.side_effects);
-    mcp::McpServer mcp_registry(cfg, server.index(), &mcp_engine);
-    mcp::register_all_handlers(mcp_registry, &server.index(), &mcp_engine,
-                               &mcp_runtime);
-    mcp::WarmupLatch mcp_warm_latch;
-    mcp_registry.set_readiness_gate([&](std::string& error) {
-        return mcp_warm_latch.wait(error) && server.index_is_whole(error);
-    });
-    server.set_mcp_dispatcher([&mcp_registry](const std::string& line) {
-        return mcp_registry.dispatch_wire(line);
-    });
-
-    if (!server.start()) {
-        std::cerr << "Error: failed to start server\n";
+    IndexHost host;
+    if (const std::string error = host.add(cfg); !error.empty()) {
+        std::cerr << "Error: " << error << "\n";
         return 1;
     }
 
-    // Warm the MCP runtime once the server's own index build completes.
-    std::thread mcp_warm_thread([&] {
-        bool failed = false;
-        while (server.is_running() && !server.is_ready()) {
-            if (!failed) {
-                // Answer the waiting tool calls with the reason. A /reindex
-                // can still succeed, so keep watching.
-                if (auto error = server.index_error(); !error.empty()) {
-                    mcp_warm_latch.finish(std::move(error));
-                    failed = true;
-                }
-            }
-            std::this_thread::sleep_for(std::chrono::milliseconds(200));
-        }
-        if (server.is_ready()) {
-            mcp_runtime.warmup(server.index());
-            mcp_warm_latch.finish({});
-        } else if (!failed) {
-            mcp_warm_latch.finish(
-                "server stopped before its index build completed");
-        }
-    });
-
     std::printf("Index server started successfully\n");
-    std::printf("Socket: %s\n", socket_path.c_str());
+    std::printf("Socket: %s\n",
+                get_socket_path_for_root(cfg.project.root).c_str());
     std::printf("Root: %s\n", cfg.project.root.c_str());
     std::printf("\nUse 'lci shutdown' to stop the server\n");
 
@@ -498,8 +451,8 @@ int run_server(const GlobalFlags& flags, bool daemon, bool foreground) {
     std::signal(SIGINT, signal_handler);
     std::signal(SIGTERM, signal_handler);
 
-    // Wait for shutdown signal or server-initiated shutdown
-    while (!g_shutdown_requested.load() && server.is_running()) {
+    // Until a signal comes or every server has ended itself.
+    while (!g_shutdown_requested.load() && host.tend()) {
         std::this_thread::sleep_for(std::chrono::milliseconds(100));
     }
 
@@ -508,15 +461,7 @@ int run_server(const GlobalFlags& flags, bool daemon, bool foreground) {
     } else {
         std::printf("Server shutdown requested\n");
     }
-
-    if (!server.shutdown()) {
-        std::cerr << "Warning: shutdown did not complete cleanly\n";
-    }
-
-    // The warmup thread reads server state and the shared index; it must
-    // finish before either is destroyed (it exits promptly once
-    // is_running() drops).
-    mcp_warm_thread.join();
+    host.stop();
 
     std::printf("Server shut down cleanly\n");
     return 0;

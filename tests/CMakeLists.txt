@@ -49,6 +49,7 @@ add_executable(lci_tests
     answer_completeness_test.cpp
     cow_containers_test.cpp
     worktree_index_test.cpp
+    index_host_test.cpp
     show_source_test.cpp
     language_extraction_test.cpp
     language_construct_conformance_test.cpp

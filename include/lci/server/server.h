@@ -72,6 +72,7 @@ struct ServerInstance {
     std::string entry_path;  // registry file backing this entry
     std::filesystem::file_time_type last_activity{};
     bool root_exists{};      // false once the indexed root is deleted
+    bool shares_process{};   // its process serves other worktrees too
 };
 
 /// Enumerates this user's live servers registered under `dir`, ordered
@@ -93,6 +94,10 @@ inline constexpr std::chrono::milliseconds kServerExitLimit{10000};
 /// own entry: no server is asked. Only the address is set if there is no entry.
 ServerInstance registered_instance(const std::string& dir,
                                    const std::string& address);
+
+/// The memory this process holds, in MB, after giving freed memory back to
+/// the system if it is more than `cap_mb`. -1 when the platform does not say.
+long own_memory_mb(int cap_mb);
 
 /// Waits until the server behind `inst` is gone: it no longer answers and has
 /// given its address back. A server stops answering first and tears down
@@ -415,6 +420,37 @@ class IndexServer {
     /// dispatch_wire provides both).
     void set_mcp_dispatcher(std::function<std::string(const std::string&)> d);
 
+    /// This server is one of several in its process: whoever holds them keeps
+    /// the process within its memory, a forced /shutdown ends the process only
+    /// if this server's own teardown hangs, and for eviction the servers of a
+    /// process count as one. Set before start().
+    void share_process() { shares_process_ = true; }
+
+    /// Keeps few worker threads while idle and starts more, up to the usual
+    /// number, as requests come in. Set before start().
+    void idle_with_few_workers() { few_idle_workers_ = true; }
+
+    /// Installs the handler of POST /worktree: it gets the request body, has
+    /// this process serve another worktree, and returns why not, or nothing.
+    /// Unset => 501.
+    void set_worktree_adder(std::function<std::string(const std::string&)> a) {
+        worktree_adder_ = std::move(a);
+    }
+
+    /// Asked on the build thread before the first build for the index of
+    /// another worktree to start from (MasterIndex::index_directory). It may
+    /// wait for one. Set before start().
+    void set_sibling_index(std::function<std::shared_ptr<MasterIndex>()> s) {
+        sibling_index_ = std::move(s);
+    }
+
+    /// When a request other than /ping last came in.
+    std::chrono::steady_clock::time_point last_activity() const {
+        return std::chrono::steady_clock::time_point(
+            std::chrono::nanoseconds(
+                last_activity_ns_.load(std::memory_order_acquire)));
+    }
+
     /// Installs a callback invoked when the server decides to stop itself
     /// (idle timeout, project root deleted, RSS self-cap). Runs on the
     /// reaper thread AFTER the listener has been stopped and the shutdown
@@ -602,9 +638,23 @@ class IndexServer {
     std::atomic<int64_t> last_registry_touch_ns_{0};
     std::string registry_dir_;   // empty = registry/eviction disabled
     std::string registry_path_;  // this server's registry file, once published
+    // Tells the servers of one process apart in the registry.
+    const uint64_t serial_ = [] {
+        static std::atomic<uint64_t> last{0};
+        return ++last;
+    }();
 
     // POST /mcp dispatcher (see set_mcp_dispatcher). Set before start().
     std::function<std::string(const std::string&)> mcp_dispatcher_;
+
+    bool shares_process_{false};
+    bool few_idle_workers_{false};
+    std::function<std::string(const std::string&)> worktree_adder_;
+    std::function<std::shared_ptr<MasterIndex>()> sibling_index_;
+    // Set once teardown has finished; the watchdog of a forced /shutdown can
+    // outlive this server.
+    std::shared_ptr<std::atomic<bool>> torn_down_ =
+        std::make_shared<std::atomic<bool>>(false);
 
     // Self-stop notification (see set_self_stop_callback). Set before
     // start(); invoked from request_self_stop with the stop reason.

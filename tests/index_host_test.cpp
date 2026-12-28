@@ -1,0 +1,310 @@
+// One process serves several worktrees of a repository, each on its own
+// socket. None may answer with another's files, and none may take another
+// down with it.
+
+#ifndef _WIN32
+
+#include <gtest/gtest.h>
+
+#include <chrono>
+#include <cstdlib>
+#include <filesystem>
+#include <fstream>
+#include <functional>
+#include <future>
+#include <optional>
+#include <string>
+#include <thread>
+
+#include <nlohmann/json.hpp>
+
+#include <lci/cli/commands.h>
+#include <lci/config.h>
+#include <lci/git/worktree.h>
+#include <lci/server/client.h>
+#include <lci/server/server.h>
+
+#include "../src/cli/index_host.h"
+#include "unique_temp.h"
+
+namespace lci {
+namespace {
+
+namespace fs = std::filesystem;
+using namespace std::chrono_literals;
+
+class IndexHostTest : public ::testing::Test {
+  protected:
+    void SetUp() override {
+        // Short: a socket path may have about 100 bytes.
+        base_ = "/tmp/lci_host_" + test::unique_suffix();
+        fs::create_directories(base_ / "rt");
+        fs::permissions(base_ / "rt", fs::perms::owner_all);
+        if (const char* old = std::getenv("XDG_RUNTIME_DIR")) saved_ = old;
+        ::setenv("XDG_RUNTIME_DIR", (base_ / "rt").c_str(), 1);
+
+        fs::create_directories(tree("main") / ".git");
+        write("main", "greet.go", "package p\n\nfunc InMain() { Same() }\n");
+        write("main", "same.go", "package p\n\nfunc Same() {}\n");
+        add_worktree("linked");
+        write("linked", "greet.go", "package p\n\nfunc InLinked() { Same() }\n");
+    }
+    void TearDown() override {
+        ::unsetenv("LCI_DEBUG_INDEX_DELAY_MS");
+        if (saved_) {
+            ::setenv("XDG_RUNTIME_DIR", saved_->c_str(), 1);
+        } else {
+            ::unsetenv("XDG_RUNTIME_DIR");
+        }
+        std::error_code ec;
+        fs::remove_all(base_, ec);
+    }
+
+    fs::path tree(const std::string& name) const { return base_ / name; }
+
+    void write(const std::string& name, const std::string& path,
+               const std::string& text) const {
+        std::ofstream(tree(name) / path, std::ios::binary) << text;
+    }
+
+    /// The files git writes for a linked worktree of main.
+    void add_worktree(const std::string& name) const {
+        const fs::path admin = tree("main") / ".git" / "worktrees" / name;
+        fs::create_directories(admin);
+        std::ofstream(admin / "commondir") << "../..\n";
+        fs::create_directories(tree(name));
+        std::ofstream(tree(name) / ".git")
+            << "gitdir: " << admin.string() << "\n";
+        fs::copy_file(tree("main") / "same.go", tree(name) / "same.go");
+    }
+
+    Config config(const std::string& name) const {
+        Config c;
+        c.project.root = tree(name).string();
+        return c;
+    }
+    Client client(const std::string& name) const {
+        return Client(get_socket_path_for_root(tree(name).string()));
+    }
+
+    static bool eventually(const std::function<bool()>& holds,
+                           std::chrono::milliseconds limit = 10s) {
+        const auto deadline = std::chrono::steady_clock::now() + limit;
+        while (!holds()) {
+            if (std::chrono::steady_clock::now() > deadline) return false;
+            std::this_thread::sleep_for(10ms);
+        }
+        return true;
+    }
+    bool ready(const std::string& name) const {
+        std::string error;
+        return client(name).wait_for_ready(10s, error);
+    }
+    bool answers(const std::string& name) const {
+        std::string error;
+        return client(name).ping(error).has_value();
+    }
+    bool defines(const std::string& name, const std::string& symbol) const {
+        std::string error;
+        const auto found = client(name).get_definition(symbol, 10, error);
+        return found && !found->definitions.empty();
+    }
+    std::string join(const std::string& name) const {
+        std::string error;
+        client("main").add_worktree({{"root", tree(name).string()}}, error);
+        return error;
+    }
+
+    fs::path base_;
+    std::optional<std::string> saved_;
+};
+
+TEST_F(IndexHostTest, EachWorktreeAnswersWithItsOwnFiles) {
+    cli::IndexHost host;
+    ASSERT_EQ(host.add(config("main")), "");
+    ASSERT_TRUE(ready("main"));
+    ASSERT_EQ(join("linked"), "");
+    ASSERT_TRUE(ready("linked"));
+
+    EXPECT_TRUE(defines("main", "InMain"));
+    EXPECT_FALSE(defines("main", "InLinked"));
+    EXPECT_TRUE(defines("linked", "InLinked"));
+    EXPECT_FALSE(defines("linked", "InMain"));
+    EXPECT_TRUE(defines("linked", "Same"));
+
+    // An edit is seen in its own worktree only.
+    write("linked", "same.go", "package p\n\nfunc Edited() {}\n");
+    EXPECT_TRUE(eventually([&] { return defines("linked", "Edited"); }));
+    EXPECT_FALSE(defines("linked", "Same"));
+    EXPECT_TRUE(defines("main", "Same"));
+    EXPECT_FALSE(defines("main", "Edited"));
+}
+
+TEST_F(IndexHostTest, ToolsOfALaterWorktreeKnowItsSideEffects) {
+    write("linked", "write.go",
+          "package p\n\nvar total int\n\nfunc Add() { total = 1 }\n");
+    cli::IndexHost host;
+    ASSERT_EQ(host.add(config("main")), "");
+    ASSERT_TRUE(ready("main"));
+    ASSERT_EQ(join("linked"), "");
+    ASSERT_TRUE(ready("linked"));
+
+    const nlohmann::json call{
+        {"jsonrpc", "2.0"},
+        {"id", 1},
+        {"method", "tools/call"},
+        {"params",
+         {{"name", "side_effects"},
+          {"arguments", {{"mode", "symbol"}, {"symbol_name", "Add"}}}}}};
+    std::string answer;
+    std::string error;
+    ASSERT_EQ(client("linked").mcp_dispatch(call.dump(), answer, error), 200)
+        << error;
+
+    // As a server of its own answers.
+    ASSERT_TRUE(client("linked").shutdown(false, error)) << error;
+    ASSERT_TRUE(eventually([&] { return !answers("linked") && host.tend(); }));
+    cli::IndexHost alone;
+    ASSERT_EQ(alone.add(config("linked")), "");
+    ASSERT_TRUE(ready("linked"));
+    std::string expected;
+    ASSERT_EQ(client("linked").mcp_dispatch(call.dump(), expected, error), 200)
+        << error;
+    EXPECT_EQ(answer, expected);
+    EXPECT_NE(answer.find("Add"), std::string::npos) << answer;
+}
+
+TEST_F(IndexHostTest, TakesOnlyWorktreesOfItsRepository) {
+    fs::create_directories(tree("other") / ".git");
+    fs::create_directories(tree("no-repository"));
+    fs::create_directories(tree("linked") / "sub");
+    cli::IndexHost host;
+    ASSERT_EQ(host.add(config("main")), "");
+
+    for (const char* name : {"other", "no-repository", "linked/sub", "gone"}) {
+        EXPECT_NE(join(name), "") << name;
+        EXPECT_FALSE(answers(name)) << name;
+    }
+    std::string error;
+    EXPECT_FALSE(client("main").add_worktree({{"root", "linked"}}, error));
+    EXPECT_FALSE(client("main").add_worktree(nlohmann::json::array(), error));
+    EXPECT_TRUE(answers("main"));
+}
+
+TEST_F(IndexHostTest, OneStopsAndTheOthersLiveOn) {
+    cli::IndexHost host;
+    ASSERT_EQ(host.add(config("main")), "");
+    ASSERT_TRUE(ready("main"));
+    ASSERT_EQ(join("linked"), "");
+    ASSERT_TRUE(ready("linked"));
+
+    // The first one too: a later one may use what it started from.
+    std::string error;
+    ASSERT_TRUE(client("main").shutdown(true, error)) << error;
+    ASSERT_TRUE(eventually([&] { return !answers("main") && host.tend(); }));
+    EXPECT_TRUE(defines("linked", "Same"));
+    // The end that a forced shutdown sets itself is for its own teardown.
+    std::this_thread::sleep_for(5500ms);
+    EXPECT_TRUE(defines("linked", "InLinked"));
+
+    // It can come back, from the one that stayed.
+    ASSERT_EQ(host.add(config("main")), "");
+    ASSERT_TRUE(ready("main"));
+    EXPECT_TRUE(defines("main", "InMain"));
+    EXPECT_FALSE(defines("main", "InLinked"));
+
+    ASSERT_TRUE(client("main").shutdown(false, error)) << error;
+    ASSERT_TRUE(client("linked").shutdown(false, error)) << error;
+    EXPECT_TRUE(eventually([&] { return !host.tend(); }));
+    EXPECT_NE(host.add(config("main")), "") << "the process is about to end";
+}
+
+TEST_F(IndexHostTest, WorktreeThatIsRemovedStopsAlone) {
+    cli::IndexHost host;
+    ASSERT_EQ(host.add(config("main")), "");
+    ASSERT_TRUE(ready("main"));
+    ASSERT_EQ(join("linked"), "");
+    ASSERT_TRUE(ready("linked"));
+
+    fs::remove_all(tree("linked"));
+    EXPECT_TRUE(eventually([&] { return !answers("linked") && host.tend(); }));
+    EXPECT_TRUE(defines("main", "InMain"));
+}
+
+TEST_F(IndexHostTest, StopsWhileItWaitsForTheFirstBuild) {
+    ::setenv("LCI_DEBUG_INDEX_DELAY_MS", "3000", 1);
+    cli::IndexHost host;
+    ASSERT_EQ(host.add(config("main")), "");
+    ::unsetenv("LCI_DEBUG_INDEX_DELAY_MS");
+    ASSERT_EQ(join("linked"), "");
+
+    // It is stopped while it waits for main, and then builds nothing itself.
+    ::testing::internal::CaptureStderr();
+    std::string error;
+    ASSERT_TRUE(client("linked").shutdown(false, error)) << error;
+    EXPECT_TRUE(eventually([&] { return !answers("linked") && host.tend(); }, 2s));
+    const std::string said = ::testing::internal::GetCapturedStderr();
+    EXPECT_EQ(said.find("index stages"), std::string::npos) << said;
+    ASSERT_TRUE(ready("main"));
+    EXPECT_TRUE(defines("main", "InMain"));
+}
+
+TEST_F(IndexHostTest, RootThatIsServedNeedsNoSecondServer) {
+    cli::IndexHost host;
+    ASSERT_EQ(host.add(config("main")), "");
+    ASSERT_EQ(join("linked"), "");
+    EXPECT_EQ(join("linked"), "");
+    EXPECT_EQ(host.add(config("main")), "");
+    ASSERT_TRUE(ready("linked"));
+    EXPECT_TRUE(defines("linked", "InLinked"));
+}
+
+// The one that stopped takes nothing from the one that comes after it.
+TEST_F(IndexHostTest, RootComesBackBeforeItsOldServerIsGone) {
+    cli::IndexHost host;
+    ASSERT_EQ(host.add(config("main")), "");
+    ASSERT_TRUE(ready("main"));
+    ASSERT_EQ(join("linked"), "");
+    ASSERT_TRUE(ready("linked"));
+
+    std::string error;
+    ASSERT_TRUE(client("linked").shutdown(false, error)) << error;
+    ASSERT_TRUE(eventually([&] { return !answers("linked"); }));
+    auto added = std::async(std::launch::async,
+                            [&] { return host.add(config("linked")); });
+    ASSERT_TRUE(eventually([&] {
+        host.tend();
+        return added.wait_for(0s) == std::future_status::ready;
+    }));
+    EXPECT_EQ(added.get(), "");
+    host.tend();
+    ASSERT_TRUE(ready("linked"));
+    EXPECT_TRUE(defines("linked", "InLinked"));
+    bool registered = false;
+    for (const auto& server : list_server_instances(cli::instance_registry_dir())) {
+        registered |= server.root == tree("linked").string();
+    }
+    EXPECT_TRUE(registered);
+}
+
+TEST_F(IndexHostTest, PlaceIsTheSameInEveryWorktree) {
+    fs::create_directories(tree("main") / "sub");
+    fs::create_directories(tree("linked") / "sub");
+    const auto main = git::place_in_repository(tree("main").string());
+    ASSERT_TRUE(main);
+    EXPECT_EQ(main, git::place_in_repository(tree("linked").string()));
+    const auto sub = git::place_in_repository((tree("main") / "sub").string());
+    EXPECT_EQ(sub, git::place_in_repository((tree("linked") / "sub").string()));
+    EXPECT_NE(sub, main);
+    EXPECT_FALSE(git::place_in_repository(base_.string()));
+    EXPECT_FALSE(git::place_in_repository((base_ / "gone").string()));
+
+    // A worktree whose repository is gone is in none.
+    fs::remove_all(tree("main"));
+    EXPECT_FALSE(git::place_in_repository(tree("linked").string()));
+}
+
+}  // namespace
+}  // namespace lci
+
+#endif  // _WIN32
