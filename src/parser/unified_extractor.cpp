@@ -204,6 +204,7 @@ void UnifiedExtractor::reset() {
     scopes_.clear();
     references_.clear();
     declared_names_.clear();
+    outer_names_.clear();
     declarations_.clear();
     complexity_.clear();
     field_types_.clear();

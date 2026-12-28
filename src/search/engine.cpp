@@ -453,8 +453,9 @@ SearchEngine::SearchEngine(MasterIndex& index, const SynonymTable& synonyms)
 // broke directory scopes, hidden-file detection and glob filters. Compare
 // separator-insensitively so a native root still strips a generic path.
 std::string_view relative_to_root(std::string_view abs, std::string_view root) {
-    if (root.empty() || abs.size() <= root.size()) return abs;
     auto sep = [](char c) { return c == '/' || c == '\\'; };
+    while (root.size() > 1 && sep(root.back())) root.remove_suffix(1);
+    if (root.empty() || abs.size() <= root.size()) return abs;
     for (size_t i = 0; i < root.size(); ++i) {
         if (abs[i] == root[i]) continue;
         if (!sep(abs[i]) || !sep(root[i])) return abs;
