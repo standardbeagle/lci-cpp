@@ -804,6 +804,9 @@ void ReferenceTracker::process_all_references() {
             if (source_id == 0) {
                 source_id = find_symbol_at_location(s, owner_fid, ref.line,
                                                      ref.column);
+                if (ref.type == ReferenceType::Extends) {
+                    source_id = extending_type(s, source_id);
+                }
                 if (source_id != 0) ref.source_symbol = source_id;
             }
             if (target_id == 0) {
@@ -1238,6 +1241,47 @@ SymbolID ReferenceTracker::find_symbol_at_location(
     return 0;
 }
 
+namespace {
+
+/// Symbols a TYPE-position reference may resolve to.
+bool is_type_like_symbol(SymbolType t) {
+    switch (t) {
+        case SymbolType::Class:
+        case SymbolType::Struct:
+        case SymbolType::Interface:
+        case SymbolType::Type:
+        case SymbolType::Enum:
+        case SymbolType::Record:
+        case SymbolType::Delegate:
+            return true;
+        default:
+            return false;
+    }
+}
+
+}  // namespace
+
+SymbolID ReferenceTracker::extending_type(const Snapshot& s,
+                                          SymbolID at_location) {
+    const auto* field = s.symbols.get(at_location);
+    if (field == nullptr || field->symbol.type != SymbolType::Field) {
+        return at_location;
+    }
+    SymbolID innermost = at_location;
+    int innermost_line = 0;
+    for (SymbolID id : s.symbols.get_symbols_by_file(field->symbol.file_id)) {
+        const auto* sym = s.symbols.get(id);
+        if (sym != nullptr && is_type_like_symbol(sym->symbol.type) &&
+            sym->symbol.line > innermost_line &&
+            sym->symbol.line <= field->symbol.line &&
+            sym->symbol.end_line >= field->symbol.end_line) {
+            innermost = id;
+            innermost_line = sym->symbol.line;
+        }
+    }
+    return innermost;
+}
+
 uint64_t ReferenceTracker::fnv1a_hash_name(std::string_view name) {
     uint64_t h = kFnvOffset64;
     for (char c : name) {
@@ -1383,26 +1427,6 @@ std::string file_stem_of_path(std::string_view path) {
         path = path.substr(0, dot);
     return std::string(path);
 }
-}  // namespace
-
-namespace {
-
-/// Symbols a TYPE-position reference may resolve to.
-bool is_type_like_symbol(SymbolType t) {
-    switch (t) {
-        case SymbolType::Class:
-        case SymbolType::Struct:
-        case SymbolType::Interface:
-        case SymbolType::Type:
-        case SymbolType::Enum:
-        case SymbolType::Record:
-        case SymbolType::Delegate:
-            return true;
-        default:
-            return false;
-    }
-}
-
 }  // namespace
 
 SymbolID ReferenceTracker::resolve_reference_target(

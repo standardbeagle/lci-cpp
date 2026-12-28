@@ -626,6 +626,25 @@ TEST_F(AnswerCompletenessTest, ACppMemberIsFoundByItsBareName) {
               (std::set<int>{4}));
 }
 
+TEST_F(AnswerCompletenessTest, ACallOnAnEmbeddedTypeFindsItsMethod) {
+    write("model.go",
+          "package p\n\ntype Model struct{ data map[string]string }\n\n"
+          "func (m *Model) Set(k, v string) { m.data[k] = v }\n");
+    write("other.go",
+          "package p\n\ntype Other struct{}\n\n"
+          "func (o *Other) Set(k, v string) {}\n");
+    write("origin.go",
+          "package p\n\ntype Origin struct {\n\t*Model\n}\n\n"
+          "func (o *Origin) SetName(v string) { o.Set(\"name\", v) }\n");
+    index();
+    auto snap = index_->ref_tracker().pin();
+    for (const auto& sym : snap->find_symbols_by_name("Set")) {
+        const auto path = index_->get_file_path(sym->symbol.file_id);
+        EXPECT_EQ(sym->incoming_ref_count, path.ends_with("model.go") ? 1 : 0)
+            << path;
+    }
+}
+
 TEST_F(AnswerCompletenessTest, AMemberDoesNotStandBeforeTheNameItself) {
     write("a.cc", "void Store::Open() {}\nvoid Log::Open() {}\n");
     write("z.cc", "void Open() {}\nvoid File::Open() {}\n");
