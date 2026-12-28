@@ -560,14 +560,6 @@ void IndexServer::handle_tree(const httplib::Request& req,
     // Find the symbol by name
     auto rt_snap = indexer_->ref_tracker().pin();
     auto symbols = rt_snap->find_symbols_by_name(function_name);
-    // `run` finds the C++ definition stored as `Server::run` too.
-    if (function_name.find(':') == std::string::npos) {
-        for (auto& found : rt_snap->find_callables_by_last_name(function_name)) {
-            if (found->symbol.name != function_name) {
-                symbols.push_back(std::move(found));
-            }
-        }
-    }
     if (symbols.empty()) {
         nlohmann::json j;
         j["error"] = "function not found: " + function_name;
