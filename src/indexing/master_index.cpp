@@ -1143,7 +1143,7 @@ bool MasterIndex::index_from(MasterIndex& sibling) {
                  "files=%d changed=%zu\n",
                  ms(t_start, t_copied), ms(t_copied, t_compared),
                  ms(t_compared, std::chrono::steady_clock::now()),
-                 file_count(), changes->indexed.size() + changes->removed.size());
+                 file_count(), changed);
     return true;
 }
 
