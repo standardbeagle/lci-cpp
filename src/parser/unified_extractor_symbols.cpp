@@ -1599,7 +1599,7 @@ std::string UnifiedExtractor::extract_signature(TSNode node,
     return sig;
 }
 
-std::string_view UnifiedExtractor::python_docstring(TSNode node) const {
+std::string_view UnifiedExtractor::python_docstring(TSNode node) {
     TSNode body = ts_node_child_by_field_name(
         node, "body", static_cast<uint32_t>(std::strlen("body")));
     if (ts_node_is_null(body)) return {};

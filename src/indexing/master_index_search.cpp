@@ -1,3 +1,4 @@
+#include <lci/core/project_dictionary.h>
 #include <lci/indexing/master_index.h>
 
 #include <algorithm>

@@ -10,6 +10,7 @@
 
 #include <absl/container/flat_hash_set.h>
 #include <absl/strings/ascii.h>
+#include <absl/strings/match.h>
 
 #include <lci/analysis/call_graph.h>
 #include <lci/analysis/side_effect_analyzer.h>
@@ -448,12 +449,6 @@ void ProjectDictionary::add_elements(const MasterIndex& index) {
             }
         }
     }
-}
-
-const std::vector<ProjectDictionary::Posting>* ProjectDictionary::postings_of(
-    std::string_view stem) const {
-    const auto it = word_ids_.find(stem);
-    return it == word_ids_.end() ? nullptr : &postings_[it->second];
 }
 
 const Term* ProjectDictionary::term_for(std::string_view word) const {
