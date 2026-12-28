@@ -301,6 +301,7 @@ struct InspectSymbolEntry {
 
 struct BrowseFileRequest {
     std::string file;
+    std::string at;  // a commit; empty for the files as they are
     std::optional<int> file_id;
     std::string kind;
     std::optional<bool> exported;
@@ -373,6 +374,9 @@ inline constexpr size_t kMinServerWorkerThreads = 2 * kMaxQueuedRequests;
 /// snapshots (karpathy-principles rule 3). Mutexes remain on the write
 /// side only (engine handoff, indexing-thread swap, lifecycle). The server
 /// itself is thread-safe via cpp-httplib's internal thread pool.
+struct CommitIndex;
+class CommitIndexes;
+
 class IndexServer {
   public:
     /// Creates a server that owns its own index (starts indexing on Start).
@@ -529,18 +533,25 @@ class IndexServer {
     void handle_browse_file(const httplib::Request& req,
                             httplib::Response& res);
     void handle_show(const httplib::Request& req, httplib::Response& res);
+    void handle_changed(const httplib::Request& req, httplib::Response& res);
 
     // -- Helpers --------------------------------------------------------------
     void json_response(httplib::Response& res, const nlohmann::json& body);
     void error_response(httplib::Response& res, int status,
                         const std::string& message);
     bool require_ready(httplib::Response& res);
+    /// The commit that the request's `at` names, or null for the files as they
+    /// are. False when it is wrong; the response then says so.
+    bool commit_asked_for(const nlohmann::json& body, std::string& at,
+                          std::shared_ptr<CommitIndex>& commit,
+                          httplib::Response& res);
 
     std::string language_from_path(const std::string& path) const;
 
     Config config_;
     std::unique_ptr<MasterIndex> owned_indexer_;
     MasterIndex* indexer_{};
+    std::unique_ptr<CommitIndexes> commits_;
     // The published search engine, and the readiness flag. It is an RCU
     // slot: a handler that uses the engine loads a shared_ptr and holds it
     // for the whole call, so a reindex that publishes a new engine frees the

@@ -120,6 +120,7 @@ struct SearchCommandOptions {
     // Optional trailing path args (files or directory prefixes) that scope
     // results, ripgrep `rg pattern [path...]` convention. Empty = whole corpus.
     std::vector<std::string> paths;
+    std::string at;  // a commit; empty for the files as they are
     int max_lines{};
     bool case_insensitive{};
     bool json_output{};
@@ -330,13 +331,18 @@ int run_inspect(const GlobalFlags& flags, const std::string& name,
 
 /// browse subcommand. Returns 0 on success, non-zero on error.
 int run_browse(const GlobalFlags& flags, const std::string& file_path,
+               const std::string& at,
                const std::string& kind, bool exported,
                const std::string& sort, int max_results, bool show_locals,
                bool show_imports, bool show_stats, bool json_output);
 
 /// show subcommand. Returns 0 when every target named something.
 int run_show(const GlobalFlags& flags, const std::vector<std::string>& targets,
-             int max_lines, bool json_output);
+             int max_lines, const std::string& at, bool json_output);
+
+/// changed subcommand. Returns 0 on success, non-zero on error.
+int run_changed(const GlobalFlags& flags, const std::string& range,
+                bool json_output);
 
 // -- context save/load --------------------------------------------------------
 

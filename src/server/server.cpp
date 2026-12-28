@@ -1,5 +1,7 @@
 #include <lci/server/server.h>
 
+#include "commit_indexes.h"
+
 #include <algorithm>
 #include <charconv>
 #include <chrono>
@@ -339,7 +341,8 @@ std::chrono::milliseconds debug_index_delay() {
 IndexServer::IndexServer(const Config& config)
     : config_(config),
       owned_indexer_(std::make_unique<MasterIndex>(config)),
-      indexer_(owned_indexer_.get()) {
+      indexer_(owned_indexer_.get()),
+      commits_(std::make_unique<CommitIndexes>(*indexer_)) {
     portable::prime_ctype_narrow_cache();
 }
 
@@ -347,7 +350,8 @@ IndexServer::IndexServer(const Config& config,
                          MasterIndex& indexer,
                          SearchEngine* search_engine)
     : config_(config),
-      indexer_(&indexer) {
+      indexer_(&indexer),
+      commits_(std::make_unique<CommitIndexes>(indexer)) {
     if (search_engine != nullptr) {
         // The caller owns the engine: hold it without ownership.
         search_engine_.store(std::shared_ptr<SearchEngine>(
@@ -1677,6 +1681,10 @@ void IndexServer::register_handlers() {
     svr_.Post("/show",
               [this](const httplib::Request& r, httplib::Response& s) {
                   handle_show(r, s);
+              });
+    svr_.Post("/changed",
+              [this](const httplib::Request& r, httplib::Response& s) {
+                  handle_changed(r, s);
               });
 
     // Generic MCP bridge endpoint: `lci mcp` forwards each stdio JSON-RPC

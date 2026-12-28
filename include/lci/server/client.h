@@ -43,7 +43,8 @@ class Client {
                                          bool declaration_only,
                                          std::string& error,
                                          const std::vector<std::string>& paths =
-                                             {});
+                                             {},
+                                         const std::string& at = {});
 
     /// Retrieves symbol information by ID.
     std::optional<nlohmann::json> get_symbol(uint64_t symbol_id,
@@ -110,7 +111,13 @@ class Client {
 
     /// The code behind each target; see show_source.
     std::optional<nlohmann::json> show(const std::vector<std::string>& targets,
-                                       int max_lines, std::string& error);
+                                       int max_lines, const std::string& at,
+                                       std::string& error);
+
+    /// The functions that changed between two commits, `base..head` as git
+    /// writes it, or since `base`.
+    std::optional<nlohmann::json> changed(const std::string& range,
+                                          std::string& error);
 
     /// mcp_dispatch result: no server accepted the connection, so the frame
     /// was not delivered.

@@ -96,6 +96,13 @@ bool validate_search_options(const SearchCommandOptions& options) {
         std::cerr << "Error: " << err << "\n";
         return false;
     }
+    if (!options.at.empty() &&
+        (options.invert_match || rank_options::parse_strategy(options.rank_by) ==
+                                      rank_options::RankStrategy::Recency)) {
+        std::cerr << "Error: --at does not go with --invert-match or "
+                     "--rank-by recency, which read the files on the disk\n";
+        return false;
+    }
     int content_filters = (options.comments_only ? 1 : 0) +
                           (options.code_only ? 1 : 0) +
                           (options.strings_only ? 1 : 0);
@@ -145,12 +152,13 @@ constexpr int kSearchServerCeiling = 100000;  // decode_search clamp
 
 std::optional<nlohmann::json> search_all_pages(
     Client& client, const std::string& pattern, bool case_insensitive,
-    std::string& error, const std::vector<std::string>& paths) {
+    std::string& error, const std::vector<std::string>& paths,
+    const std::string& at) {
     int request = kSearchPageBase;
     for (;;) {
         std::string page_err;
         auto page = client.search(pattern, request, case_insensitive, false,
-                                  page_err, paths);
+                                  page_err, paths, at);
         if (!page) {
             error = page_err;
             return std::nullopt;
@@ -177,13 +185,13 @@ std::optional<nlohmann::json> search_all_pages(
 std::optional<nlohmann::json> search_patterns(
     Client& client, const std::vector<std::string>& patterns, int limit,
     bool case_insensitive, std::string& error,
-    const std::vector<std::string>& paths) {
+    const std::vector<std::string>& paths, const std::string& at) {
     auto rows_of = [&](const std::string& pattern) {
         return limit == kAllRows || limit > kSearchServerCeiling
                    ? search_all_pages(client, pattern, case_insensitive, error,
-                                      paths)
+                                      paths, at)
                    : client.search(pattern, limit, case_insensitive, false,
-                                   error, paths);
+                                   error, paths, at);
     };
     if (patterns.size() == 1) return rows_of(patterns.front());
 
@@ -359,6 +367,11 @@ int run_search(const GlobalFlags& flags, const SearchCommandOptions& options) {
             // (Go is the bar) for patterns like '\\d+' / '^[a-z]+$' /
             // '.{N}' / 'foobar|ab' that Go handles via
             // cmd/lci/search.go's full-corpus fallback.
+            if (!options.at.empty()) {
+                std::cerr << "Error: with --at every branch of a regex needs "
+                             "a literal text of 3 characters or more\n";
+                return 1;
+            }
             regex_full_scan = true;
         }
     }
@@ -534,7 +547,8 @@ int run_search(const GlobalFlags& flags, const SearchCommandOptions& options) {
         }
 
         result = search_patterns(*client, all_patterns, kAllRows,
-                                 case_insensitive, search_err, scoped_paths);
+                                 case_insensitive, search_err, scoped_paths,
+                                 options.at);
     }
 
     auto elapsed = std::chrono::steady_clock::now() - start;

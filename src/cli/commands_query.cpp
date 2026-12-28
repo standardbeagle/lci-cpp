@@ -736,7 +736,7 @@ int run_inspect(const GlobalFlags& flags, const std::string& name,
 // -- show command -------------------------------------------------------------
 
 int run_show(const GlobalFlags& flags, const std::vector<std::string>& targets,
-             int max_lines, bool json_output) {
+             int max_lines, const std::string& at, bool json_output) {
     Config cfg;
     if (std::string err = load_config_with_overrides(flags, cfg); !err.empty()) {
         std::cerr << "Error: " << err << "\n";
@@ -744,7 +744,8 @@ int run_show(const GlobalFlags& flags, const std::vector<std::string>& targets,
     }
     std::string error;
     auto client = ensure_server_running(cfg, flags, error);
-    auto shown = client ? client->show(targets, max_lines, error) : std::nullopt;
+    auto shown = client ? client->show(targets, max_lines, at, error)
+                        : std::nullopt;
     if (!shown) {
         std::cerr << "Error: show failed: " << error << "\n";
         return 1;
@@ -757,6 +758,59 @@ int run_show(const GlobalFlags& flags, const std::vector<std::string>& targets,
     return shown->at("not_found").empty() ? 0 : 1;
 }
 
+// -- changed command ----------------------------------------------------------
+
+int run_changed(const GlobalFlags& flags, const std::string& range,
+                bool json_output) {
+    Config cfg;
+    if (std::string err = load_config_with_overrides(flags, cfg); !err.empty()) {
+        std::cerr << "Error: " << err << "\n";
+        return 1;
+    }
+    std::string error;
+    auto client = ensure_server_running(cfg, flags, error);
+    const auto found = client ? client->changed(range, error) : std::nullopt;
+    if (!found) {
+        std::cerr << "Error: changed failed: " << error << "\n";
+        return 1;
+    }
+    if (json_output) {
+        std::cout << found->dump(2) << "\n";
+        return 0;
+    }
+    std::string file;
+    for (const auto& f : found->at("functions")) {
+        if (f.at("file") != file) {
+            file = f.at("file").get<std::string>();
+            std::cout << file << "\n";
+        }
+        const std::string change = f.at("change");
+        const int before = f.value("lines_before", 0);
+        const int after = f.value("lines_after", 0);
+        std::cout << "  " << change << " " << f.at("name").get<std::string>();
+        if (change == "removed") {
+            std::cout << ", " << before << " lines\n";
+            continue;
+        }
+        std::cout << ":" << f.at("line").get<int>() << ", ";
+        if (change == "changed" && before != after) {
+            std::cout << before << " -> ";
+        }
+        std::cout << after << " lines\n";
+    }
+    const auto& others = found->at("other_files");
+    if (!others.empty()) {
+        std::cout << "Changed outside of functions:\n";
+        for (const auto& path : others) {
+            std::cout << "  " << path.get<std::string>() << "\n";
+        }
+    }
+    if (others.empty() && found->at("functions").empty()) {
+        std::cout << "No indexed file changed.\n";
+    }
+    return 0;
+}
+
 // -- browse command -----------------------------------------------------------
 
 namespace {
@@ -764,10 +818,11 @@ namespace {
 /// Says what the outline left out, in the answer itself and with the command
 /// that shows it.
 void print_browse_left_out(const nlohmann::json& result,
-                           const std::string& file_path,
+                           const std::string& file_path, const std::string& at,
                            const std::string& kind, bool exported,
                            const std::string& sort, bool show_locals) {
     std::string command = "lci browse '" + file_path + "'";
+    if (!at.empty()) command += " --at '" + at + "'";
     if (!kind.empty()) command += " --kind " + kind;
     if (exported) command += " --exported";
     if (!sort.empty() && sort != "line") command += " --sort " + sort;
@@ -793,6 +848,7 @@ void print_browse_left_out(const nlohmann::json& result,
 }  // namespace
 
 int run_browse(const GlobalFlags& flags, const std::string& file_path,
+               const std::string& at,
                const std::string& kind, bool exported,
                const std::string& sort, int max_results, bool show_locals,
                bool show_imports, bool show_stats, bool json_output) {
@@ -811,6 +867,7 @@ int run_browse(const GlobalFlags& flags, const std::string& file_path,
 
     BrowseFileRequest req;
     req.file = file_path;
+    req.at = at;
     req.kind = kind;
     req.sort = sort;
     req.max = max_results;
@@ -894,7 +951,7 @@ int run_browse(const GlobalFlags& flags, const std::string& file_path,
                         sym.value("type", "").c_str(), sig.c_str(),
                         exp_str.c_str());
         }
-        print_browse_left_out(*result, file_path, kind, exported, sort,
+        print_browse_left_out(*result, file_path, at, kind, exported, sort,
                               show_locals);
     }
 

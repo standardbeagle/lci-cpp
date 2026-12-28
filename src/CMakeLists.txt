@@ -78,6 +78,7 @@ add_library(lci_lib STATIC
     core/context_lookup_ai.cpp
     server/server.cpp
     server/server_endpoints.cpp
+    server/commit_indexes.cpp
     server/server_endpoints_symbols.cpp
     server/handlers_search.cpp
     server/client.cpp

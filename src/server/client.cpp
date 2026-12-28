@@ -81,7 +81,7 @@ std::optional<IndexStatus> Client::get_status(std::string& error) {
 std::optional<nlohmann::json> Client::search(
     const std::string& pattern, int max_results, bool case_insensitive,
     bool declaration_only, std::string& error,
-    const std::vector<std::string>& paths) {
+    const std::vector<std::string>& paths, const std::string& at) {
     nlohmann::json body = {
         {"pattern", pattern},
         {"max_results", max_results},
@@ -90,6 +90,7 @@ std::optional<nlohmann::json> Client::search(
     // Only attach `paths` when scoping is requested so unscoped queries keep
     // their exact prior wire shape.
     if (!paths.empty()) body["paths"] = paths;
+    if (!at.empty()) body["at"] = at;
     auto j = post_json("/search", body, error);
     if (!j) return std::nullopt;
 
@@ -401,6 +402,7 @@ std::optional<nlohmann::json> Client::browse_file(
     const BrowseFileRequest& req, std::string& error) {
     nlohmann::json body;
     if (!req.file.empty()) body["file"] = req.file;
+    if (!req.at.empty()) body["at"] = req.at;
     if (req.file_id.has_value()) body["file_id"] = *req.file_id;
     if (!req.kind.empty()) body["kind"] = req.kind;
     if (req.exported.has_value()) body["exported"] = *req.exported;
@@ -423,9 +425,15 @@ std::optional<nlohmann::json> Client::browse_file(
 
 std::optional<nlohmann::json> Client::show(
     const std::vector<std::string>& targets, int max_lines,
-    std::string& error) {
-    return post_json("/show", {{"targets", targets}, {"max_lines", max_lines}},
-                     error);
+    const std::string& at, std::string& error) {
+    nlohmann::json body{{"targets", targets}, {"max_lines", max_lines}};
+    if (!at.empty()) body["at"] = at;
+    return post_json("/show", body, error);
+}
+
+std::optional<nlohmann::json> Client::changed(const std::string& range,
+                                              std::string& error) {
+    return post_json("/changed", {{"range", range}}, error);
 }
 
 void Client::set_timeout(std::chrono::milliseconds timeout) {

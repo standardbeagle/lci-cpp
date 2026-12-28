@@ -8,6 +8,8 @@
 
 #include <shared_mutex>
 
+#include "commit_indexes.h"
+
 namespace lci {
 
 namespace {
@@ -44,6 +46,11 @@ void IndexServer::handle_search(const httplib::Request& req,
         return;
     }
 
+    std::string at;
+    std::shared_ptr<CommitIndex> commit;
+    if (!commit_asked_for(body, at, commit, res)) return;
+    const MasterIndex& index = commit ? commit->index : *indexer_;
+
     // Fail fast on a path scope that matches NO indexed file. The CLI resolves
     // the positional to root-relative before sending, but a path that exists on
     // disk yet was never indexed (gitignored, wrong extension, outside the
@@ -55,7 +62,7 @@ void IndexServer::handle_search(const httplib::Request& req,
         // Lock-free read: MasterIndex serves this from its RCU-published
         // snapshot, same as the search below — no mu_ on the read path.
         std::vector<std::string> unmatched =
-            indexer_->scopes_without_indexed_match(request->paths);
+            index.scopes_without_indexed_match(request->paths);
         if (!unmatched.empty()) {
             std::string joined;
             for (size_t i = 0; i < unmatched.size(); ++i) {
@@ -97,11 +104,12 @@ void IndexServer::handle_search(const httplib::Request& req,
     // Held for the whole search: a reindex may publish a new engine
     // meanwhile, and this one must outlive the call.
     const std::shared_ptr<SearchEngine> engine =
-        search_engine_.load(std::memory_order_acquire);
+        commit ? std::shared_ptr<SearchEngine>(commit, &commit->engine)
+               : search_engine_.load(std::memory_order_acquire);
     if (engine != nullptr && !opts.declaration_only) {
         results = engine->search(request->pattern, opts);
     } else {
-        results = indexer_->search_with_options(request->pattern, opts);
+        results = index.search_with_options(request->pattern, opts);
     }
 
     int max_res = opts.max_results;

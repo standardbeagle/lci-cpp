@@ -16,6 +16,7 @@
 #include <lci/core/callers_report.h>
 #include <lci/core/file_outline.h>
 #include <lci/core/symbol_filter.h>
+#include <lci/core/changed_functions.h>
 #include <lci/core/symbol_source.h>
 #include <lci/core/reference_tracker.h>
 #include <lci/core/text.h>
@@ -47,6 +48,8 @@
 #endif
 
 #include <fstream>
+
+#include "commit_indexes.h"
 
 namespace lci {
 
@@ -514,13 +517,94 @@ void IndexServer::handle_show(const httplib::Request& req,
         return;
     }
 
-    ShownSource shown = show_source(*indexer_, targets, max_lines);
+    std::string at;
+    std::shared_ptr<CommitIndex> commit;
+    if (!commit_asked_for(body, at, commit, res)) return;
+    ShownSource shown = show_source(commit ? commit->index : *indexer_, targets,
+                                    max_lines, at);
     if (shown.asked == 0) {
         error_response(res, 400, "targets is required");
         return;
     }
     json_response(res, {{"text", std::move(shown.text)},
                         {"not_found", std::move(shown.not_found)}});
+}
+
+// -- Endpoint: /changed -------------------------------------------------------
+
+bool IndexServer::commit_asked_for(const nlohmann::json& body, std::string& at,
+                                   std::shared_ptr<CommitIndex>& commit,
+                                   httplib::Response& res) {
+    std::string error;
+    if (!server_request::optional_string(body, "at", at, error)) {
+        error_response(res, 400, error);
+        return false;
+    }
+    if (at.empty()) return true;
+    commit = commits_->at(at, error);
+    if (commit == nullptr) error_response(res, 400, error);
+    return commit != nullptr;
+}
+
+void IndexServer::handle_changed(const httplib::Request& req,
+                                 httplib::Response& res) {
+    if (!require_ready(res)) return;
+
+    std::string range;
+    std::string error;
+    const auto body = nlohmann::json::parse(req.body, nullptr, false);
+    if (body.is_discarded()) {
+        error_response(res, 400, "invalid JSON body");
+        return;
+    }
+    if (!server_request::require_object(body, error) ||
+        !server_request::optional_string(body, "range", range, error)) {
+        error_response(res, 400, error);
+        return;
+    }
+    const size_t dots = range.find("..");
+    const std::string base = range.substr(0, dots);
+    std::string head;
+    bool since_fork = false;
+    if (dots != std::string::npos) {
+        since_fork = range.compare(dots, 3, "...") == 0;
+        head = range.substr(dots + (since_fork ? 3 : 2));
+    }
+    if (base.empty()) {
+        error_response(res, 400,
+                       "range is required: base..head, base...head, or base "
+                       "alone for what changed since then");
+        return;
+    }
+
+    const auto before = since_fork ? commits_->at_fork(base, head, error)
+                                   : commits_->at(base, error);
+    const auto after = before == nullptr || head.empty()
+                           ? nullptr
+                           : commits_->at(head, error);
+    if (before == nullptr || (after == nullptr && !head.empty())) {
+        error_response(res, 400, error);
+        return;
+    }
+
+    const MasterIndex& now = after ? after->index : *indexer_;
+    const ChangedFunctions found = now.read_one_generation(
+        [&] { return changed_functions(before->index, now); });
+    auto functions = nlohmann::json::array();
+    for (const ChangedFunction& f : found.functions) {
+        const bool added = f.kind == ChangedFunction::Kind::Added;
+        const bool removed = f.kind == ChangedFunction::Kind::Removed;
+        nlohmann::json row{
+            {"change", added ? "added" : removed ? "removed" : "changed"},
+            {"file", f.file},
+            {"name", f.name},
+            {"line", f.line}};
+        if (!added) row["lines_before"] = f.lines_before;
+        if (!removed) row["lines_after"] = f.lines_after;
+        functions.push_back(std::move(row));
+    }
+    json_response(res, {{"functions", std::move(functions)},
+                        {"other_files", found.other_files}});
 }
 
 // -- Endpoint: /browse-file ---------------------------------------------------
@@ -575,6 +659,11 @@ void IndexServer::handle_browse_file(const httplib::Request& req,
         return;
     }
 
+    std::string at;
+    std::shared_ptr<CommitIndex> commit;
+    if (!commit_asked_for(body, at, commit, res)) return;
+    const MasterIndex& index = commit ? commit->index : *indexer_;
+
     FileID target_fid = 0;
     std::string target_path;
     bool found = false;
@@ -582,7 +671,7 @@ void IndexServer::handle_browse_file(const httplib::Request& req,
     // Try by file_id first
     if (file_id_raw.has_value()) {
         target_fid = static_cast<FileID>(*file_id_raw);
-        target_path = indexer_->get_file_path(target_fid);
+        target_path = index.get_file_path(target_fid);
         if (!target_path.empty()) found = true;
     }
 
@@ -593,7 +682,7 @@ void IndexServer::handle_browse_file(const httplib::Request& req,
     if (!found && !file_str.empty()) {
         // The index holds every path with '/', on Windows too.
         std::replace(file_str.begin(), file_str.end(), '\\', '/');
-        if (auto choice = find_indexed_file(*indexer_, file_str,
+        if (auto choice = find_indexed_file(index, file_str,
                                             /*wildcards=*/false)) {
             target_fid = choice->id;
             target_path = std::move(choice->path);
@@ -606,14 +695,15 @@ void IndexServer::handle_browse_file(const httplib::Request& req,
     if (!found) {
         nlohmann::json j;
         j["error"] =
-            why_not_indexed(indexer_->config().project.root, file_str);
+            commit ? not_in_commit(file_str, at)
+                   : why_not_indexed(index.config().project.root, file_str);
         json_response(res, j);
         return;
     }
 
     if (max_results <= 0) max_results = 100;
 
-    auto rt_snap = indexer_->ref_tracker().pin();
+    auto rt_snap = index.ref_tracker().pin();
     auto symbols = rt_snap->get_file_enhanced_symbols(target_fid);
 
     query.exported = exported_filter;
@@ -670,7 +760,7 @@ void IndexServer::handle_browse_file(const httplib::Request& req,
     j["total"] = total;
     j["showing"] = static_cast<int>(entries.size());
     j["has_more"] = static_cast<int>(entries.size()) < total;
-    add_file_gaps(j, find_file_gaps(*indexer_, target_fid));
+    add_file_gaps(j, find_file_gaps(index, target_fid));
     if (outline.locals_left_out > 0) {
         j["locals_left_out"] = outline.locals_left_out;
     }
@@ -681,7 +771,7 @@ void IndexServer::handle_browse_file(const httplib::Request& req,
 
     // Optional imports
     if (show_imports) {
-        auto fc = indexer_->file_content_store().get_file(target_fid);
+        auto fc = index.file_content_store().get_file(target_fid);
         // Imports are stored on FileInfo which isn't directly accessible
         // from the current C++ API. Return empty for now.
         j["imports"] = nlohmann::json::array();

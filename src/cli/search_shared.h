@@ -30,7 +30,7 @@ inline constexpr int kAllRows = 0;
 std::optional<nlohmann::json> search_patterns(
     Client& client, const std::vector<std::string>& patterns, int limit,
     bool case_insensitive, std::string& error,
-    const std::vector<std::string>& paths);
+    const std::vector<std::string>& paths, const std::string& at = {});
 
 /// `--json` output. A path or a source line need not be UTF-8; a bad byte is
 /// replaced rather than ending the command.
