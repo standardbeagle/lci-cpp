@@ -38,6 +38,7 @@
 #include "ast_filters.h"
 #include "grep_filters.h"
 #include "profiling.h"
+#include "print_element.h"
 #include "query_parser.h"
 #include "rank_options.h"
 #include "search_shared.h"
@@ -60,6 +61,8 @@
 #include <vector>
 
 #include <nlohmann/json.hpp>
+
+#include <lci/search/element_search.h>
 
 namespace lci {
 namespace cli {
@@ -112,6 +115,19 @@ bool validate_search_options(const SearchCommandOptions& options) {
                  "are mutually exclusive (specified "
               << content_filters << ")\n";
     return false;
+}
+
+/// Whether the search asks for elements too: plain words, and no option that
+/// asks for lines or picks among them.
+bool asks_for_elements(const SearchCommandOptions& o,
+                       const query_parser::ParsedQuery& parsed) {
+    return parsed.empty_directives() && is_question(o.pattern) &&
+           !o.use_regex && !o.invert_match && !o.word_boundary &&
+           !o.count_per_file && !o.files_only && !o.group && !o.compact &&
+           !o.comments_only && !o.code_only && !o.strings_only &&
+           o.extra_patterns.empty() && o.include_pattern.empty() &&
+           o.exclude_pattern.empty() && o.context_filter.empty() &&
+           o.max_count_per_file == 0;
 }
 
 void emit_search_compatibility_notices(const SearchCommandOptions& options) {
@@ -382,6 +398,14 @@ int run_search(const GlobalFlags& flags, const SearchCommandOptions& options) {
     std::optional<nlohmann::json> result;
     std::vector<std::string> all_patterns;
 
+    const bool wants_elements = asks_for_elements(options, parsed_query);
+    if (!options.levels.empty() && !wants_elements) {
+        std::cerr << "Error: --levels is for a search in plain words, two or "
+                     "more, without options that pick lines; lci show and "
+                     "lci inspect take it for a name\n";
+        return 1;
+    }
+
     // Pure-meta regex full-scan path. Walks the FileScanner queue (same
     // file set ctest's `lci list` produces), mmaps each file, applies
     // RE2 line-by-line, emits server-shape result rows. Skips the
@@ -551,6 +575,17 @@ int run_search(const GlobalFlags& flags, const SearchCommandOptions& options) {
         result = search_patterns(*client, all_patterns, kAllRows,
                                  case_insensitive, search_err, scoped_paths,
                                  options.at);
+        if (result && wants_elements) {
+            auto found = client->dict(effective_pattern, kElementsShown,
+                                      options.levels, scoped_paths, options.at,
+                                      search_err);
+            if (found) {
+                (*result)["elements"] = std::move(found->at("elements"));
+                (*result)["costs"] = std::move(found->at("costs"));
+            } else {
+                result.reset();
+            }
+        }
     }
 
     auto elapsed = std::chrono::steady_clock::now() - start;

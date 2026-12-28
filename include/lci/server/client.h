@@ -109,6 +109,15 @@ class Client {
     std::optional<nlohmann::json> browse_file(const BrowseFileRequest& req,
                                               std::string& error);
 
+    /// What the project calls something, and the elements meant by it; see
+    /// dictionary_answer.
+    std::optional<nlohmann::json> dict(const std::string& question,
+                                       int max_elements,
+                                       const std::string& levels,
+                                       const std::vector<std::string>& paths,
+                                       const std::string& at,
+                                       std::string& error);
+
     /// The code behind each target; see show_source. With `levels` these of
     /// each element instead; see levels_of.
     std::optional<nlohmann::json> show(const std::vector<std::string>& targets,

@@ -513,14 +513,27 @@ ProjectDictionary::named_where_comments_say(WordId word, size_t limit) const {
     return out;
 }
 
-std::vector<ProjectDictionary::Related> ProjectDictionary::names_for(
+std::vector<ProjectDictionary::OtherWord> ProjectDictionary::names_for(
     std::string_view word, size_t limit) const {
-    std::vector<Related> out;
+    std::vector<OtherWord> out;
     const auto it = word_ids_.find(stem_of(absl::AsciiStrToLower(word)));
     if (it == word_ids_.end()) return out;
     for (const Meaning& m : named_where_comments_say(it->second, limit)) {
         out.push_back({spelled_[m.word], static_cast<int>(m.weight)});
     }
+    return out;
+}
+
+std::vector<ProjectDictionary::OtherWord> ProjectDictionary::usual_synonyms(
+    std::string_view word) const {
+    std::vector<OtherWord> out;
+    for (const auto& other : synonyms_.synonyms_of(absl::AsciiStrToLower(word))) {
+        if (const int n = named_with(other); n > 0) out.push_back({other, n});
+    }
+    std::sort(out.begin(), out.end(), [](const auto& a, const auto& b) {
+        if (a.elements != b.elements) return a.elements > b.elements;
+        return a.word < b.word;
+    });
     return out;
 }
 
@@ -563,7 +576,8 @@ std::vector<ProjectDictionary::Meaning> ProjectDictionary::meanings_of(
 }
 
 std::vector<FoundElement> ProjectDictionary::find(std::string_view question,
-                                                  size_t limit) const {
+                                                  size_t limit,
+                                                  const Wanted& wanted) const {
     std::vector<std::string> words;
     std::vector<std::string> fillers;
     for_each_word(question, [&](std::string_view word) {
@@ -634,22 +648,24 @@ std::vector<FoundElement> ProjectDictionary::find(std::string_view question,
                           s.sum * share * share * elements_[element].prior,
                           s.matched});
     }
-    const auto better = [](const Ranked& a, const Ranked& b) {
-        if (a.score != b.score) return a.score > b.score;
-        return a.element < b.element;
+    // A heap with the best on top: only as many are sorted, and shown to
+    // `wanted`, as the answer needs.
+    const auto worse = [](const Ranked& a, const Ranked& b) {
+        if (a.score != b.score) return a.score < b.score;
+        return a.element > b.element;
     };
-    const size_t shown = std::min(limit, ranked.size());
-    std::partial_sort(ranked.begin(),
-                      ranked.begin() + static_cast<std::ptrdiff_t>(shown),
-                      ranked.end(), better);
+    std::make_heap(ranked.begin(), ranked.end(), worse);
     std::vector<FoundElement> out;
-    out.reserve(shown);
-    for (size_t i = 0; i < shown; ++i) {
-        FoundElement found{elements_[ranked[i].element].symbol,
-                           ranked[i].score,
-                           {}};
+    out.reserve(std::min(limit, ranked.size()));
+    while (out.size() < limit && !ranked.empty()) {
+        std::pop_heap(ranked.begin(), ranked.end(), worse);
+        const Ranked best = ranked.back();
+        ranked.pop_back();
+        const auto& symbol = elements_[best.element].symbol;
+        if (wanted && !wanted(*symbol)) continue;
+        FoundElement found{symbol, best.score, {}};
         for (size_t w = 0; w < words.size(); ++w) {
-            if ((ranked[i].matched & (1U << w)) != 0) {
+            if ((best.matched & (1U << w)) != 0) {
                 found.matched.push_back(words[w]);
             }
         }

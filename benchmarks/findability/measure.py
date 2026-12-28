@@ -95,9 +95,16 @@ class Mcp:
         self.process.wait(timeout=60)
 
 
+def element_rows(answer):
+    """The elements that an answer names before its lines; main has none."""
+    return [(e["file"], e["line"], e["name"])
+            for e in answer.get("elements", [])]
+
+
 def cli_rows(text, folder):
-    out = []
-    for row in json.loads(text)["results"]:
+    answer = json.loads(text)
+    out = element_rows(answer)
+    for row in answer["results"]:
         hit = row["result"]
         path = hit["path"].removeprefix(str(folder) + "/")
         out.append((path, hit["line"],
@@ -106,8 +113,9 @@ def cli_rows(text, folder):
 
 
 def mcp_rows(text):
-    out = []
-    for group in json.loads(text)["results"]:
+    answer = json.loads(text)
+    out = element_rows(answer)
+    for group in answer["results"]:
         inside = None
         for hit in group["hits"]:
             # Only the first of the rows inside one symbol names it.

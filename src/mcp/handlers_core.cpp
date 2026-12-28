@@ -229,7 +229,9 @@ void register_core_handlers(McpServer& server, MasterIndex* indexer,
          "The returned lines are source evidence: answer from them without "
          "reading the file unless you need lines outside the result. "
          "total_matches is the TRUE match count; truncated:true + dirs "
-         "histogram appear when the cap bit — narrow with path=. Note: "
+         "histogram appear when the cap bit — narrow with path=. A question "
+         "in plain words ('worktree folder') also answers with `elements`, "
+         "the functions and types meant, best first. Note: "
          "JSON parameters, not CLI flags. See 'info search' for details.",
          {{"pattern", "string", "Search pattern", ""},
           {"max", "integer", "Maximum results (default: 15, max: 100)", ""},
@@ -251,6 +253,11 @@ void register_core_handlers(McpServer& server, MasterIndex* indexer,
           {"include", "string",
            "Result add-ons, comma-separated. ONLY: object_ids, breadcrumbs, "
            "refs, safety, deps. NOT a file filter (use 'filter').",
+           ""},
+          {"levels", "string",
+           "What to say of each of `elements`: tags, name, signature, "
+           "summary, body, parent, related, meta, all (default: "
+           "tags,name,signature)",
            ""},
           {"symbol_types", "string",
            "Symbol types to filter results (comma-separated). Valid types: "

@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -70,19 +71,26 @@ class ProjectDictionary {
 
     /// Elements for a question in plain words, best first. A word stands for
     /// its glossary term too, and for what the project's comments use it for.
-    std::vector<FoundElement> find(std::string_view question,
-                                   size_t limit) const;
+    /// Only elements that `wanted` accepts, when it is given.
+    using Wanted = std::function<bool(const EnhancedSymbol&)>;
+    std::vector<FoundElement> find(std::string_view question, size_t limit,
+                                   const Wanted& wanted = {}) const;
 
     const std::vector<Term>& terms() const { return terms_; }
     /// The glossary's term for a word: its own name or one to avoid.
     const Term* term_for(std::string_view word) const;
 
-    struct Related {
+    struct OtherWord {
         std::string word;
         int elements{};
     };
-    /// Words that names use where comments say `word`, most telling first.
-    std::vector<Related> names_for(std::string_view word, size_t limit) const;
+    /// Words that names use where comments say `word`, most telling first,
+    /// with how many elements do so.
+    std::vector<OtherWord> names_for(std::string_view word,
+                                     size_t limit) const;
+    /// Words of lci's own list of synonyms that names here have, with how many
+    /// elements: a guess, for a word that this project does not use.
+    std::vector<OtherWord> usual_synonyms(std::string_view word) const;
     /// How many elements have the word in their name.
     int named_with(std::string_view word) const;
 
@@ -114,7 +122,6 @@ class ProjectDictionary {
     void read_glossary(const MasterIndex& index);
     void add_elements(const MasterIndex& index);
     std::vector<Meaning> meanings_of(const std::string& word) const;
-    const std::vector<Posting>* postings_of(std::string_view stem) const;
     std::vector<Meaning> named_where_comments_say(WordId word,
                                                   size_t limit) const;
 

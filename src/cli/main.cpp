@@ -4,6 +4,7 @@
 #include <lci/cli/commands.h>
 #include <lci/core/symbol_source.h>
 #include <lci/indexing/pipeline_scanner.h>
+#include <lci/search/element_search.h>
 #include <lci/version.h>
 
 #include <algorithm>
@@ -132,6 +133,13 @@ int main(int argc, char* argv[]) {
 
     std::string search_at;
     search_cmd->add_option("--at", search_at, kAtHelp)->check(names_a_ref);
+    std::string search_levels;
+    search_cmd->add_option("--levels", search_levels,
+                           "What to say of each element that plain words "
+                           "mean, comma-separated: tags, name, signature, "
+                           "summary, body, parent, related, meta, or all "
+                           "(every one but body). Default: "
+                           "tags,name,signature");
 
     int search_max_lines = 0;
     search_cmd->add_option("-m,--max-lines", search_max_lines,
@@ -270,6 +278,7 @@ int main(int argc, char* argv[]) {
             .pattern = search_pattern,
             .paths = search_paths,
             .at = search_at,
+            .levels = search_levels,
             .max_lines = search_max_lines,
             .case_insensitive = search_case_insensitive,
             .json_output = search_json,
@@ -997,6 +1006,40 @@ int main(int argc, char* argv[]) {
     show_cmd->callback([&]() {
         std::exit(run_show(gflags, show_targets, show_max_lines, show_at,
                             show_levels, show_json));
+    });
+
+    // -- Dict subcommand ------------------------------------------------------
+    auto* dict_cmd = app.add_subcommand(
+        "dict",
+        "Say what this project calls something: its term, the words its names "
+        "use, and the elements meant");
+
+    std::vector<std::string> dict_words;
+    dict_cmd->add_option("word", dict_words, "One word or several")
+        ->required();
+
+    int dict_max = lci::kElementsShown;
+    dict_cmd->add_option("-n,--max", dict_max, "Most elements to name")
+        ->check(CLI::Range(0, 100))
+        ->capture_default_str();
+
+    std::string dict_at;
+    dict_cmd->add_option("--at", dict_at, kAtHelp)->check(names_a_ref);
+
+    std::string dict_levels;
+    dict_cmd->add_option("--levels", dict_levels, kLevelsHelp);
+
+    bool dict_json = false;
+    dict_cmd->add_flag("-j,--json", dict_json, "Output as JSON");
+
+    dict_cmd->callback([&]() {
+        std::string question;
+        for (const auto& word : dict_words) {
+            if (!question.empty()) question += ' ';
+            question += word;
+        }
+        std::exit(run_dict(gflags, question, dict_max, dict_at, dict_levels,
+                           dict_json));
     });
 
     // -- Changed subcommand ---------------------------------------------------

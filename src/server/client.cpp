@@ -427,6 +427,16 @@ std::optional<nlohmann::json> Client::browse_file(
     return j;
 }
 
+std::optional<nlohmann::json> Client::dict(
+    const std::string& question, int max_elements, const std::string& levels,
+    const std::vector<std::string>& paths, const std::string& at,
+    std::string& error) {
+    nlohmann::json body{{"question", question}, {"max_elements", max_elements}};
+    if (!levels.empty()) body["levels"] = levels;
+    if (!paths.empty()) body["paths"] = paths;
+    return post_at("/dict", std::move(body), at, error);
+}
+
 std::optional<nlohmann::json> Client::show(
     const std::vector<std::string>& targets, int max_lines,
     const std::string& at, std::string& error, const std::string& levels) {

@@ -28,6 +28,7 @@
 #include <lci/idcodec.h>
 #include <lci/indexing/master_index.h>
 #include <lci/language_map.h>
+#include <lci/search/element_search.h>
 #include <lci/search/search_engine.h>
 #include <lci/search/search_options.h>
 #include <lci/server/client.h>
@@ -420,6 +421,57 @@ void IndexServer::handle_inspect_symbol(const httplib::Request& req,
     j["symbols"] = symbols;
     j["count"] = static_cast<int>(symbols.size());
     levels.write_costs(j);
+    json_response(res, j);
+}
+
+// -- Endpoint: /dict ----------------------------------------------------------
+
+void IndexServer::handle_dict(const httplib::Request& req,
+                              httplib::Response& res) {
+    if (!require_ready(res)) return;
+
+    nlohmann::json body;
+    try {
+        body = nlohmann::json::parse(req.body);
+    } catch (const nlohmann::json::exception&) {
+        error_response(res, 400, "invalid JSON body");
+        return;
+    }
+
+    std::string question;
+    int max_elements = kElementsShown;
+    SearchOptions options;
+    std::string decode_error;
+    if (!server_request::require_object(body, decode_error) ||
+        !server_request::optional_string(body, "question", question,
+                                         decode_error) ||
+        !server_request::optional_field(body, "max_elements", max_elements,
+                                        decode_error) ||
+        !server_request::optional_string_array(body, "paths",
+                                               options.path_scopes,
+                                               decode_error)) {
+        error_response(res, 400, decode_error);
+        return;
+    }
+    const auto levels = levels_in(body, decode_error);
+    if (!decode_error.empty()) {
+        error_response(res, 400, decode_error);
+        return;
+    }
+    if (question.empty() || max_elements < 0 || max_elements > 100) {
+        error_response(res, 400, question.empty()
+                                     ? "question is required"
+                                     : "max_elements must be 0 to 100");
+        return;
+    }
+
+    std::string at;
+    std::shared_ptr<CommitIndex> commit;
+    if (!commit_asked_for(body, at, commit, res)) return;
+    nlohmann::json j = dictionary_answer(
+        commit ? commit->index : *indexer_, question, options,
+        levels.value_or(kDefaultLevels), max_elements);
+    if (commit) j["commit"] = commit->commit;
     json_response(res, j);
 }
 

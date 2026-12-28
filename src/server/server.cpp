@@ -1689,6 +1689,10 @@ void IndexServer::register_handlers() {
               [this](const httplib::Request& r, httplib::Response& s) {
                   handle_show(r, s);
               });
+    svr_.Post("/dict",
+              [this](const httplib::Request& r, httplib::Response& s) {
+                  handle_dict(r, s);
+              });
     svr_.Post("/changed",
               [this](const httplib::Request& r, httplib::Response& s) {
                   handle_changed(r, s);

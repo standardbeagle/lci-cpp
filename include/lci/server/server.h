@@ -546,6 +546,7 @@ class IndexServer {
     void handle_browse_file(const httplib::Request& req,
                             httplib::Response& res);
     void handle_show(const httplib::Request& req, httplib::Response& res);
+    void handle_dict(const httplib::Request& req, httplib::Response& res);
     void handle_changed(const httplib::Request& req, httplib::Response& res);
 
     // -- Helpers --------------------------------------------------------------

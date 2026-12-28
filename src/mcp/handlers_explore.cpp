@@ -9,6 +9,7 @@
 
 #include <lci/core/callers_report.h>
 #include <lci/core/element_levels.h>
+#include <lci/search/element_search.h>
 #include <lci/core/file_outline.h>
 #include <lci/core/reference_tracker.h>
 #include <lci/core/symbol_filter.h>
@@ -436,6 +437,23 @@ ToolResult handle_show(const nlohmann::json& params, MasterIndex& indexer) {
     return {std::move(shown.text), shown.not_found.size() == shown.asked};
 }
 
+// -- handle_dict --------------------------------------------------------------
+
+ToolResult handle_dict(const nlohmann::json& params, MasterIndex& indexer) {
+    const std::string word = params.value("word", "");
+    if (word.empty()) {
+        return make_error_response("dict", "'word' parameter is required");
+    }
+    std::string error;
+    const auto levels = asked_levels(params.value("levels", ""), "", error);
+    if (!levels) return make_error_response("dict", error);
+    SearchOptions options;
+    options.path_scope = params.value("path", "");
+    return make_json_response(dictionary_answer(
+        indexer, word, options, *levels,
+        clamp_int(params.value("max", kElementsShown), 0, 100)));
+}
+
 // -- handle_callers -----------------------------------------------------------
 
 ToolResult handle_callers(const nlohmann::json& params, MasterIndex& indexer) {
@@ -792,6 +810,33 @@ void register_explore_handlers(McpServer& server, MasterIndex* indexer) {
             return handle_show(p, *indexer);
         },
         // concurrent_ok proof: show_source reads one published generation.
+        /*concurrent_ok=*/true);
+
+    server.add_tool(
+        {"dict",
+         "What this project calls something, before you name or look for it. "
+         "Give a word or a few: answers with the term of the project's "
+         "glossary, how many names have the word, the words its names use "
+         "where its comments say yours, and the functions and types meant, "
+         "best first.",
+         {{"word", "string", "REQUIRED: one word or several", ""},
+          {"levels", "string",
+           "What to say of each element: tags, name, signature, summary, "
+           "body, parent, related, meta, all (default: tags,name,signature)",
+           ""},
+          {"path", "string", "Only elements under this folder", ""},
+          {"max", "integer", "Most elements (default: 10, max: 100)", ""}},
+         {"word"}},
+        [indexer](const nlohmann::json& p) -> ToolResult {
+            if (!indexer) {
+                return make_unavailable_response(
+                    "dict", "index not available",
+                    "retry shortly; the server is still starting or indexing");
+            }
+            return handle_dict(p, *indexer);
+        },
+        // concurrent_ok proof: dictionary_answer reads one published
+        // generation; the dictionary itself is made once under its own mutex.
         /*concurrent_ok=*/true);
 
     server.add_tool(

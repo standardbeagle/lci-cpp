@@ -121,6 +121,7 @@ struct SearchCommandOptions {
     // results, ripgrep `rg pattern [path...]` convention. Empty = whole corpus.
     std::vector<std::string> paths;
     std::string at;  // a commit; empty for the files as they are
+    std::string levels;  // of the elements a question in words means
     int max_lines{};
     bool case_insensitive{};
     bool json_output{};
@@ -337,6 +338,11 @@ int run_browse(const GlobalFlags& flags, const std::string& file_path,
                const std::string& sort, int max_results, bool show_locals,
                bool show_imports, bool show_stats, const std::string& levels,
                bool json_output);
+
+/// dict subcommand. Returns 0 when the project has a word or an element for it.
+int run_dict(const GlobalFlags& flags, const std::string& question,
+             int max_elements, const std::string& at, const std::string& levels,
+             bool json_output);
 
 /// show subcommand. Returns 0 when every target named something.
 int run_show(const GlobalFlags& flags, const std::vector<std::string>& targets,

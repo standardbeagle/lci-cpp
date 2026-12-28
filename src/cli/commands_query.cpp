@@ -625,6 +625,87 @@ int run_inspect(const GlobalFlags& flags, const std::string& name,
 
 // -- show command -------------------------------------------------------------
 
+namespace {
+
+std::string other_words(const nlohmann::json& words) {
+    std::string out;
+    for (const auto& w : words) {
+        if (!out.empty()) out += ", ";
+        out += w.at("word").get<std::string>() + " (" +
+               std::to_string(w.at("elements").get<int>()) + ")";
+    }
+    return out;
+}
+
+void print_word(const nlohmann::json& use) {
+    const std::string word = use.at("word");
+    if (use.contains("term")) {
+        const auto& term = use["term"];
+        std::cout << word << ": the term here is \""
+                  << term.at("name").get<std::string>() << "\" ("
+                  << term.at("file").get<std::string>() << ")";
+        const std::string meaning = term.at("meaning");
+        if (!meaning.empty()) std::cout << ": " << meaning;
+        std::string avoid;
+        for (const auto& other : term.at("avoid")) {
+            avoid += (avoid.empty() ? "" : ", ") + other.get<std::string>();
+        }
+        if (!avoid.empty()) std::cout << "; not to be used: " << avoid;
+        std::cout << "\n";
+    }
+    std::cout << word << ": in the name of "
+              << use.at("elements_named").get<int>() << " elements";
+    if (use.contains("names_where_comments_say_it")) {
+        std::cout << "; where comments say it, names say "
+                  << other_words(use["names_where_comments_say_it"]);
+    }
+    if (use.contains("guesses")) {
+        const std::string guesses = other_words(use["guesses"]);
+        std::cout << "; nothing in this project explains it"
+                  << (guesses.empty() ? ""
+                                      : ", usual synonyms in names here: " +
+                                            guesses);
+    }
+    std::cout << "\n";
+}
+
+}  // namespace
+
+int run_dict(const GlobalFlags& flags, const std::string& question,
+             int max_elements, const std::string& at, const std::string& levels,
+             bool json_output) {
+    Config cfg;
+    if (std::string err = load_config_with_overrides(flags, cfg); !err.empty()) {
+        std::cerr << "Error: " << err << "\n";
+        return 1;
+    }
+    std::string error;
+    auto client = ensure_server_running(cfg, flags, error);
+    if (client && !at.empty()) client->set_timeout(Client::kCommitTimeout);
+    const auto answer =
+        client ? client->dict(question, max_elements, levels, {}, at, error)
+               : std::nullopt;
+    if (!answer) {
+        std::cerr << "Error: dict failed: " << error << "\n";
+        return 1;
+    }
+    const auto& elements = answer->at("elements");
+    bool known = !elements.empty();
+    for (const auto& use : answer->at("words")) {
+        known = known || use.contains("term") ||
+                use.at("elements_named").get<int>() > 0;
+    }
+    if (json_output) {
+        std::cout << answer->dump(2) << "\n";
+        return known ? 0 : 1;
+    }
+    for (const auto& use : answer->at("words")) print_word(use);
+    std::cout << std::flush;
+    for (const auto& element : elements) print_element(element);
+    if (!elements.empty()) print_costs(*answer);
+    return known ? 0 : 1;
+}
+
 int run_show(const GlobalFlags& flags, const std::vector<std::string>& targets,
              int max_lines, const std::string& at, const std::string& levels,
              bool json_output) {
