@@ -11,6 +11,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <exception>
 #include <filesystem>
 #include <fstream>
 
@@ -202,7 +203,8 @@ void MasterIndex::retire_content(FileID id) {
 // publishes it as one generation. A write that throws before commit()
 // closes the windows without publishing the file snapshot, so a
 // half-written file stays invisible, and its retired content stays (the
-// published generation may still refer to it).
+// published generation may still refer to it). The index then says that it is
+// incomplete, until the next full build.
 class MasterIndex::StagedWrite {
   public:
     explicit StagedWrite(MasterIndex& index) : index_(&index) {
@@ -210,11 +212,16 @@ class MasterIndex::StagedWrite {
     }
     ~StagedWrite() {
         if (index_ != nullptr) {
+            if (std::uncaught_exceptions() > 0) {
+                index_->incomplete_.store(true, std::memory_order_release);
+            }
             index_->set_write_staging(false);
             index_->retired_content_ids_.clear();
         }
     }
     void commit(std::shared_ptr<FileSnapshot> work) {
+        // Searches wait while a commit is open, and it must not throw.
+        index_->postings_index_.fold_staged();
         MasterIndex* index = index_;
         index_ = nullptr;
         index->commit_staged_write(std::move(work));
@@ -460,6 +467,8 @@ bool MasterIndex::index_directory(const std::string& root) {
             new_snapshot->file_attrs[fid] = attr;
         }
     }
+
+    postings_index_.fold_staged();
 
     auto progress = pipeline.get_progress();
     // INVARIANT (enforced): a bulk reindex never runs concurrently with the

@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <chrono>
 #include <limits>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -74,6 +75,22 @@ TEST(SymbolStoreTest, Remove) {
     EXPECT_EQ(store.get(2), nullptr);
     EXPECT_NE(store.get(1), nullptr);
     EXPECT_NE(store.get(3), nullptr);
+}
+
+// A copy shares its memory with the original until one of them is written,
+// also when the original is gone by then.
+TEST(SymbolStoreTest, RemoveFromACopyThatOutlivesItsOriginal) {
+    auto original = std::make_unique<SymbolStore>();
+    for (SymbolID id = 1; id <= 3; ++id) {
+        original->set(id, make_symbol(id, "a_name_too_long_to_be_inline_" +
+                                              std::to_string(id),
+                                      SymbolType::Function, 1, 1, 0, 5, 0));
+    }
+    SymbolStore copy = *original;
+    original.reset();
+    EXPECT_TRUE(copy.remove(1));
+    ASSERT_NE(copy.get(3), nullptr);
+    EXPECT_EQ(copy.get(3)->symbol.name, "a_name_too_long_to_be_inline_3");
 }
 
 TEST(SymbolStoreTest, RemoveNonExistent) {

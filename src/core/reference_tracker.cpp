@@ -7,7 +7,10 @@
 #include <cctype>
 #include <cstddef>
 #include <filesystem>
+#include <numeric>
+#include <span>
 #include <string>
+#include <utility>
 
 namespace lci {
 
@@ -55,11 +58,9 @@ StoredRef* find_mutable_ref(ReferenceTracker::Snapshot& s, uint64_t ref_id) {
     const auto file_id = static_cast<FileID>(ref_id >> 32);
     const auto local = static_cast<uint32_t>(ref_id & 0xFFFFFFFFu);
     if (local == 0) return nullptr;
-    auto it = s.refs_by_file.find(file_id);
-    if (it == s.refs_by_file.end()) return nullptr;
-    auto& vec = it->second;
-    if (local > vec.size()) return nullptr;
-    StoredRef& r = vec[local - 1];
+    std::vector<StoredRef>* refs = s.refs_by_file.find_mutable(file_id);
+    if (refs == nullptr || local > refs->size()) return nullptr;
+    StoredRef& r = (*refs)[local - 1];
     return r.dead ? nullptr : &r;
 }
 }  // namespace
@@ -105,7 +106,7 @@ namespace {
 /// typed-receiver qualification). Shared by every same-name call query;
 /// linear over the bounded name pool, query paths only.
 absl::flat_hash_set<uint32_t> matching_ref_name_ids(
-    const std::deque<std::string>& ref_names, std::string_view name,
+    const CowVector<std::string>& ref_names, std::string_view name,
     std::string_view required_receiver = {}) {
     absl::flat_hash_set<uint32_t> ids;
     if (name.empty()) return ids;
@@ -753,6 +754,66 @@ void ReferenceTracker::queue_file_imports(FileImportData data) {
     }
 }
 
+namespace {
+
+/// Collects which references belong to which symbol, in the order they are
+/// added. Symbol ids are given out in sequence, so an array counts them, from
+/// the first id still in use to the last.
+class RefsBySymbol {
+  public:
+    RefsBySymbol(SymbolID first, SymbolID end)
+        : first_(first), starts_(end - first + 1) {}
+
+    void add(SymbolID symbol, uint64_t ref) {
+        if (!in_range(symbol)) return;  // No symbol of the index.
+        const uint64_t at = symbol - first_;
+        added_.emplace_back(at, ref);
+        ++starts_[at + 1];
+    }
+
+    /// Makes `lists` say this. Only what differs is written, so the rest
+    /// stays shared with the generation before.
+    void write_changes(CowMap<SymbolID, std::vector<uint64_t>>& lists) && {
+        std::vector<SymbolID> gone;
+        for (const auto& [symbol, refs] : lists) {
+            if (!in_range(symbol) || starts_[symbol - first_ + 1] == 0) {
+                gone.push_back(symbol);
+            }
+        }
+        for (SymbolID symbol : gone) lists.erase(symbol);
+
+        std::partial_sum(starts_.begin(), starts_.end(), starts_.begin());
+        std::vector<uint32_t> next(starts_.begin(), starts_.end() - 1);
+        std::vector<uint64_t> refs(added_.size());
+        for (const auto& [at, ref] : added_) refs[next[at]++] = ref;
+
+        const std::span<const uint64_t> all(refs);
+        for (size_t at = 0; at + 1 < starts_.size(); ++at) {
+            const auto now =
+                all.subspan(starts_[at], starts_[at + 1] - starts_[at]);
+            if (now.empty()) continue;
+            const SymbolID symbol = first_ + at;
+            const auto held = lists.find(symbol);
+            if (held == lists.end() ||
+                !std::equal(now.begin(), now.end(), held->second.begin(),
+                            held->second.end())) {
+                lists[symbol].assign(now.begin(), now.end());
+            }
+        }
+    }
+
+  private:
+    bool in_range(SymbolID symbol) const {
+        return symbol >= first_ && symbol - first_ < starts_.size() - 1;
+    }
+
+    SymbolID first_;
+    std::vector<uint32_t> starts_;  // counts, one place late, until summed
+    std::vector<std::pair<uint64_t, uint64_t>> added_;
+};
+
+}  // namespace
+
 void ReferenceTracker::process_all_references() {
     // Which path owns the clear (IDX-1). Inside a bulk window the queued
     // import data is the whole corpus (build_import_graph clears + rebuilds).
@@ -769,15 +830,20 @@ void ReferenceTracker::process_all_references() {
     import_data_.clear();
 
     write_snapshot([&](Snapshot& s) {
-        s.incoming_refs.clear();
-        s.outgoing_refs.clear();
+        ExtendsByType extends;
 
-        // Get symbol IDs by file for resolution.
-        absl::flat_hash_map<FileID, std::vector<SymbolID>> symbols_by_file;
+        // The symbols of each file, for resolution. Nothing writes one while
+        // the references are bound.
+        absl::flat_hash_map<FileID, std::vector<const EnhancedSymbol*>>
+            symbols_by_file;
+        SymbolID first_symbol = next_symbol_id_;
         s.symbols.range([&](SymbolID id, const EnhancedSymbol& es) {
-            symbols_by_file[es.symbol.file_id].push_back(id);
+            symbols_by_file[es.symbol.file_id].push_back(&es);
+            first_symbol = std::min(first_symbol, id);
             return true;
         });
+        RefsBySymbol incoming(first_symbol, next_symbol_id_);
+        RefsBySymbol outgoing(first_symbol, next_symbol_id_);
 
         // refs_by_file is a flat_hash_map, whose iteration order is randomized
         // per process. That order is user-visible (structure `used_by`,
@@ -791,9 +857,15 @@ void ReferenceTracker::process_all_references() {
         std::sort(ordered_ref_files.begin(), ordered_ref_files.end());
 
         for (FileID owner_fid : ordered_ref_files) {
-          auto& ref_vec = s.refs_by_file[owner_fid];
-          for (uint32_t idx = 0; idx < ref_vec.size(); ++idx) {
-            StoredRef& ref = ref_vec[idx];
+          const std::vector<StoredRef>* ref_vec =
+              &s.refs_by_file.find(owner_fid)->second;
+          std::span<const EnhancedSymbol* const> file_syms;
+          if (const auto it = symbols_by_file.find(owner_fid);
+              it != symbols_by_file.end()) {
+              file_syms = it->second;
+          }
+          for (uint32_t idx = 0; idx < ref_vec->size(); ++idx) {
+            StoredRef ref = (*ref_vec)[idx];
             if (ref.dead) continue;
             const uint64_t ref_id = make_global_ref_id(owner_fid, idx + 1);
             const std::string_view name =
@@ -809,28 +881,37 @@ void ReferenceTracker::process_all_references() {
                 if (ref.type == ReferenceType::Extends) {
                     source_id = extending_type(s, source_id);
                 }
-                if (source_id != 0) ref.source_symbol = source_id;
+                ref.source_symbol = source_id;
             }
             if (target_id == 0) {
-                auto it = symbols_by_file.find(owner_fid);
-                std::span<const SymbolID> file_syms;
-                if (it != symbols_by_file.end()) {
-                    file_syms = it->second;
-                }
                 target_id = resolve_reference_target(s, ref, owner_fid, name,
-                                                     file_syms);
-                if (target_id != 0) ref.target_symbol = target_id;
+                                                     file_syms, extends);
+                ref.target_symbol = target_id;
+            }
+            // Most are resolved already, and a file whose references all are
+            // stays shared with the generation before.
+            if (source_id != (*ref_vec)[idx].source_symbol ||
+                target_id != (*ref_vec)[idx].target_symbol) {
+                std::vector<StoredRef>* own =
+                    s.refs_by_file.find_mutable(owner_fid);
+                (*own)[idx] = ref;
+                ref_vec = own;
             }
 
             if (source_id != 0) {
-                s.outgoing_refs[source_id].push_back(ref_id);
+                outgoing.add(source_id, ref_id);
+                if (ref.type == ReferenceType::Extends) {
+                    extends[source_id].push_back(ref.name_id);
+                }
             }
             if (target_id != 0) {
-                s.incoming_refs[target_id].push_back(ref_id);
+                incoming.add(target_id, ref_id);
             }
           }
         }
 
+        std::move(incoming).write_changes(s.incoming_refs);
+        std::move(outgoing).write_changes(s.outgoing_refs);
         update_reference_stats(s);
     });
 
@@ -868,7 +949,7 @@ void ReferenceTracker::remove_file(FileID file_id) {
                         r->dead = true;
                     }
                 }
-                s.outgoing_refs.erase(it);
+                s.outgoing_refs.erase(sym_id);
             }
 
             // Remove incoming references.
@@ -890,7 +971,7 @@ void ReferenceTracker::remove_file(FileID file_id) {
                         r->target_symbol = 0;
                     }
                 }
-                s.incoming_refs.erase(it);
+                s.incoming_refs.erase(sym_id);
             }
 
             s.symbols.remove(sym_id);
@@ -1102,21 +1183,19 @@ bool ReferenceTracker::has_relationships() const {
 void ReferenceTracker::remove_from_incoming_refs(Snapshot& s,
                                                   SymbolID symbol_id,
                                                   uint64_t ref_id) {
-    auto it = s.incoming_refs.find(symbol_id);
-    if (it == s.incoming_refs.end()) return;
-    auto& refs = it->second;
-    std::erase(refs, ref_id);
-    if (refs.empty()) s.incoming_refs.erase(it);
+    std::vector<uint64_t>* refs = s.incoming_refs.find_mutable(symbol_id);
+    if (refs == nullptr) return;
+    std::erase(*refs, ref_id);
+    if (refs->empty()) s.incoming_refs.erase(symbol_id);
 }
 
 void ReferenceTracker::remove_from_outgoing_refs(Snapshot& s,
                                                   SymbolID symbol_id,
                                                   uint64_t ref_id) {
-    auto it = s.outgoing_refs.find(symbol_id);
-    if (it == s.outgoing_refs.end()) return;
-    auto& refs = it->second;
-    std::erase(refs, ref_id);
-    if (refs.empty()) s.outgoing_refs.erase(it);
+    std::vector<uint64_t>* refs = s.outgoing_refs.find_mutable(symbol_id);
+    if (refs == nullptr) return;
+    std::erase(*refs, ref_id);
+    if (refs->empty()) s.outgoing_refs.erase(symbol_id);
 }
 
 uint64_t ReferenceTracker::make_global_ref_id(FileID file_id,
@@ -1439,7 +1518,9 @@ std::string file_stem_of_path(std::string_view path) {
 
 SymbolID ReferenceTracker::resolve_reference_target(
     const Snapshot& s, const StoredRef& ref, FileID owner_fid,
-    std::string_view full_name, std::span<const SymbolID> file_symbol_ids) {
+    std::string_view full_name,
+    std::span<const EnhancedSymbol* const> file_symbols,
+    const ExtendsByType& extends) {
 
     if (full_name.empty()) return 0;
 
@@ -1612,21 +1693,17 @@ SymbolID ReferenceTracker::resolve_reference_target(
                 }
                 if (typed_first != 0) break;
                 if (fi + 1 >= 3) continue;  // depth bound on expansion
-                // Expand: outgoing Extends refs of type symbols named rtype.
+                // Expand: what the type symbols named rtype extend.
                 for (SymbolID tid : s.symbols.get_symbols_by_name(rtype)) {
                     const auto* tsym = s.symbols.get(tid);
                     if (tsym == nullptr || other_family(*tsym) ||
                         !is_type_like_symbol(tsym->symbol.type))
                         continue;
-                    auto oit = s.outgoing_refs.find(tid);
-                    if (oit == s.outgoing_refs.end()) continue;
-                    for (uint64_t rid : oit->second) {
-                        const StoredRef* r = s.find_ref(rid);
-                        if (r == nullptr ||
-                            r->type != ReferenceType::Extends)
-                            continue;
-                        if (r->name_id >= s.ref_names.size()) continue;
-                        std::string ename = s.ref_names[r->name_id];
+                    auto oit = extends.find(tid);
+                    if (oit == extends.end()) continue;
+                    for (uint32_t name_id : oit->second) {
+                        if (name_id >= s.ref_names.size()) continue;
+                        std::string ename = s.ref_names[name_id];
                         // Qualified embeds (core.App) name the bare type.
                         if (auto dot = ename.rfind('.');
                             dot != std::string::npos)
@@ -1673,20 +1750,17 @@ SymbolID ReferenceTracker::resolve_reference_target(
         // StandardImpl::trim_line_terminator is the same-named FREE function,
         // and picking the method reported fake recursion (ripgrep audit).
         SymbolID first_match = 0, other_match = 0, exact_arity = 0;
-        for (SymbolID id : file_symbol_ids) {
-            if (const auto* sym = s.symbols.get(id)) {
-                if (sym->symbol.name != name) continue;
-                if (ref.type_position &&
-                    !is_type_like_symbol(sym->symbol.type))
-                    continue;
-                if (is_uncallable(sym->symbol.type)) continue;
-                if (first_match == 0) first_match = id;
-                if (id != ref.source_symbol && other_match == 0)
-                    other_match = id;
-                if (call_args != 255 && exact_arity == 0 &&
-                    sym->parameter_count == call_args) {
-                    exact_arity = id;
-                }
+        for (const EnhancedSymbol* sym : file_symbols) {
+            if (sym->symbol.name != name) continue;
+            if (ref.type_position && !is_type_like_symbol(sym->symbol.type))
+                continue;
+            if (is_uncallable(sym->symbol.type)) continue;
+            if (first_match == 0) first_match = sym->id;
+            if (sym->id != ref.source_symbol && other_match == 0)
+                other_match = sym->id;
+            if (call_args != 255 && exact_arity == 0 &&
+                sym->parameter_count == call_args) {
+                exact_arity = sym->id;
             }
         }
         // A known argument count picks the exact-arity overload; a bare call
@@ -1851,8 +1925,8 @@ void ReferenceTracker::update_reference_stats(Snapshot& s) {
 
 void ReferenceTracker::update_reference_stats_for_symbol(Snapshot& s,
                                                          SymbolID symbol_id) {
-    auto* sym = s.symbols.get_mutable(symbol_id);
-    if (sym == nullptr) return;
+    const EnhancedSymbol* before = s.symbols.get(symbol_id);
+    if (before == nullptr) return;
 
     std::span<const uint64_t> incoming_ids;
     std::span<const uint64_t> outgoing_ids;
@@ -1868,16 +1942,22 @@ void ReferenceTracker::update_reference_stats_for_symbol(Snapshot& s,
 
     // Counts only — the Reference objects stay in s.references; readers
     // that need them fetch via get_symbol_references (ID-based, on demand).
-    sym->incoming_ref_count = static_cast<int>(incoming_ids.size());
-    sym->outgoing_ref_count = static_cast<int>(outgoing_ids.size());
-
+    const auto incoming = static_cast<int>(incoming_ids.size());
+    const auto outgoing = static_cast<int>(outgoing_ids.size());
+    if (before->incoming_ref_count == incoming &&
+        before->outgoing_ref_count == outgoing) {
+        return;
+    }
+    EnhancedSymbol* sym = s.symbols.get_mutable(symbol_id);
+    sym->incoming_ref_count = incoming;
+    sym->outgoing_ref_count = outgoing;
 }
 
 std::vector<SymbolID> ReferenceTracker::get_symbols_by_ref_type(
     SymbolID symbol_id, bool incoming, ReferenceType ref_type) const {
 
     auto snap = load_snapshot();
-    const absl::flat_hash_map<SymbolID, std::vector<uint64_t>>& ref_map =
+    const auto& ref_map =
         incoming ? snap->incoming_refs : snap->outgoing_refs;
 
     auto it = ref_map.find(symbol_id);
