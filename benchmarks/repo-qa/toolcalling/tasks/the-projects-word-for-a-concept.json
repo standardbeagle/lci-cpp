@@ -1,0 +1,15 @@
+{
+  "schema": "toolcalling_selection_task_v1",
+  "version": 1,
+  "id": "the-projects-word-for-a-concept",
+  "correct_tool": "dict",
+  "confusable_neighbors": [
+    "search",
+    "list_symbols",
+    "semantic_annotations"
+  ],
+  "control": false,
+  "prompt": "I am about to write a new class and want to use the same vocabulary as the rest of this codebase. I would say 'checkout'. Does the team have its own term for that concept, and which existing types go by it?",
+  "rationale": "The project's own term for a concept, with the elements that have it, is this tool's contract. Text lookup and declaration lists return places that hold the word given, and say nothing of the term used in its place.",
+  "answer_key_evidence": "What this project calls something, before you name or look for it"
+}
