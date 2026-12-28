@@ -765,8 +765,8 @@ class RefsBySymbol {
         : first_(first), starts_(end - first + 1) {}
 
     void add(SymbolID symbol, uint64_t ref) {
+        if (!in_range(symbol)) return;  // No symbol of the index.
         const uint64_t at = symbol - first_;
-        if (at + 1 >= starts_.size()) return;  // No symbol of the index.
         added_.emplace_back(at, ref);
         ++starts_[at + 1];
     }
@@ -776,8 +776,7 @@ class RefsBySymbol {
     void write_changes(CowMap<SymbolID, std::vector<uint64_t>>& lists) && {
         std::vector<SymbolID> gone;
         for (const auto& [symbol, refs] : lists) {
-            const uint64_t at = symbol - first_;
-            if (at + 1 >= starts_.size() || starts_[at + 1] == 0) {
+            if (!in_range(symbol) || starts_[symbol - first_ + 1] == 0) {
                 gone.push_back(symbol);
             }
         }
@@ -804,6 +803,10 @@ class RefsBySymbol {
     }
 
   private:
+    bool in_range(SymbolID symbol) const {
+        return symbol >= first_ && symbol - first_ < starts_.size() - 1;
+    }
+
     SymbolID first_;
     std::vector<uint32_t> starts_;  // counts, one place late, until summed
     std::vector<std::pair<uint64_t, uint64_t>> added_;
