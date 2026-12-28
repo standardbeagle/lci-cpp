@@ -214,7 +214,11 @@ void PostingsIndex::fold_into_base(Snapshot& snap) {
         snap.gone_from_base.size() * 4 <= in_base) {
         return;
     }
+    // `snap` changes last, when nothing can throw any more.
     auto next = std::make_shared<Snapshot::Base>();
+    for (const auto& [file, positions] : snap.recent_positions) {
+        next->files.insert(file);
+    }
     if (snap.gone_from_base.size() == in_base) {
         next->lists = std::move(snap.recent);
     } else {
@@ -240,9 +244,6 @@ void PostingsIndex::fold_into_base(Snapshot& snap) {
         for (const FileID file : snap.base->files) {
             if (!snap.gone_from_base.contains(file)) next->files.insert(file);
         }
-    }
-    for (const auto& [file, positions] : snap.recent_positions) {
-        next->files.insert(file);
     }
     snap.base = std::move(next);
     snap.gone_from_base.clear();
