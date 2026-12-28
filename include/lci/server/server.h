@@ -305,6 +305,9 @@ struct BrowseFileRequest {
     bool locals{};
     bool show_imports{};
     bool show_stats{};
+    /// XXH64 of the content the caller holds, as 16 hex digits. An index that
+    /// holds other content answers with an error.
+    std::string if_content_hash;
 };
 
 struct BrowseFileInfoEntry {
