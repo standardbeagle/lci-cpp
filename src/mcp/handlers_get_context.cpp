@@ -18,7 +18,6 @@
 #include <re2/re2.h>
 
 #include <lci/analysis/side_effect_analyzer.h>
-#include <lci/core/callers_report.h>
 #include <lci/core/context_lookup.h>
 #include <lci/core/graph_propagator.h>
 #include <lci/core/reference_tracker.h>
@@ -447,6 +446,7 @@ ToolResult handle_get_context(const nlohmann::json& params,
         auto rt_snap = tracker.pin();
         auto matches = rt_snap->find_symbols_by_name(name);
         contexts.get_ref<nlohmann::json::array_t&>().reserve(matches.size());
+        NameLineCounter lines_with_name(indexer);
         for (const auto& sym : matches) {
             if (sym == nullptr) continue;
 
@@ -491,8 +491,7 @@ ToolResult handle_get_context(const nlohmann::json& params,
                 ctx["callees"] = std::move(callees);
                 // A call whose receiver type is unknown has no caller name
                 // here: the lines that hold the name say how much there is.
-                const auto held = indexer.count_lines_with_name(
-                    std::string(last_name(sym->symbol.name)));
+                const auto& held = lines_with_name.of(sym->symbol.name);
                 ctx["lines_with_name"] = held.count;
                 if (held.more) ctx["lines_with_name_more"] = true;
 

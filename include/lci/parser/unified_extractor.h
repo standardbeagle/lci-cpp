@@ -419,6 +419,8 @@ class UnifiedExtractor {
     std::vector<Reference> references_;
     /// Where a declaration gives its own name: that names, it does not use.
     absl::flat_hash_set<std::pair<int, int>> declared_names_;
+    /// The names that a Python `global` or `nonlocal` of this file gives.
+    absl::flat_hash_set<std::string> outer_names_;
     absl::flat_hash_map<PositionKey, DeclarationInfo, PositionKeyHash>
         declarations_;
     std::vector<std::pair<PositionKey, int>> complexity_;
@@ -479,6 +481,8 @@ class UnifiedExtractor {
     absl::flat_hash_set<uintptr_t> handled_nodes_;
 
     void note_declared_name(TSNode node, std::string_view node_type);
+    /// True when a `global` or `nonlocal` of the function around it names it.
+    bool named_outer_in_function(TSNode name) const;
     void keep_one_reference_per_site();
 
     // Scope-based type resolution (SCIP base case): per-function map of local
