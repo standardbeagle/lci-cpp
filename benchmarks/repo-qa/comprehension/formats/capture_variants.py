@@ -29,6 +29,7 @@ ARGS = {
     "list_symbols": {"kind": "method", "file": "pocketbase.go", "exported": True, "max": 20},
     "search": {"pattern": "app.Start()", "flags": "nt", "max": 20},
     "semantic_annotations": {"label": "critical", "max_results": 10},
+    "show": {"targets": "PocketBase.Start"},
     "side_effects": {"mode": "symbol", "symbol_name": "Start", "include_reasons": True, "max_results": 10},
 }
 

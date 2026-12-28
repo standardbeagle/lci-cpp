@@ -92,6 +92,14 @@ CASES = {
         "answer": [],
         "control": True,
     },
+    "show": {
+        "question": "What is the whole body of PocketBase.Start?",
+        "oracle_command": "sed -n '164,172p' pocketbase.go",
+        "answer": [
+            "pb.RootCmd.AddCommand(cmd.NewSuperuserCommand(pb))",
+            "return pb.Execute()",
+        ],
+    },
     "side_effects": {
         "question": "Which method does PocketBase.Start directly invoke to execute the application?",
         "oracle_command": "sed -n '166,175p' pocketbase.go | rg -o 'pb\\.[A-Za-z0-9_]+\\(' | sed -E 's/^pb\\.//; s/\\($//' | LC_ALL=C sort -u",
