@@ -18,6 +18,7 @@ index's consistency under a file watcher and concurrent queries is a hand-writte
 | `statewalk/server-lifecycle.kdl` | one root's index server: start, index, serve, shutdown, crash, idle exit, replacement by another build |
 | `statewalk/freshness-unwatched.kdl` | what the index says about a file, against the disk, with watch mode off: the stale states a person sees |
 | `statewalk/freshness-watched.kdl` | the same with watch mode on, where the index must follow the disk |
+| `statewalk/worktree-lifecycle.kdl` | two worktrees of one repository in one server process: added, edited, checked out, removed, stopped and killed |
 | `races/failed-build-race.kdl` | a failing build that a /reindex replaces; checked only, not driven; its variant in `unprotected/` must break |
 | `races/half-written-index-race.kdl` | a build that breaks off while it writes, against a query; checked only, not driven; its variant in `unprotected/` must break |
 | `races/late-engine-race.kdl` | an owner that publishes another engine while a /reindex ends; checked only, not driven; its variant in `unprotected/` must break |
@@ -25,6 +26,7 @@ index's consistency under a file watcher and concurrent queries is a hand-writte
 | `races/flush-during-rewatch-race.kdl` | a forced flush that waits for a running rebuild, while that rebuild sets the watch up anew; checked only, not driven; its variant in `unprotected/` must break |
 | `races/shutdown-wait-race.kdl` | `lci shutdown` against a server that stops answering before it has torn down; checked only, not driven; its variant in `unprotected/` must break |
 | `races/shutdown-right-root.kdl` | `lci shutdown` when the server of another root sits on the address of this one; checked only, not driven; its variant in `unprotected/` must break |
+| `races/worktree-copy-race.kdl` | an index that starts as a copy of another worktree's, against saves and a sibling that stops halfway; checked only, not driven; its variant in `unprotected/` must break |
 | `tla/IndexConsistency.tla` | the index under a file watcher, reindexing, crashes and several concurrent clients |
 | `tla/WatchShutdown.tla` | the watch path when the index is published on one thread and the server shut down on another |
 | `tla/MC.tla`, `tla/*.cfg` | the finite instance TLC checks, one configuration per question |
