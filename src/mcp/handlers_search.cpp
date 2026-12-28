@@ -585,88 +585,10 @@ ToolResult handle_search(const nlohmann::json& params,
     // Perform search. `stats` carries the true pre-truncation match count
     // and directory histogram when the engine path runs; the indexer
     // fallback leaves it zeroed and the emit code falls back to row counts.
-    std::vector<SearchResult> results;
     SearchStats stats;
-    bool have_stats = search_engine != nullptr;
-    auto run = [&](const std::string& p, const SearchOptions& o) {
-        if (search_engine) return search_engine->search(p, o, &stats);
-        return indexer.search_with_options(p, o);
-    };
-    auto run_multi = [&](const std::vector<std::string>& ps,
-                         const std::vector<SearchPatternMetadata>& metadata,
-                         const SearchOptions& o) {
-        if (search_engine) return search_engine->search(ps, metadata, o, &stats);
-        // Fallback for older indexers: OR-merge manually, honoring each
-        // semantic pattern's case-insensitive matching metadata.
-        std::vector<SearchResult> agg;
-        for (size_t i = 0; i < ps.size(); ++i) {
-            SearchOptions po = o;
-            if (i < metadata.size() && metadata[i].case_insensitive) {
-                po.case_insensitive = true;
-            }
-            auto rs = indexer.search_with_options(ps[i], po);
-            agg.insert(agg.end(),
-                       std::make_move_iterator(rs.begin()),
-                       std::make_move_iterator(rs.end()));
-        }
-        return agg;
-    };
-
-    // Build effective pattern list. Semantic expansion fans out multi-word
-    // patterns; explicit `patterns` CSV is OR-merged as-is.
-    if (!options.pattern_list.empty()) {
-        results = run_multi(options.pattern_list, {}, options);
-    } else if (options.semantic && !options.use_regex &&
-               !options.invert_match) {
-        // Only plain words are expanded: a regular expression split at its
-        // spaces is a different expression, and the lines without a synonym
-        // include those with the pattern itself.
-        // Synonym-aware expansion: query terms fan out to their equivalence
-        // groups (login<->signin, delete/remove/erase). Synonym-injected
-        // semantic patterns carry their own matching metadata.
-        const SynonymTable& syn = search_engine ? search_engine->synonyms()
-                                                 : default_synonym_table();
-        std::vector<SearchPatternMetadata> metadata;
-        auto expanded = expand_pattern_semantic(pattern, syn, metadata);
-        if (expanded.size() > 1) {
-            results = run_multi(expanded, metadata, options);
-        } else {
-            results = run(pattern, options);
-        }
-    } else {
-        results = run(pattern, options);
-    }
-
-    // Regex fallback: if pattern looks regex-y but `rx` flag was not set,
-    // re-search in regex mode with reduced score and merge.
-    // Mirrors Go handlers.go:1910 looksLikeRegex fallback.
-    if (!options.use_regex && results.size() < static_cast<size_t>(max_results) &&
-        looks_like_regex(pattern)) {
-        SearchStats literal_stats = stats;
-        SearchOptions rx_opts = options;
-        rx_opts.use_regex = true;
-        auto rx_results = run(pattern, rx_opts);
-        for (auto& r : rx_results) r.score *= 0.7;
-        // Merge with existing literal results, dedupe (a line the literal
-        // pass already matched keeps its full-score copy; the 0.7-scaled
-        // regex duplicate is dropped), then re-rank.
-        results = SearchCoordinator::merge(std::move(results),
-                                           std::move(rx_results));
-        SearchCoordinator::rank(results);
-        // Combined totals: `run` overwrote stats with the regex pass; keep
-        // the larger honest floor and the literal pass's dir histogram when
-        // the regex pass found nothing.
-        stats.hit_collection_cap |= literal_stats.hit_collection_cap;
-        stats.total_found = std::max(
-            {literal_stats.total_found, stats.total_found,
-             static_cast<int>(results.size())});
-        if (stats.dir_counts.empty()) {
-            stats.dir_counts = std::move(literal_stats.dir_counts);
-        }
-        if (static_cast<int>(results.size()) > max_results) {
-            results.resize(static_cast<size_t>(max_results));
-        }
-    }
+    const bool have_stats = search_engine != nullptr;
+    const std::vector<SearchResult> results =
+        search_words(search_engine, indexer, pattern, options, stats);
 
     // Query rejected before any file was scanned (empty / over-long
     // pattern). The engine returns an empty vector for that, same as a valid
