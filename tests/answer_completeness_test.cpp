@@ -626,6 +626,50 @@ TEST_F(AnswerCompletenessTest, AUseCountsOnceAndADeclarationIsNoUse) {
     }
 }
 
+TEST_F(AnswerCompletenessTest, AUseBesideACallOrAnAssignmentIsKept) {
+    write("a.cc",
+          "class S { public: S(int n) {} };\n"
+          "S* make() { return new S(1); }\n");
+    write("a.go",
+          "package a\n\nvar target int\n\nfunc last(xs []int) {\n"
+          "\tfor _, target = range xs {\n\t}\n}\n");
+    write("a.py",
+          "limit = 1\n\n\ndef raise_it():\n    global limit\n    limit = 2\n\n\n"
+          "def other():\n    limit = 3\n    return 0\n");
+    index();
+    auto snap = index_->ref_tracker().pin();
+    const auto lines = [&](const std::string& name, SymbolType type) {
+        std::set<int> out;
+        for (const auto& sym : snap->find_symbols_by_name(name)) {
+            if (sym->symbol.type != type) continue;
+            for (const auto& ref :
+                 snap->get_symbol_references(sym->id, "incoming")) {
+                out.insert(ref.line);
+            }
+        }
+        return out;
+    };
+    EXPECT_TRUE(lines("S", SymbolType::Class).contains(2));
+    EXPECT_EQ(lines("target", SymbolType::Variable), (std::set<int>{6}));
+    EXPECT_EQ(lines("limit", SymbolType::Variable), (std::set<int>{5, 6}));
+}
+
+TEST_F(AnswerCompletenessTest, LinesWithTheNameCountsLinesNotOccurrences) {
+    std::string text = "package a\n\nfunc run() {}\n\nfunc all() {\n";
+    for (int i = 0; i < 1996; ++i) text += "\trun(); run(); run()\n";
+    write("a.go", text + "}\n// run\n// run\n");
+    index();
+    auto held = index_->count_lines_with_name("run");
+    EXPECT_EQ(held.count, 1999);
+    EXPECT_FALSE(held.more);
+
+    write("b.go", "package a\n\n// run\n// run\n");
+    index();
+    held = index_->count_lines_with_name("run");
+    EXPECT_EQ(held.count, 2000);
+    EXPECT_TRUE(held.more);
+}
+
 TEST_F(AnswerCompletenessTest, CallersAndInspectSayHowManyLinesHoldTheName) {
     // Line 3 uses the function as a value and calls nothing.
     write("a.go",

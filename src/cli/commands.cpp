@@ -15,6 +15,7 @@
 #include <string>
 #include <string_view>
 
+#include <lci/core/callers_report.h>
 #include <lci/indexing/pipeline_scanner.h>
 #include <lci/semantic/fuzzy_matcher.h>
 #include <nlohmann/json.hpp>
@@ -663,7 +664,7 @@ int run_callers(const GlobalFlags& flags, const std::string& symbol,
                     "included (lci refs %s)\n",
                     j["lines_with_name"].get<int>(),
                     j.value("lines_with_name_more", false) ? "+" : "",
-                    symbol.c_str());
+                    std::string(last_name(symbol)).c_str());
     }
 
     return 0;

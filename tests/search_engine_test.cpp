@@ -133,6 +133,13 @@ TEST(SearchPureFunctions, IsWordBoundary) {
     EXPECT_TRUE(is_word_boundary(content, 6));
 }
 
+TEST(RelativeToRoot, ARootWithASeparatorAtItsEndIsTheSameRoot) {
+    EXPECT_EQ(relative_to_root("/repo/b/a.go", "/repo"), "b/a.go");
+    EXPECT_EQ(relative_to_root("/repo/b/a.go", "/repo/"), "b/a.go");
+    EXPECT_EQ(relative_to_root("/repository/a.go", "/repo/"),
+              "/repository/a.go");
+}
+
 TEST(WordBoundary, ANameThatEndsInAnOperatorIsAWholeWord) {
     const std::string_view text = "bool operator==(T a); xoperator==";
     EXPECT_TRUE(is_whole_word(text, 5, 15));
