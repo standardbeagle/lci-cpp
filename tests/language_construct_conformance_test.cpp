@@ -979,7 +979,7 @@ std::vector<std::string> placed_symbols(Language language,
 using Placed = std::vector<std::string>;
 
 // serilog's ILogger: a body that is there for some targets only.
-TEST(DeclarationPlace, ConditionalCSharpCodeIsNoConstructor) {
+TEST(DeclarationPlace, ConditionalCSharpAttributesDoNotMoveAMethod) {
     const auto placed = placed_symbols(Language::CSharp, ".cs",
                                        R"(public interface ILogger
 {
@@ -1005,6 +1005,38 @@ public class Sink
               1);
     for (const auto& symbol : placed) {
         EXPECT_FALSE(symbol.starts_with("Write:constructor")) << symbol;
+    }
+}
+
+TEST(DeclarationPlace, ACallInAConditionalCSharpBodyIsNoConstructor) {
+    const auto placed = placed_symbols(Language::CSharp, ".cs",
+                                       R"(public interface ILogger
+{
+    ILogger For(IEnumerable<Enricher> enrichers)
+#if FEATURE
+    {
+        if (enrichers == null!)
+            return this;
+
+        return For(new SafeEnricher(enrichers));
+    }
+#else
+        ;
+#endif
+
+    void Write(int level, string text)
+#if FEATURE
+        => Write(level, (Exception?)null, text)
+#endif
+    ;
+
+    void Flush();
+}
+)",
+                                       /*conforms=*/false);
+    for (const auto& symbol : placed) {
+        EXPECT_EQ(symbol.find(":constructor"), std::string::npos)
+            << ::testing::PrintToString(placed);
     }
 }
 
