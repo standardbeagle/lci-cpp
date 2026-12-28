@@ -377,6 +377,37 @@ TEST_F(AnswerCompletenessTest, TypeScriptAndSvelteAreOneFamily) {
     EXPECT_TRUE(callees("start").count("store.ts:load"));
 }
 
+TEST_F(AnswerCompletenessTest, ACallWithoutReceiverReachesNoMember) {
+    write("timer.ts",
+          "export class Timer {\n  clearTimeout() { return 1; }\n"
+          "  restart() { this.clearTimeout(); clearTimeout(3); }\n}\n");
+    write("agent.ts",
+          "export function stopAgent() { clearTimeout(1); }\n");
+    write("delay.ts", "export function delay(ms: number) { return ms; }\n");
+    write("runtime.ts",
+          "import {setTimeout as delay} from 'node:timers/promises';\n"
+          "export function withinTwoSeconds() { return delay(2000); }\n");
+    write("own.ts",
+          "import {delay} from './delay';\n"
+          "export function withinOne() { return delay(1000); }\n");
+    write("box.py",
+          "class Box:\n    def shrink(self):\n        def once():\n"
+          "            return 1\n        return once()\n");
+    write("use.py", "def squeeze():\n    return shrink()\n");
+    write("a/box.go",
+          "package a\n\ntype Box struct{}\n\nfunc (b *Box) Drain() {}\n");
+    write("a/use.go", "package a\n\nfunc Empty() { Drain() }\n");
+    index();
+    EXPECT_EQ(callees("stopAgent"), Names{});
+    EXPECT_EQ(callees("restart"), Names{"timer.ts:clearTimeout"});
+    // The function `delay` of the project is not the one of the runtime.
+    EXPECT_EQ(callees("withinTwoSeconds"), Names{});
+    EXPECT_EQ(callees("withinOne"), Names{"delay.ts:delay"});
+    EXPECT_EQ(callees("squeeze"), Names{});
+    EXPECT_EQ(callees("shrink"), Names{"box.py:once"});
+    EXPECT_EQ(callees("Empty"), Names{});
+}
+
 TEST_F(AnswerCompletenessTest, ACallInALocalsInitializerBelongsToItsFunction) {
     // The variable is the smallest symbol around the call, but it calls
     // nothing: crediting it drops the call from the function's tree.

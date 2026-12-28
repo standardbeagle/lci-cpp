@@ -588,8 +588,10 @@ void UnifiedExtractor::process_go_reference(TSNode node,
                 return;
             }
         }
-        references_.push_back(
-            create_call_reference(func, node));
+        Reference cref = create_call_reference(func, node);
+        cref.never_member =
+            std::string_view(ts_node_type(func)) == "identifier";
+        references_.push_back(std::move(cref));
     } else if (node_type == "selector_expression") {
         TSNode field = ts_node_child_by_field_name(
             node, "field", static_cast<uint32_t>(std::strlen("field")));
@@ -746,8 +748,10 @@ void UnifiedExtractor::process_js_reference(TSNode node,
             }
         }
         handled_nodes_.insert(reinterpret_cast<uintptr_t>(func.id));
-        references_.push_back(
-            create_call_reference(func, node));
+        Reference cref = create_call_reference(func, node);
+        cref.never_member =
+            std::string_view(ts_node_type(func)) == "identifier";
+        references_.push_back(std::move(cref));
     } else if (node_type == "member_expression") {
         TSNode prop = ts_node_child_by_field_name(
             node, "property",
@@ -874,8 +878,10 @@ void UnifiedExtractor::process_python_reference(TSNode node,
                 return;
             }
         }
-        references_.push_back(
-            create_call_reference(func, node));
+        Reference cref = create_call_reference(func, node);
+        cref.never_member =
+            std::string_view(ts_node_type(func)) == "identifier";
+        references_.push_back(std::move(cref));
     } else if (node_type == "attribute") {
         TSNode attr = ts_node_child_by_field_name(
             node, "attribute",

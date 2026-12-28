@@ -176,6 +176,19 @@ SymbolID ImportResolver::resolve_symbol_reference(
     return 0;
 }
 
+bool ImportResolver::is_from_runtime(FileID file_id,
+                                     std::string_view name) const {
+    auto it = import_graph_.find(file_id);
+    if (it == import_graph_.end()) return false;
+    for (const auto& binding : it->second) {
+        if (binding.imported_name == name &&
+            binding.source_file.starts_with("node:")) {
+            return true;
+        }
+    }
+    return false;
+}
+
 void ImportResolver::remove_file(FileID file_id) {
     import_graph_.erase(file_id);
 }
@@ -306,6 +319,10 @@ std::vector<ImportBinding> ImportResolver::extract_js_imports(
                 ImportBinding b;
                 b.imported_name = std::string(name);
                 b.original_name = std::string(name);
+                if (auto as = name.find(" as "); as != std::string_view::npos) {
+                    b.imported_name = std::string(name.substr(as + 4));
+                    b.original_name = std::string(name.substr(0, as));
+                }
                 b.source_file = source_file;
                 bindings.push_back(std::move(b));
             }
