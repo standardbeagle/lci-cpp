@@ -1,0 +1,22 @@
+{
+  "attributes": "shipping",
+  "available": true,
+  "depth": 2,
+  "edges": [],
+  "kinds": [
+    "import",
+    "call"
+  ],
+  "nodes": [
+    {
+      "files": 4,
+      "id": ".",
+      "language": "cpp",
+      "loc": 7,
+      "name": "(root)",
+      "path": ".",
+      "symbols": 6
+    }
+  ],
+  "path": "."
+}

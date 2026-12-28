@@ -1,4 +1,5 @@
 {
+  "api_version": 1,
   "file_count": 4,
   "indexing_active": false,
   "indexing_progress": {
@@ -7,5 +8,29 @@
     "percent_complete": 0,
     "phase": "idle"
   },
-  "ready": true
+  "ready": true,
+  "routes": [
+    "/browse-file",
+    "/callers",
+    "/changed",
+    "/definition",
+    "/fileinfo",
+    "/git-analyze",
+    "/inspect-symbol",
+    "/list-symbols",
+    "/mcp",
+    "/modules",
+    "/ping",
+    "/references",
+    "/reindex",
+    "/search",
+    "/show",
+    "/shutdown",
+    "/stats",
+    "/status",
+    "/summary",
+    "/symbol",
+    "/tree",
+    "/worktree"
+  ]
 }
