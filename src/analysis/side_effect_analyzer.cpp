@@ -7,6 +7,9 @@
 #include <algorithm>
 #include <cctype>
 #include <string>
+#include <utility>
+
+#include <absl/container/flat_hash_set.h>
 
 namespace lci {
 
@@ -151,11 +154,9 @@ void SideEffectAnalyzer::begin_function(std::string_view name,
     current_func_storage_ = FunctionAnalysisContext{};
     current_func_storage_.enclosing_frame = enclosing_frame;
     in_inner_signature_ = false;
-    frame_ = -1;
-    if (enclosing_frame < 0) {
-        frames_.assign(1, NameFrame{});
-        frame_ = 0;
-    }
+    if (enclosing_frame < 0) frames_.clear();
+    frames_.push_back(NameFrame{enclosing_frame, {}});
+    root_frame_ = frame_ = static_cast<int>(frames_.size()) - 1;
     current_func_storage_.name = std::string(name);
     current_func_storage_.file = std::string(file);
     current_func_storage_.start_line = start_line;
@@ -349,11 +350,13 @@ void SideEffectAnalyzer::inner_function_begins() {
 }
 
 void SideEffectAnalyzer::inner_function_ends() {
-    if (frame_ > 0) frame_ = frames_[static_cast<size_t>(frame_)].parent;
+    if (frame_ > root_frame_) frame_ = frames_[static_cast<size_t>(frame_)].parent;
 }
 
-void SideEffectAnalyzer::declare_in_frame(std::string_view name) {
-    if (frame_ >= 0) frames_[static_cast<size_t>(frame_)].names.emplace(name);
+void SideEffectAnalyzer::declare_in_frame(std::string_view name,
+                                          bool is_parameter) {
+    if (frame_ < 0) return;
+    frames_[static_cast<size_t>(frame_)].names.emplace(name, is_parameter);
 }
 
 namespace {
@@ -376,7 +379,7 @@ std::string_view strip_ref_ptr_sigils(std::string_view name) {
 
 void SideEffectAnalyzer::add_parameter(std::string_view name, int index) {
     if (!current_func_) return;
-    declare_in_frame(strip_ref_ptr_sigils(name));
+    declare_in_frame(strip_ref_ptr_sigils(name), /*is_parameter=*/true);
     if (in_inner_signature_) return;
     current_func_->parameters[std::string(strip_ref_ptr_sigils(name))] = index;
 }
@@ -390,7 +393,8 @@ void SideEffectAnalyzer::set_receiver(std::string_view name,
 
 void SideEffectAnalyzer::add_local_variable(std::string_view name, int line) {
     if (!current_func_) return;
-    declare_in_frame(name);
+    declare_in_frame(name, /*is_parameter=*/false);
+    if (frame_ > root_frame_) return;
     current_func_->local_variables[std::string(name)] = line;
 }
 
@@ -485,7 +489,9 @@ void SideEffectAnalyzer::record_try_finally() {
 }
 
 void SideEffectAnalyzer::record_error_return() {
-    if (current_func_) current_func_->returns_error = true;
+    if (current_func_ && !in_inner_signature_) {
+        current_func_->returns_error = true;
+    }
 }
 
 void SideEffectAnalyzer::record_error_return(int line) {
@@ -1085,6 +1091,14 @@ AccessTarget SideEffectAnalyzer::classify_target(
 
     auto& ctx = *current_func_;
     std::string id(strip_ref_ptr_sigils(identifier));
+
+    for (int i = frame_; i > root_frame_;) {
+        const NameFrame& inner = frames_[static_cast<size_t>(i)];
+        if (const auto it = inner.names.find(id); it != inner.names.end()) {
+            return it->second ? AccessTarget::Parameter : AccessTarget::Local;
+        }
+        i = inner.parent;
+    }
 
     if (ctx.parameters.contains(id)) return AccessTarget::Parameter;
 

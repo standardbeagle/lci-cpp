@@ -395,9 +395,7 @@ void UnifiedExtractor::visit_node(TSNode node) {
                     nested_functions_.push_back(
                         {node, side_effects_->current_frame()});
                 }
-                side_effects_->inner_function_begins();
-                register_function_signature(node, node_type);
-                side_effects_->inner_signature_ends();
+                begin_inner_function(node, node_type);
             }
             ++se_func_depth_;
         }

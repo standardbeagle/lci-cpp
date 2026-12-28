@@ -8,7 +8,6 @@
 #include <vector>
 
 #include <absl/container/flat_hash_map.h>
-#include <absl/container/flat_hash_set.h>
 
 #include <lci/analysis/finding_suppressions.h>
 #include <lci/core/atomic_shared_ptr.h>
@@ -132,9 +131,9 @@ class SideEffectAnalyzer {
                         int enclosing_frame = -1);
     SideEffectInfo end_function();
 
-    /// The outermost function also walks those written inside it. Between
-    /// these two calls names belong to an inner one; its parameters, added
-    /// before inner_signature_ends(), are none of the outermost.
+    /// A function also takes the effects of those written inside it. Between
+    /// these two calls names belong to an inner one; its parameters are added
+    /// before inner_signature_ends().
     void inner_function_begins();
     void inner_signature_ends() { in_inner_signature_ = false; }
     void inner_function_ends();
@@ -330,11 +329,14 @@ class SideEffectAnalyzer {
     /// one of those is a closure variable, not a global.
     struct NameFrame {
         int parent{-1};
-        absl::flat_hash_set<std::string> names;
+        /// True for a parameter.
+        absl::flat_hash_map<std::string, bool> names;
     };
-    void declare_in_frame(std::string_view name);
+    void declare_in_frame(std::string_view name, bool is_parameter);
     std::vector<NameFrame> frames_;
     int frame_{-1};
+    /// Frame of the function being judged; any below it is of an inner one.
+    int root_frame_{-1};
     bool in_inner_signature_{};
     absl::flat_hash_map<std::string, SideEffectInfo> results_;
     SideEffectAnalyzerConfig config_;

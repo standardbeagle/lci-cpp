@@ -551,6 +551,13 @@ void UnifiedExtractor::begin_side_effects(TSNode node,
     register_function_signature(node, node_type);
 }
 
+void UnifiedExtractor::begin_inner_function(TSNode node,
+                                            std::string_view node_type) {
+    side_effects_->inner_function_begins();
+    register_function_signature(node, node_type);
+    side_effects_->inner_signature_ends();
+}
+
 // Without a result of its own a nested function was judged by the names of its
 // callees alone: `def error(): raise AppError()` inside a test read as pure.
 void UnifiedExtractor::analyze_nested_functions() {
@@ -572,12 +579,15 @@ void UnifiedExtractor::walk_side_effects(TSNode node, int depth) {
     // visit_node stops at the same depth and says so.
     if (depth >= kMaxVisitDepth) return;
     const std::string_view node_type = get_node_type(node);
+    const bool is_function = is_function_node(node_type);
+    if (is_function) begin_inner_function(node, node_type);
     process_side_effect_node(node, node_type);
     const SideEffectArm arm = enter_side_effect_arm(node, node_type);
     const uint32_t count = ts_node_child_count(node);
     for (uint32_t i = 0; i < count; ++i) {
         walk_side_effects(ts_node_child(node, i), depth + 1);
     }
+    if (is_function) side_effects_->inner_function_ends();
     leave_side_effect_arm(arm);
 }
 

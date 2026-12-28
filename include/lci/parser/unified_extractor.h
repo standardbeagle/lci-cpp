@@ -364,6 +364,7 @@ class UnifiedExtractor {
 
     // --- Side effect tracking (in unified_extractor_side_effects.cpp) ---
     void process_side_effect_node(TSNode node, std::string_view node_type);
+    void begin_inner_function(TSNode node, std::string_view node_type);
     void begin_side_effects(TSNode node, std::string_view node_type,
                             int enclosing_frame);
     void analyze_nested_functions();

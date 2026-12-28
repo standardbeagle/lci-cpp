@@ -2804,6 +2804,51 @@ TEST_F(SideEffectExtraction, NestedWriteKnowsOnlyTheFunctionsAroundIt) {
     EXPECT_EQ(writes("inner"), side_effect::kClosureWrite);
 }
 
+// The other way round: names of an inner function are none of the outer one.
+TEST_F(SideEffectExtraction, InnerNamesDoNotJudgeTheOuterFunction) {
+    constexpr std::string_view src =
+        "let count = 0;\n"
+        "function hides() {\n"
+        "  function a() { let count = 1; return count; }\n"
+        "  count = 2;\n"
+        "}\n"
+        "function outer() {\n"
+        "  function middle() {\n"
+        "    const inc = (x) => { x = x + 1; let y = 1; y = 2; return x; };\n"
+        "    return inc(1);\n"
+        "  }\n"
+        "  return middle;\n"
+        "}\n"
+        "function holds() {\n"
+        "  function hidden() {\n"
+        "    function a() { let count = 1; return count; }\n"
+        "    count = 2;\n"
+        "  }\n"
+        "}\n";
+    const auto writes = [&](std::string_view name) {
+        const auto* info =
+            analyze(Language::JavaScript, ".js", src, std::string(name));
+        return info == nullptr
+                   ? ~0u
+                   : info->categories &
+                         (side_effect::kGlobalWrite | side_effect::kParamWrite);
+    };
+    EXPECT_EQ(writes("hides"), side_effect::kGlobalWrite);
+    EXPECT_EQ(writes("hidden"), side_effect::kGlobalWrite);
+    EXPECT_EQ(writes("outer"), side_effect::kParamWrite);
+    EXPECT_EQ(writes("middle"), side_effect::kParamWrite);
+}
+
+TEST_F(SideEffectExtraction, AClosureThatReturnsAnErrorIsNotItsFunction) {
+    const auto* info = analyze(Language::Go, ".go",
+                               "package p\nfunc register() {\n"
+                               "\tcb := func() error { return nil }\n"
+                               "\t_ = cb\n}\n",
+                               "register");
+    ASSERT_NE(info, nullptr);
+    EXPECT_FALSE(info->error_handling.returns_error);
+}
+
 TEST_F(SideEffectExtraction, NestedGeneratorHasItsOwnEffects) {
     const auto* gen = analyze(Language::JavaScript, ".js",
                               "function outer() {\n"
