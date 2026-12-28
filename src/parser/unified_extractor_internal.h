@@ -36,6 +36,18 @@ inline TSNode field(TSNode node, const char* name) {
         node, name, static_cast<uint32_t>(std::strlen(name)));
 }
 
+/// The declarator inside a C/C++ one, or the null node. The grammar gives that
+/// of a reference (`T& f()`) no field name.
+inline TSNode inner_declarator(TSNode decl) {
+    TSNode inner = field(decl, "declarator");
+    if (ts_node_is_null(inner) &&
+        std::string_view(ts_node_type(decl)) == "reference_declarator" &&
+        ts_node_named_child_count(decl) > 0) {
+        inner = ts_node_named_child(decl, 0);
+    }
+    return inner;
+}
+
 /// Digs through pointer/reference declarator wrappers on a C/C++ function
 /// node's `declarator` field down to the name token: `void* f(size_t)` wraps
 /// the function_declarator in a pointer_declarator, and without peeling the
@@ -48,7 +60,7 @@ inline TSNode cpp_function_declarator_name(TSNode fn_node) {
         std::string_view dt(ts_node_type(decl));
         if (dt != "pointer_declarator" && dt != "reference_declarator")
             break;
-        decl = field(decl, "declarator");
+        decl = inner_declarator(decl);
     }
     if (ts_node_is_null(decl)) return decl;
     TSNode inner = field(decl, "declarator");

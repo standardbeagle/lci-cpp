@@ -688,6 +688,21 @@ TEST_F(AnswerCompletenessTest, BrowseCountsTheDeclarationsWithoutABody) {
         browse({{"file", "a.go"}}).contains("declarations_without_body"));
 }
 
+TEST_F(AnswerCompletenessTest, CppReferencesHaveNamesAndTypes) {
+    write("a.cc",
+          "struct Log {\n  void Open() {}\n"
+          "  const int& Count() const { return n; }\n  int n;\n};\n"
+          "Log& Shared() { static Log log; return log; }\n"
+          "void Use() { Log& log = Shared(); log.Open(); }\n");
+    write("b.cc", "struct Store {\n  void Open() {}\n};\n");
+    index();
+    const auto listed = names(browse({{"file", "a.cc"}}));
+    EXPECT_TRUE(listed.contains("Count"));
+    EXPECT_TRUE(listed.contains("Shared"));
+    EXPECT_EQ(callees("Use"),
+              (std::set<std::string>{"a.cc:Open", "a.cc:Shared"}));
+}
+
 // A file too big for the indexer's parser is not parsed per request either.
 TEST_F(AnswerCompletenessTest, BrowseParsesNoFileTheIndexerRefused) {
     write("small.h", "int Find(int);\n");

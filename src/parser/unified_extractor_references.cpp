@@ -11,6 +11,8 @@
 
 #include <lci/core/callers_report.h>
 
+#include "unified_extractor_internal.h"
+
 namespace lci::parser {
 
 namespace {
@@ -199,8 +201,7 @@ void UnifiedExtractor::process_reference_node(TSNode node,
                     if (dt == "init_declarator" || dt == "pointer_declarator" ||
                         dt == "reference_declarator" ||
                         dt == "array_declarator") {
-                        dcl = ts_node_child_by_field_name(
-                            dcl, "declarator", static_cast<uint32_t>(10));
+                        dcl = inner_declarator(dcl);
                     } else {
                         break;
                     }
