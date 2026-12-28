@@ -190,6 +190,23 @@ std::unique_ptr<Client> await_index(std::unique_ptr<Client> client,
 
 }  // namespace
 
+std::unique_ptr<Client> find_server_for_root(const std::string& root,
+                                             std::string& address,
+                                             std::string& neighbour) {
+    address = get_socket_path_for_root(root);
+    auto client = std::make_unique<Client>(address);
+    std::string ping_err;
+    const auto ping = client->ping(ping_err);
+    if (ping && serves_root(ping->root, root)) return client;
+    if (ping) neighbour = ping->root;
+    // This root's server can sit on a different address (the root's string
+    // resolved differently at its spawn: symlinks, trailing slashes), and the
+    // instance registry records the address each server actually bound.
+    address = registered_address_for_root(root);
+    if (address.empty()) return nullptr;
+    return std::make_unique<Client>(address);
+}
+
 std::unique_ptr<Client> ensure_server_running(const Config& cfg,
                                               const GlobalFlags& flags,
                                               std::string& error,
@@ -374,7 +391,7 @@ int run_server(const GlobalFlags& flags, bool daemon, bool foreground) {
                       << "); use 'lci shutdown"
                       << (serves_root(served, cfg.project.root)
                               ? std::string()
-                              : " -r " + served)
+                              : " -r \"" + served + '"')
                       << "' to stop it first\n";
             return 1;
         }
@@ -514,28 +531,18 @@ int run_shutdown(const GlobalFlags& flags, bool force) {
         return 1;
     }
 
-    std::string socket_path = get_socket_path_for_root(cfg.project.root);
-    Client client(socket_path);
-
-    std::string ping_err;
-    const auto ping = client.ping(ping_err);
-    if (!ping || !serves_root(ping->root, cfg.project.root)) {
-        // Nothing answers on the address derived from the root, or another
-        // root's server does, which must not be stopped. This root's server
-        // can sit on a different address (root string resolved differently at
-        // its spawn: symlinks, trailing slashes), and the instance registry
-        // records the address each server actually bound.
-        socket_path = registered_address_for_root(cfg.project.root);
-        if (socket_path.empty()) {
-            std::cerr << "Error: no server is running for root: "
-                      << cfg.project.root << "\n";
-            if (ping) {
-                std::cerr << "The server on this root's address serves "
-                          << ping->root << " and was left running\n";
-            }
-            return 1;
+    std::string socket_path;
+    std::string neighbour;
+    const auto client =
+        find_server_for_root(cfg.project.root, socket_path, neighbour);
+    if (!client) {
+        std::cerr << "Error: no server is running for root: "
+                  << cfg.project.root << "\n";
+        if (!neighbour.empty()) {
+            std::cerr << "The server on this root's address serves "
+                      << neighbour << " and was left running\n";
         }
-        client = Client(socket_path);
+        return 1;
     }
 
     std::printf("Shutting down server for root: %s\n",
@@ -544,7 +551,7 @@ int run_shutdown(const GlobalFlags& flags, bool force) {
     const ServerInstance target =
         registered_instance(instance_registry_dir(), socket_path);
     std::string shutdown_err;
-    if (!client.shutdown(force, shutdown_err)) {
+    if (!client->shutdown(force, shutdown_err)) {
         std::cerr << "Error: failed to shutdown server: " << shutdown_err
                   << "\n";
         return 1;

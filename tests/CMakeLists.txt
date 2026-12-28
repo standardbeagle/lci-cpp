@@ -130,6 +130,29 @@ gtest_discover_tests(lci_tests
 )
 
 # ---------------------------------------------------------------------------
+# This file replaces operator new to count allocations. The static tcmalloc
+# defines operator new too, so with tcmalloc the file is a program of its own.
+# ---------------------------------------------------------------------------
+if(LCI_TCMALLOC_LIB)
+    add_executable(lci_allocation_tests list_symbols_scaling_test.cpp)
+    target_include_directories(lci_allocation_tests PRIVATE
+        "${CMAKE_CURRENT_SOURCE_DIR}/helpers"
+    )
+    target_link_libraries(lci_allocation_tests PRIVATE
+        lci_lib
+        GTest::gtest_main
+    )
+    gtest_discover_tests(lci_allocation_tests
+        DISCOVERY_TIMEOUT ${LCI_TEST_DISCOVERY_TIMEOUT}
+        PROPERTIES
+            LABELS "unit"
+            TIMEOUT ${LCI_TEST_TIMEOUT_SECONDS}
+    )
+else()
+    target_sources(lci_tests PRIVATE list_symbols_scaling_test.cpp)
+endif()
+
+# ---------------------------------------------------------------------------
 # Test helpers infrastructure tests
 # ---------------------------------------------------------------------------
 add_executable(lci_helpers_tests
@@ -448,7 +471,7 @@ endif()
 # Project warning flags applied per-test-target (matches src/CMakeLists.txt
 # rationale: keep -Werror out of FetchContent vendored libs). Fuzz targets get
 # the warning flags inside lci_add_fuzz_target above.
-foreach(_t IN ITEMS lci_tests lci_helpers_tests lci_integration_tests lci_benchmarks)
+foreach(_t IN ITEMS lci_tests lci_allocation_tests lci_helpers_tests lci_integration_tests lci_benchmarks)
     if(TARGET ${_t})
         target_compile_options(${_t} PRIVATE ${LCI_WARNING_FLAGS})
     endif()
