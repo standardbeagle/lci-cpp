@@ -551,6 +551,8 @@ void IndexServer::handle_browse_file(const httplib::Request& req,
     std::vector<std::string> ambiguous_paths;
     size_t ambiguous_total = 0;
     if (!found && !file_str.empty()) {
+        // The index holds every path with '/', on Windows too.
+        std::replace(file_str.begin(), file_str.end(), '\\', '/');
         const std::string& root = indexer_->config().project.root;
         std::vector<FileCandidate> candidates;
         for (auto fid : indexer_->get_all_file_ids()) {

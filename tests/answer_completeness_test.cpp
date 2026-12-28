@@ -707,6 +707,7 @@ TEST_F(AnswerCompletenessTest, CppReferencesHaveNamesAndTypes) {
 TEST_F(AnswerCompletenessTest, BrowseParsesNoFileTheIndexerRefused) {
     write("small.h", "int Find(int);\n");
     write("big.h", "int Find(int);\n" + std::string(4096, '\n'));
+    write("big.json", "{}\n" + std::string(4096, '\n'));
     config_.index.max_parse_file_size = 1024;
     index();
     EXPECT_EQ(browse({{"file", "small.h"}}).value("declarations_without_body", 0),
@@ -716,6 +717,8 @@ TEST_F(AnswerCompletenessTest, BrowseParsesNoFileTheIndexerRefused) {
     // No symbols listed is not "no symbols".
     EXPECT_EQ(big.value("symbols_unknown", ""), "oversize");
     EXPECT_FALSE(browse({{"file", "small.h"}}).contains("symbols_unknown"));
+    EXPECT_EQ(browse({{"file", "big.json"}}).value("symbols_unknown", ""),
+              "unsupported_grammar");
 }
 
 TEST_F(AnswerCompletenessTest, BrowseTakesTheWholePathAtItsWord) {
@@ -735,6 +738,18 @@ TEST_F(AnswerCompletenessTest, BrowseTakesTheWholePathAtItsWord) {
     const std::string missing =
         browse({{"file", "obj/none.py"}}).value("reason", "");
     EXPECT_NE(missing.find("file not found"), std::string::npos) << missing;
+
+    EXPECT_EQ(names(browse({{"file", ".\\tests\\conftest.py"}})),
+              std::set<std::string>{"app"});
+    // Whether a file outside the project exists is not told.
+    const auto outside = root_.parent_path() / (root_.filename().string() + ".x");
+    std::ofstream(outside) << "x";
+    for (const std::string& asked :
+         {outside.generic_string(), "../" + outside.filename().string()}) {
+        const std::string said = browse({{"file", asked}}).value("reason", "");
+        EXPECT_NE(said.find("file not found"), std::string::npos) << said;
+    }
+    std::filesystem::remove(outside);
 }
 
 TEST_F(AnswerCompletenessTest, BrowseSaysWhatTheParserCouldNotRead) {
@@ -761,13 +776,17 @@ TEST_F(AnswerCompletenessTest, ATypeOfAnotherHasItsOwnName) {
           "typedef const char* const_iterator;\n"
           "typedef int (*Compare)(Edge* a, Edge* b);\n"
           "typedef struct { int x; } Point, *PointPtr;\n"
-          "typedef unsigned long long uint64_t;\n");
+          "typedef unsigned long long uint64_t;\n"
+          "typedef int (/* how */ *Order)(Edge* a);\n"
+          "typedef int (__stdcall *Callback)(int);\n"
+          "typedef int OldInt [[deprecated]];\n");
     index();
     EXPECT_EQ(names(browse({{"file", "a.go"}})),
               (std::set<std::string>{"Key", "Keys"}));
     EXPECT_EQ(names(browse({{"file", "a.h"}, {"kind", "type"}})),
               (std::set<std::string>{"Edge", "EdgePtr", "const_iterator", "Compare",
-                                     "Point", "PointPtr", "uint64_t"}));
+                                     "Point", "PointPtr", "uint64_t", "Order",
+                                     "Callback", "OldInt"}));
 }
 
 TEST_F(AnswerCompletenessTest, AMemberDoesNotStandBeforeTheNameItself) {

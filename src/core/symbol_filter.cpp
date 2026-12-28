@@ -108,10 +108,14 @@ bool is_the_path(std::string_view path, std::string_view root,
 }
 
 std::string why_not_indexed(const std::string& root, const std::string& asked) {
+    namespace fs = std::filesystem;
+    // Nothing is said about files outside the project.
+    const fs::path base = fs::path(root).lexically_normal();
+    const fs::path full = (base / asked).lexically_normal();
+    const fs::path inside = full.lexically_relative(base);
     std::error_code ec;
-    if (!asked.empty() &&
-        std::filesystem::is_regular_file(std::filesystem::path(root) / asked,
-                                         ec)) {
+    if (!inside.empty() && *inside.begin() != ".." &&
+        fs::is_regular_file(full, ec)) {
         return "file not in the index: " + asked +
                " exists, but the index leaves it out (`lci list --left-out` "
                "says why); read the file itself";

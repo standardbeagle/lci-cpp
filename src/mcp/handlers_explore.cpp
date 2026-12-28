@@ -790,6 +790,8 @@ ToolResult handle_browse_file(const nlohmann::json& params,
     }
 
     if (!found && !file_pattern.empty()) {
+        // The index holds every path with '/', on Windows too.
+        std::replace(file_pattern.begin(), file_pattern.end(), '\\', '/');
         const std::string& proj_root = indexer.config().project.root;
         auto file_ids = indexer.get_all_file_ids();
         // Collect EVERY match: get_all_file_ids() has no stable order, so the

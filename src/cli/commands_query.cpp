@@ -822,8 +822,8 @@ int run_browse(const GlobalFlags& flags, const std::string& file_path,
     if (result->contains("ambiguous")) {
         const auto& paths = (*result)["ambiguous"];
         const int total = result->value("ambiguous_total", 0);
-        std::printf("%d files end in this path; this is the first. Give the "
-                    "path from the root for another:\n",
+        std::printf("%d files end in this path; this is the first. Give "
+                    "more of the path for another:\n",
                     total);
         for (const auto& path : paths)
             std::printf("  %s\n", path.get<std::string>().c_str());

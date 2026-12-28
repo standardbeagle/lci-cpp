@@ -248,6 +248,13 @@ std::string_view refused_by_parser(const MasterIndex& index,
     return {};
 }
 
+/// A Svelte file is read by the grammar of its script.
+bool has_grammar(std::string_view extension) {
+    parser::Language language{};
+    return extension == ".svelte" ||
+           parser::language_from_extension(extension, language);
+}
+
 bool declares_without_body(parser::Language language) {
     return language == parser::Language::Cpp ||
            language == parser::Language::C ||
@@ -324,11 +331,16 @@ FileGaps find_text_gaps(std::string_view content, std::string_view extension) {
 }
 
 FileGaps find_file_gaps(const MasterIndex& index, FileID file_id) {
-    const FileText text(index, file_id);
+    const std::string extension = extension_of(index, file_id);
     FileGaps gaps;
-    gaps.symbols_unknown = refused_by_parser(index, text.view());
-    if (gaps.symbols_unknown.empty())
-        gaps = find_text_gaps(text.view(), extension_of(index, file_id));
+    if (!has_grammar(extension)) {
+        gaps.symbols_unknown = to_string(ParseSkipReason::UnsupportedGrammar);
+    } else {
+        const FileText text(index, file_id);
+        gaps.symbols_unknown = refused_by_parser(index, text.view());
+        if (gaps.symbols_unknown.empty())
+            gaps = find_text_gaps(text.view(), extension);
+    }
     if (!index.ref_tracker().pin()->get_file_enhanced_symbols(file_id).empty())
         gaps.symbols_unknown = {};
     return gaps;
