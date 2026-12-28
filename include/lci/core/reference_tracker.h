@@ -740,6 +740,11 @@ class ReferenceTracker {
     /// safe even after the explicit pin leaves scope.
     std::shared_ptr<const Snapshot> pin() const { return load_snapshot(); }
 
+    /// Function literals without a name in `outer`, in order of place, but not
+    /// those in a named function inside it. Their calls are calls of `outer`.
+    static std::vector<SymbolID> unnamed_functions_in(
+        const Snapshot& s, const EnhancedSymbol& outer);
+
   private:
     AtomicSharedPtr<const Snapshot> snapshot_;
     mutable std::mutex write_mu_;
@@ -832,11 +837,6 @@ class ReferenceTracker {
 
     std::vector<SymbolID> get_symbols_by_ref_type(
         SymbolID symbol_id, bool incoming, ReferenceType ref_type) const;
-
-    /// Function literals without a name in `outer`, in order of place, but not
-    /// those in a named function inside it. Their calls are calls of `outer`.
-    static std::vector<SymbolID> unnamed_functions_in(
-        const Snapshot& s, const EnhancedSymbol& outer);
 
     FunctionTreeNode build_tree_node(
         const Snapshot& s, SymbolID symbol_id, int depth, int max_depth,

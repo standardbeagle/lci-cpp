@@ -389,9 +389,15 @@ void UnifiedExtractor::visit_node(TSNode node) {
         // once more on its own when the outermost is done.
         if (side_effects_) {
             if (se_func_depth_ == 0) {
-                begin_side_effects(node, node_type, /*nested=*/false);
-            } else if (!extract_function_name(node, node_type).empty()) {
-                nested_functions_.push_back(node);
+                begin_side_effects(node, node_type, /*enclosing_frame=*/-1);
+            } else {
+                if (!extract_function_name(node, node_type).empty()) {
+                    nested_functions_.push_back(
+                        {node, side_effects_->current_frame()});
+                }
+                side_effects_->inner_function_begins();
+                register_function_signature(node, node_type);
+                side_effects_->inner_signature_ends();
             }
             ++se_func_depth_;
         }
@@ -499,6 +505,8 @@ void UnifiedExtractor::visit_node(TSNode node) {
         if (--se_func_depth_ == 0) {
             side_effects_->end_function();
             analyze_nested_functions();
+        } else {
+            side_effects_->inner_function_ends();
         }
     }
 
@@ -626,7 +634,8 @@ std::string_view UnifiedExtractor::extract_function_name(
     }
 
     // Arrow functions assigned to variables
-    if (node_type == "arrow_function" || node_type == "function_expression") {
+    if (node_type == "arrow_function" || node_type == "function_expression" ||
+        node_type == "generator_function") {
         TSNode parent = ts_node_parent(node);
         if (!ts_node_is_null(parent) &&
             get_node_type(parent) == "variable_declarator") {

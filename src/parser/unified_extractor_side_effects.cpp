@@ -541,23 +541,23 @@ void UnifiedExtractor::process_side_effect_node(
 
 void UnifiedExtractor::begin_side_effects(TSNode node,
                                           std::string_view node_type,
-                                          bool nested) {
+                                          int enclosing_frame) {
     const TSPoint start = function_start(node);
     side_effects_->begin_function(
         extract_function_name(node, node_type), path_,
         static_cast<int>(start.row) + 1,
         static_cast<int>(ts_node_end_point(node).row) + 1,
-        static_cast<int>(start.column) + 1, nested);
+        static_cast<int>(start.column) + 1, enclosing_frame);
     register_function_signature(node, node_type);
 }
 
 // Without a result of its own a nested function was judged by the names of its
 // callees alone: `def error(): raise AppError()` inside a test read as pure.
 void UnifiedExtractor::analyze_nested_functions() {
-    const std::vector<TSNode> nested = std::move(nested_functions_);
+    const auto nested = std::move(nested_functions_);
     nested_functions_.clear();
-    for (TSNode node : nested) {
-        begin_side_effects(node, get_node_type(node), /*nested=*/true);
+    for (const auto& [node, frame] : nested) {
+        begin_side_effects(node, get_node_type(node), frame);
         ++se_func_depth_;
         const uint32_t count = ts_node_child_count(node);
         for (uint32_t i = 0; i < count; ++i) {

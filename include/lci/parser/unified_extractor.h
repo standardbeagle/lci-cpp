@@ -4,6 +4,7 @@
 #include <memory>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include <absl/container/flat_hash_map.h>
@@ -364,7 +365,7 @@ class UnifiedExtractor {
     // --- Side effect tracking (in unified_extractor_side_effects.cpp) ---
     void process_side_effect_node(TSNode node, std::string_view node_type);
     void begin_side_effects(TSNode node, std::string_view node_type,
-                            bool nested);
+                            int enclosing_frame);
     void analyze_nested_functions();
     void walk_side_effects(TSNode node, int depth);
 
@@ -459,9 +460,10 @@ class UnifiedExtractor {
     // nesting so effects in nested functions/closures are conservatively
     // attributed to the enclosing top-level function (the analyzer holds one
     // function context at a time); nested_functions_ are those with a name,
-    // which get a result of their own afterwards.
+    // which get a result of their own afterwards, each with the analyzer's
+    // frame of names around it.
     SideEffectAnalyzer* side_effects_{};
-    std::vector<TSNode> nested_functions_;
+    std::vector<std::pair<TSNode, int>> nested_functions_;
     int se_func_depth_{};
     // Depth of enclosing cleanup-guard scopes (defer/finally/ensure/using/
     // with); >0 means calls here carry guarded release/acquire credit.

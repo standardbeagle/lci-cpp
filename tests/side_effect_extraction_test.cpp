@@ -2778,6 +2778,58 @@ TEST_F(SideEffectExtraction, NestedWriteIsToTheEnclosingFunction) {
     EXPECT_EQ(findings, 1u);
 }
 
+// Only the functions around a nested one lend it their names: not a sibling,
+// not a block of its own, and all of them, not just the outermost.
+TEST_F(SideEffectExtraction, NestedWriteKnowsOnlyTheFunctionsAroundIt) {
+    constexpr std::string_view src =
+        "let count = 0;\n"
+        "function outer() {\n"
+        "  function a() { let count = 1; return count; }\n"
+        "  function b() { count = 2; }\n"
+        "  function own(c) { count = 1; if (c) { let count = 2; } }\n"
+        "  function middle(p) {\n"
+        "    function inner() { p = 1; }\n"
+        "    return inner;\n"
+        "  }\n"
+        "}\n";
+    const auto writes = [&](std::string_view name) {
+        const auto* info =
+            analyze(Language::JavaScript, ".js", src, std::string(name));
+        return info == nullptr ? ~0u
+                               : info->categories & (side_effect::kGlobalWrite |
+                                                     side_effect::kClosureWrite);
+    };
+    EXPECT_EQ(writes("b"), side_effect::kGlobalWrite);
+    EXPECT_EQ(writes("own"), side_effect::kGlobalWrite);
+    EXPECT_EQ(writes("inner"), side_effect::kClosureWrite);
+}
+
+TEST_F(SideEffectExtraction, NestedGeneratorHasItsOwnEffects) {
+    const auto* gen = analyze(Language::JavaScript, ".js",
+                              "function outer() {\n"
+                              "  const gen = function*() { throw new Error(); };\n"
+                              "  return gen;\n"
+                              "}\n",
+                              "gen");
+    ASSERT_NE(gen, nullptr);
+    EXPECT_TRUE(gen->categories & side_effect::kThrow);
+}
+
+TEST_F(SideEffectExtraction, NestedFunctionCountsItsCatches) {
+    const auto* inner = analyze(Language::Python, ".py",
+                                "def outer():\n"
+                                "    def inner():\n"
+                                "        try:\n"
+                                "            raise ValueError()\n"
+                                "        except ValueError:\n"
+                                "            handle()\n"
+                                "    inner()\n",
+                                "inner");
+    ASSERT_NE(inner, nullptr);
+    EXPECT_EQ(inner->error_handling.throw_count, 1);
+    EXPECT_EQ(inner->error_handling.catch_count, 1);
+}
+
 TEST_F(SideEffectExtraction, ArrowFunctionIsPlacedWhereItsSymbolIs) {
     const auto* info = analyze(Language::TypeScript, ".ts",
                                "const check = (n: number): void => {\n"

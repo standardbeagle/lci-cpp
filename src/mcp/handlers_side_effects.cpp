@@ -727,9 +727,9 @@ ToolResult side_effect_summary(SideEffectAnalyzer& analyzer,
 
     for (const auto& [key, info] : analyzer.results()) {
         ++total;
-        if (!info.unknown_calls.empty()) ++with_unknown_calls;
         if (info.is_pure) {
             ++pure_count;
+            if (!info.unknown_calls.empty()) ++with_unknown_calls;
         } else {
             ++impure_count;
         }

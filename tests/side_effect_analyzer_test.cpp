@@ -785,6 +785,7 @@ TEST(TransitivePropagation, APureFunctionNamesTheCallsItCannotKnow) {
              "func trims(s string) string { return text.Reverse(s) }\n"
              "func outer(s string) string { return trims(s) }\n"
              "func loop(s string) string { trims(s); return loop(s) }\n"
+             "func makes() func() { return func() { text.Reverse(s) } }\n"
              "func fIO() { println(1); text.Reverse(s) }\n";
     }
     Config config;
@@ -794,9 +795,11 @@ TEST(TransitivePropagation, APureFunctionNamesTheCallsItCannotKnow) {
     SideEffectAnalyzer analyzer("generic");
     analyzer.populate_from_index(indexer);
     analyzer.propagate_transitive(indexer);
+    analyzer.propagate_transitive(indexer);  // a second run adds nothing
 
     auto snap = indexer.ref_tracker().pin();
     const std::map<std::string, std::vector<std::string>> expected = {
+        {"makes", {"Reverse"}},
         {"one", {}},          {"two", {}},           {"trims", {"Reverse"}},
         {"outer", {"trims"}}, {"loop", {"trims"}}, {"fIO", {}}};
     for (const auto& [name, unknown] : expected) {
