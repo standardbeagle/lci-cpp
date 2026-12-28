@@ -211,6 +211,7 @@ int run_debug_memprofile(const GlobalFlags& flags,
     // 79-109 MB "reference-res delta" at next.js scale.
     trigram_index.set_bulk_indexing(false);
     symbol_location_index.set_bulk_indexing(false);
+    postings_index.fold_staged();
     postings_index.set_bulk_indexing(false);
     const long rss_after_publish_kb = read_rss_kb();
 

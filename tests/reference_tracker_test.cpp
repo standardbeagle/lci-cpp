@@ -3,6 +3,9 @@
 #include <lci/core/callers_report.h>
 #include <lci/core/reference_tracker.h>
 
+#include <algorithm>
+#include <map>
+#include <random>
 #include <string>
 #include <vector>
 
@@ -984,6 +987,66 @@ TEST(PostingsIndexTest, ReindexWithoutRemoveDoesNotDuplicate) {
     EXPECT_TRUE(files.empty());  // old token gone with the re-index
     pi.find("gamma", true, files, offsets);
     EXPECT_EQ(files.size(), 1u);
+}
+
+// A generation is a shared base plus the files written since. After any run of
+// writes it must answer like an index built from the files as they are now.
+TEST(PostingsIndexTest, AnswersLikeAFreshIndexAfterManyWrites) {
+    std::mt19937 random(11);
+    const auto words = [&random] {
+        std::string text;
+        for (int i = 0; i < 6; ++i) {
+            text += "word" + std::to_string(random() % 40) + " ";
+        }
+        return text;
+    };
+    PostingsIndex written;
+    std::map<FileID, std::string> now;
+    written.set_bulk_indexing(true);
+    for (FileID file = 1; file <= 200; ++file) {
+        written.index_file(file, now[file] = words());
+    }
+    written.set_bulk_indexing(false);
+
+    for (int step = 0; step < 300; ++step) {
+        const FileID file = 1 + random() % 220;
+        // Some of the writes go through a window, folded ahead or not.
+        const bool staged = random() % 2 == 0;
+        if (staged) written.set_bulk_indexing(true);
+        if (random() % 3 == 0) {
+            written.remove_file(file);
+            now.erase(file);
+        } else {
+            written.index_file(file, now[file] = words());
+        }
+        if (staged) {
+            if (random() % 2 == 0) written.fold_staged();
+            written.set_bulk_indexing(false);
+        }
+        if (step % 10 != 0) continue;
+
+        PostingsIndex fresh;
+        for (const auto& [id, text] : now) fresh.index_file(id, text);
+        ASSERT_EQ(written.file_count(), fresh.file_count());
+        ASSERT_EQ(written.token_count(), fresh.token_count());
+        for (int word = 0; word < 40; ++word) {
+            const std::string token = "word" + std::to_string(word);
+            std::vector<FileID> files;
+            std::vector<FileID> expected;
+            absl::flat_hash_map<FileID, int> offsets;
+            absl::flat_hash_map<FileID, int> expected_offsets;
+            written.find(token, true, files, offsets);
+            fresh.find(token, true, expected, expected_offsets);
+            std::sort(files.begin(), files.end());
+            std::sort(expected.begin(), expected.end());
+            ASSERT_EQ(files, expected) << token << " at step " << step;
+            ASSERT_EQ(offsets, expected_offsets);
+            ASSERT_EQ(written.narrow("(" + token + ")").possible,
+                      fresh.narrow("(" + token + ")").possible);
+            ASSERT_EQ(written.narrow(token).possible,
+                      fresh.narrow(token).possible);
+        }
+    }
 }
 
 TEST(PostingsIndexTest, OverlongTokenDropMarksFilePartial) {
@@ -2466,6 +2529,53 @@ Reference make_foreign_call(const char* name, int line) {
     Reference r = make_call(1, name, line);
     r.foreign_receiver = true;
     return r;
+}
+
+// What one save does not touch stays shared with the generation before it.
+TEST(ReferenceTrackerTest, OneFileWrittenLeavesTheRestShared) {
+    ReferenceTracker rt;
+    constexpr FileID kFiles = 500;
+    const auto write = [&rt](FileID file, int line) {
+        const std::string name = "Fn" + std::to_string(file);
+        const std::string callee =
+            "Fn" + std::to_string(file == kFiles ? 1 : file + 1);
+        rt.process_file(
+            file, "f" + std::to_string(file) + ".go",
+            std::vector<Symbol>{
+                make_sym(name, SymbolType::Function, file, line, line + 9)},
+            std::vector<Reference>{make_call(file, callee.c_str(), line + 2)},
+            {});
+    };
+    rt.set_bulk_indexing(true);
+    for (FileID file = 1; file <= kFiles; ++file) write(file, 1);
+    rt.set_bulk_indexing(false);
+    rt.process_all_references();
+    const auto before = rt.pin();
+
+    rt.remove_file(7);
+    write(7, 20);
+    rt.process_all_references();
+    const auto after = rt.pin();
+
+    ASSERT_EQ(after->live_ref_count(), before->live_ref_count());
+    EXPECT_EQ(after->incoming_refs.size(), before->incoming_refs.size());
+    // The file, and the one whose call was bound anew to its function.
+    const auto [ref_files, shared_files] =
+        after->refs_by_file.chunks_shared_with(before->refs_by_file);
+    EXPECT_GE(shared_files + 4, ref_files);
+    const auto [edges, shared_edges] =
+        after->incoming_refs.chunks_shared_with(before->incoming_refs);
+    EXPECT_GE(shared_edges + 4, edges);
+
+    // Symbol ids go on after a clear, and the lists with them.
+    rt.set_bulk_indexing(true);
+    rt.clear();
+    for (FileID file = 1; file <= kFiles; ++file) write(file, 1);
+    rt.set_bulk_indexing(false);
+    rt.process_all_references();
+    const auto anew = rt.pin();
+    EXPECT_EQ(anew->incoming_refs.size(), before->incoming_refs.size());
+    EXPECT_EQ(anew->outgoing_refs.size(), before->outgoing_refs.size());
 }
 
 TEST(ReferenceTrackerTest, IncrementalReparseKeepsOtherFilesImportBindings) {
