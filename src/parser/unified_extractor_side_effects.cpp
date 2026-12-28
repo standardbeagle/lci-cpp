@@ -76,6 +76,21 @@ void UnifiedExtractor::record_lvalue_write(TSNode lvalue, int line, int column) 
     }
 }
 
+std::vector<std::string_view> UnifiedExtractor::name_fields(
+    TSNode node) const {
+    std::vector<std::string_view> names;
+    const uint32_t count = ts_node_child_count(node);
+    for (uint32_t i = 0; i < count; ++i) {
+        const char* field_name = ts_node_field_name_for_child(node, i);
+        TSNode child = ts_node_child(node, i);
+        if (field_name != nullptr && std::string_view(field_name) == "name" &&
+            ts_node_is_named(child)) {
+            names.push_back(node_text(child));
+        }
+    }
+    return names;
+}
+
 void UnifiedExtractor::register_function_signature(TSNode node,
                                                    std::string_view node_type) {
     if (!side_effects_) return;
@@ -105,6 +120,17 @@ void UnifiedExtractor::register_function_signature(TSNode node,
             std::string_view rt = node_text(result);
             if (rt.find("error") != std::string_view::npos) {
                 side_effects_->record_error_return();
+            }
+            // `(n int, err error)`: these are variables of the function.
+            const uint32_t results = ts_node_named_child_count(result);
+            for (uint32_t i = 0; i < results; ++i) {
+                TSNode decl = ts_node_named_child(result, i);
+                if (get_node_type(decl) != "parameter_declaration") continue;
+                for (std::string_view name : name_fields(decl)) {
+                    side_effects_->add_local_variable(
+                        name,
+                        static_cast<int>(ts_node_start_point(decl).row) + 1);
+                }
             }
         }
     }
@@ -149,11 +175,15 @@ void UnifiedExtractor::register_function_signature(TSNode node,
         // Skip punctuation-ish nodes that slipped into named children.
         if (t == "comment") continue;
 
+        // Go declares several in one: `a, b int`.
+        if (const auto names = name_fields(param); !names.empty()) {
+            for (std::string_view name : names) {
+                side_effects_->add_parameter(name, index++);
+            }
+            continue;
+        }
         std::string_view pname;
-        TSNode name = field(param, "name");
-        if (!ts_node_is_null(name)) {
-            pname = node_text(name);
-        } else if (is_identifier_type(t)) {
+        if (is_identifier_type(t)) {
             pname = node_text(param);
         } else {
             // Pattern / typed parameter: first identifier-shaped descendant.

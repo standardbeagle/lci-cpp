@@ -19,6 +19,7 @@
 #include <lci/analysis/error_handling_analyzer.h>
 #include <tree_sitter/api.h>
 
+#include <map>
 #include <string>
 #include <string_view>
 
@@ -2881,6 +2882,40 @@ TEST_F(SideEffectExtraction, AFunctionLiteralHasItsOwnEffects) {
     EXPECT_EQ(throws(3, 24), 1);
     EXPECT_EQ(throws(4, 9), 1);
     EXPECT_EQ(throws(6, 11), 0);
+}
+
+TEST_F(SideEffectExtraction, ALiteralWritesNoGlobalWhenItsFunctionOwnsTheName) {
+    analyze(Language::Go, ".go",
+            "package p\n"
+            "func (s *S) m(a, b *T) (n int, err error) {\n"
+            "\tb.x = 1; n = 2\n"
+            "\tfunc() { s.n++ }()\n"
+            "\tfunc() { b.x = 2 }()\n"
+            "\tfunc() { err = nil }()\n"
+            "\tfunc() { global = 1 }()\n"
+            "\treturn\n"
+            "}\n",
+            "m");
+    constexpr uint32_t kWrites = side_effect::kGlobalWrite |
+                                 side_effect::kClosureWrite |
+                                 side_effect::kParamWrite |
+                                 side_effect::kReceiverWrite;
+    std::map<int, uint32_t> writes;
+    for (const auto& [key, info] : analyzer_->results()) {
+        writes[info.start_line] = info.categories & kWrites;
+    }
+    const std::map<int, uint32_t> expected = {
+        {2, side_effect::kReceiverWrite | side_effect::kParamWrite |
+                side_effect::kGlobalWrite},
+        {4, side_effect::kClosureWrite},
+        {5, side_effect::kClosureWrite},
+        {6, side_effect::kClosureWrite},
+        {7, side_effect::kGlobalWrite}};
+    EXPECT_EQ(writes, expected);
+    const auto* m = analyzer_->results().find("test.go", 2, 1);
+    ASSERT_NE(m, nullptr);
+    ASSERT_EQ(m->global_writes.size(), 1u);
+    EXPECT_EQ(m->global_writes[0].global_name, "global");
 }
 
 TEST_F(SideEffectExtraction, ACallbackThatIsNoSymbolHasNoRecord) {

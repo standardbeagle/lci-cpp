@@ -388,6 +388,8 @@ void SideEffectAnalyzer::add_parameter(std::string_view name, int index) {
 void SideEffectAnalyzer::set_receiver(std::string_view name,
                                       std::string_view receiver_type) {
     if (!current_func_ || in_inner_signature_) return;
+    // For the functions written inside this one.
+    declare_in_frame(strip_ref_ptr_sigils(name), /*is_parameter=*/false);
     current_func_->receiver_name = std::string(name);
     current_func_->receiver_type = std::string(receiver_type);
 }

@@ -378,6 +378,8 @@ class UnifiedExtractor {
     SideEffectArm enter_side_effect_arm(TSNode node,
                                         std::string_view node_type);
     void leave_side_effect_arm(const SideEffectArm& arm);
+    /// The names in the `name` fields of a declaration.
+    std::vector<std::string_view> name_fields(TSNode node) const;
     // Registers the current function's parameters (and Go/method receiver) with
     // the side-effect sink so end_function can tell a param write from a global
     // write. Called once on entry to the outermost tracked function.
