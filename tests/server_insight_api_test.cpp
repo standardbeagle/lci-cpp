@@ -270,8 +270,8 @@ TEST_F(InsightApiServerTest, StatusRoutesAreAllRegistered) {
 // The other direction: a route added to register_handlers alone would be
 // invisible to a client that reads `routes`.
 TEST(HttpRoutesTest, EveryRegisteredPostRouteIsAdvertised) {
-    const auto source = std::filesystem::path(__FILE__).parent_path()
-                            .parent_path() / "src" / "server" / "server.cpp";
+    const auto source = std::filesystem::path(LCI_TESTS_SOURCE_DIR).parent_path() /
+                        "src" / "server" / "server.cpp";
     std::ifstream in(source, std::ios::binary);
     ASSERT_TRUE(in.good()) << source;
     const std::string text{std::istreambuf_iterator<char>(in), {}};
