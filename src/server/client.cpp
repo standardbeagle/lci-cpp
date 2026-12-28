@@ -410,6 +410,9 @@ std::optional<nlohmann::json> Client::browse_file(
     if (req.locals) body["locals"] = true;
     if (req.show_imports) body["show_imports"] = true;
     if (req.show_stats) body["show_stats"] = true;
+    if (!req.if_content_hash.empty()) {
+        body["if_content_hash"] = req.if_content_hash;
+    }
 
     auto j = post_json("/browse-file", body, error);
     if (!j) return std::nullopt;
