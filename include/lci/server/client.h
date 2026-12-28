@@ -104,6 +104,10 @@ class Client {
     std::optional<nlohmann::json> browse_file(const BrowseFileRequest& req,
                                               std::string& error);
 
+    /// The code behind each target; see show_source.
+    std::optional<nlohmann::json> show(const std::vector<std::string>& targets,
+                                       int max_lines, std::string& error);
+
     /// mcp_dispatch result: no server accepted the connection, so the frame
     /// was not delivered.
     static constexpr int kMcpUnreachable = -1;

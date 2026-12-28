@@ -1533,6 +1533,19 @@ TEST_F(ServerAmbiguousBrowseTest, BasenamePicksSmallestPathAndListsTheRest) {
     EXPECT_FALSE(exact.contains("ambiguous")) << exact.dump();
 }
 
+TEST_F(ServerTest, ShowEndpoint) {
+    auto j = post("/show", {{"targets", {"Add", "NoSuchName"}}});
+    EXPECT_NE(j["text"].get<std::string>().find("func Add("),
+              std::string::npos)
+        << j;
+    EXPECT_EQ(j["not_found"], nlohmann::json({"NoSuchName"}));
+    for (const nlohmann::json& bad :
+         {nlohmann::json{{"targets", "Add"}}, nlohmann::json::object(),
+          nlohmann::json{{"targets", {"Add"}}, {"max_lines", 0}}}) {
+        EXPECT_TRUE(post("/show", bad).contains("error")) << bad;
+    }
+}
+
 TEST_F(ServerTest, BrowseFileWithStats) {
     auto j = post("/browse-file", {
         {"file", "main.go"},

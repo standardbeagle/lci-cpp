@@ -2,6 +2,7 @@
 #include <malloc.h>  // defines __GLIBC__ (via features.h) + mallopt
 #endif
 #include <lci/cli/commands.h>
+#include <lci/core/symbol_source.h>
 #include <lci/indexing/pipeline_scanner.h>
 #include <lci/version.h>
 
@@ -939,6 +940,32 @@ int main(int argc, char* argv[]) {
     insp_cmd->callback([&]() {
         std::exit(run_inspect(gflags, insp_name, insp_type, insp_file,
                               insp_include, insp_json));
+    });
+
+    // -- Show subcommand ------------------------------------------------------
+    auto* show_cmd = app.add_subcommand(
+        "show", "Print the whole code of functions and types, by name");
+
+    std::vector<std::string> show_targets;
+    show_cmd
+        ->add_option("target", show_targets,
+                     "Name, Type.Name, File.cs:Name or File.cs:120-180; "
+                     "several with commas or spaces")
+        ->required();
+
+    int show_max_lines = lci::kShowMaxLines;
+    show_cmd
+        ->add_option("--max-lines", show_max_lines,
+                     "Most lines for one target; a longer one answers with "
+                     "its head and an outline of the rest")
+        ->check(CLI::PositiveNumber)
+        ->capture_default_str();
+
+    bool show_json = false;
+    show_cmd->add_flag("-j,--json", show_json, "Output as JSON");
+
+    show_cmd->callback([&]() {
+        std::exit(run_show(gflags, show_targets, show_max_lines, show_json));
     });
 
     // -- Browse subcommand ----------------------------------------------------

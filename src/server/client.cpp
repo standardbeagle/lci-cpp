@@ -417,6 +417,13 @@ std::optional<nlohmann::json> Client::browse_file(
     return j;
 }
 
+std::optional<nlohmann::json> Client::show(
+    const std::vector<std::string>& targets, int max_lines,
+    std::string& error) {
+    return post_json("/show", {{"targets", targets}, {"max_lines", max_lines}},
+                     error);
+}
+
 void Client::set_timeout(std::chrono::milliseconds timeout) {
     timeout_ = timeout;
 }

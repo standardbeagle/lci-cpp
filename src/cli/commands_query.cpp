@@ -733,6 +733,30 @@ int run_inspect(const GlobalFlags& flags, const std::string& name,
     return 0;
 }
 
+// -- show command -------------------------------------------------------------
+
+int run_show(const GlobalFlags& flags, const std::vector<std::string>& targets,
+             int max_lines, bool json_output) {
+    Config cfg;
+    if (std::string err = load_config_with_overrides(flags, cfg); !err.empty()) {
+        std::cerr << "Error: " << err << "\n";
+        return 1;
+    }
+    std::string error;
+    auto client = ensure_server_running(cfg, flags, error);
+    auto shown = client ? client->show(targets, max_lines, error) : std::nullopt;
+    if (!shown) {
+        std::cerr << "Error: show failed: " << error << "\n";
+        return 1;
+    }
+    if (json_output) {
+        std::cout << shown->dump(2) << "\n";
+    } else {
+        std::cout << shown->at("text").get_ref<const std::string&>();
+    }
+    return shown->at("not_found").empty() ? 0 : 1;
+}
+
 // -- browse command -----------------------------------------------------------
 
 namespace {

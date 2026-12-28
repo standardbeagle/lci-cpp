@@ -53,6 +53,7 @@ caller mistakes (bad parameters) and genuine internal failures.
 | [`list_symbols`](#list_symbols) | JSON | Enumerate + filter symbols (the "ls" for code) |
 | [`inspect_symbol`](#inspect_symbol) | JSON | Deep inspect one symbol |
 | [`browse_file`](#browse_file) | JSON | Symbol outline for a file |
+| [`show`](#show) | text | Whole code of functions and types, by name or line range |
 | [`callers`](#callers) | JSON | Resolved call sites for a symbol |
 | [`index_stats`](#index_stats) | JSON | Index status + health |
 | [`debug_info`](#debug_info) | JSON | Deep diagnostics |
@@ -361,6 +362,39 @@ and `ambiguous_hint`.
 
 **Not applicable**: file not found (`found: false` + `hint`); index
 unavailable.
+
+---
+
+## show
+
+The code behind names, in place of reading the file: each target's doc comment,
+attributes and whole body, as plain text with the line numbers of the file.
+`lci show` and `POST /show` give the same text.
+
+| Param | Type | Default | Description |
+|-------|------|---------|-------------|
+| `targets` | string | — | Required. One or more, comma-separated; see below. |
+| `max_lines` | integer | 200 | Most lines for one target. |
+
+| Target | Answers with |
+|--------|--------------|
+| `Name`, `Type.Name`, `Type::Name` | every definition of the name (in that type) |
+| `path/File.cs:Name` | those in this file; the end of the path is enough |
+| `path/File.cs:120-180` | these lines, widened to the functions they touch |
+
+**Output**: per piece of code a header `path:first-last kind name`, then its
+lines, each as `number<tab>text`. Lines that start with `...` are notes, not
+code. Nothing is cut without one:
+
+- A definition over `max_lines` answers with its first quarter of `max_lines`,
+  an outline of the rest and the targets that show the next part and all of it.
+- Definitions of the same name that no longer fit are listed with their lines.
+- A function that a range touches and that does not fit is named with its lines.
+- A file that changed since it was indexed is marked, because the lines may no
+  longer be its code.
+
+**Errors**: missing `targets`; `max_lines` under 1; no target named anything.
+A target that names nothing beside others that do is explained in the text.
 
 ---
 

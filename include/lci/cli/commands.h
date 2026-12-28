@@ -334,6 +334,10 @@ int run_browse(const GlobalFlags& flags, const std::string& file_path,
                const std::string& sort, int max_results, bool show_locals,
                bool show_imports, bool show_stats, bool json_output);
 
+/// show subcommand. Returns 0 when every target named something.
+int run_show(const GlobalFlags& flags, const std::vector<std::string>& targets,
+             int max_lines, bool json_output);
+
 // -- context save/load --------------------------------------------------------
 
 /// Save a context manifest through the index server's MCP `context` tool.

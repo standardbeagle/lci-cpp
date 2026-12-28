@@ -1630,6 +1630,10 @@ void IndexServer::register_handlers() {
               [this](const httplib::Request& r, httplib::Response& s) {
                   handle_browse_file(r, s);
               });
+    svr_.Post("/show",
+              [this](const httplib::Request& r, httplib::Response& s) {
+                  handle_show(r, s);
+              });
 
     // Generic MCP bridge endpoint: `lci mcp` forwards each stdio JSON-RPC
     // frame here so every stdio client shares this server's warmed index
