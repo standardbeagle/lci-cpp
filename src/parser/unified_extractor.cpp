@@ -203,6 +203,7 @@ void UnifiedExtractor::reset() {
     imports_.clear();
     scopes_.clear();
     references_.clear();
+    declared_names_.clear();
     declarations_.clear();
     complexity_.clear();
     field_types_.clear();
@@ -280,6 +281,7 @@ void UnifiedExtractor::extract(TSTree* tree) {
 
     current_level_ = 1;
     visit_node(root);
+    keep_one_reference_per_site();
 
     // Cython recovery: cpdef/cdef functions produce ERROR nodes the tree walk
     // cannot turn into symbols. Detect Cython by the real path (ext_ has been
@@ -440,6 +442,7 @@ void UnifiedExtractor::visit_node(TSNode node) {
     process_declaration_node(node, node_type);
 
     // === REFERENCE EXTRACTION ===
+    note_declared_name(node, node_type);
     process_reference_node(node, node_type);
 
     // === TYPE RELATIONSHIP EXTRACTION ===

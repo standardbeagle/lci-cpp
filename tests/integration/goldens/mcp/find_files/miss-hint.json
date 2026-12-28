@@ -2,7 +2,7 @@
   "result": {
     "content": [
       {
-        "text": "{\"hint\":\"0 files matched 'zz'. Globs match the root-relative path; try a shorter name fragment (fuzzy matching) or search for content instead.\",\"pattern\":\"zz\",\"results\":[],\"total_matches\":0}",
+        "text": "{\"hint\":\"0 files matched 'zz'. Globs match the root-relative path; try a shorter name fragment (fuzzy matching) or search for content instead. Files that a rule keeps out of the index are not searched; `lci list --left-out` names them.\",\"pattern\":\"zz\",\"results\":[],\"total_matches\":0}",
         "type": "text"
       }
     ]

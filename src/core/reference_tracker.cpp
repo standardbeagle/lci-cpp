@@ -350,9 +350,8 @@ int ReferenceTracker::Snapshot::caller_count(SymbolID symbol_id) const {
     for (uint64_t rid : it->second) {
         const StoredRef* r = find_ref(rid);
         if (r == nullptr) continue;
-        // The extractor emits a self-reference at the definition line (the
-        // def name resolving to itself). It is not call traffic; everything
-        // else — including a recursive call on another line — counts.
+        // A symbol that names itself on its definition line has no caller
+        // there; a recursive call on another line counts.
         if (r->source_symbol == symbol_id && r->line == def_line) continue;
         ++n;
     }
@@ -1074,10 +1073,11 @@ std::vector<SymbolID> ReferenceTracker::get_caller_symbols(
 }
 
 FunctionTreeNode ReferenceTracker::build_function_tree(
-    SymbolID symbol_id, int max_depth) const {
+    SymbolID symbol_id, int max_depth,
+    const std::function<bool(const EnhancedSymbol&)>& leave_out) const {
     auto snap = load_snapshot();
-    absl::flat_hash_map<SymbolID, bool> visited;
-    return build_tree_node(*snap, symbol_id, 0, max_depth, visited);
+    absl::flat_hash_set<SymbolID> visited;
+    return build_tree_node(*snap, symbol_id, 0, max_depth, leave_out, visited);
 }
 
 // -- Statistics ---------------------------------------------------------------
@@ -1844,31 +1844,45 @@ std::vector<SymbolID> ReferenceTracker::get_symbols_by_ref_type(
 
 FunctionTreeNode ReferenceTracker::build_tree_node(
     const Snapshot& s, SymbolID symbol_id, int depth, int max_depth,
-    absl::flat_hash_map<SymbolID, bool>& visited) const {
+    const std::function<bool(const EnhancedSymbol&)>& leave_out,
+    absl::flat_hash_set<SymbolID>& visited) const {
 
     FunctionTreeNode node;
-    if (depth > max_depth || visited.contains(symbol_id)) return node;
-    visited[symbol_id] = true;
-
     const auto* sym = s.symbols.get(symbol_id);
     if (sym == nullptr) return node;
+    visited.insert(symbol_id);
 
     node.name = sym->symbol.name;
     node.symbol_id = symbol_id;
     node.file_id = sym->symbol.file_id;
     node.line = sym->symbol.line;
 
-    auto refs = s.get_symbol_references(symbol_id, "outgoing");
-    for (const auto& ref : refs) {
-        if (ref.type == ReferenceType::Call && ref.target_symbol != 0) {
-            auto child = build_tree_node(s, ref.target_symbol, depth + 1,
-                                          max_depth, visited);
-            if (!child.name.empty()) {
-                node.children.push_back(std::move(child));
+    const auto name_once = [](std::vector<std::string>& names,
+                              std::string_view name) {
+        if (std::find(names.begin(), names.end(), name) == names.end()) {
+            names.emplace_back(name);
+        }
+    };
+    absl::flat_hash_set<SymbolID> own_children;
+    for (const auto& ref : s.get_symbol_references(symbol_id, "outgoing")) {
+        if (ref.type != ReferenceType::Call) continue;
+        const auto* callee = s.symbols.get(ref.target_symbol);
+        if (callee == nullptr) {
+            name_once(node.unplaced_calls, ref.referenced_name);
+        } else if (leave_out && leave_out(*callee)) {
+            name_once(node.excluded, callee->symbol.name);
+        } else if (depth >= max_depth) {
+            name_once(node.below_max_depth, callee->symbol.name);
+        } else if (visited.contains(ref.target_symbol)) {
+            if (!own_children.contains(ref.target_symbol)) {
+                name_once(node.shown_elsewhere, callee->symbol.name);
             }
+        } else {
+            own_children.insert(ref.target_symbol);
+            node.children.push_back(build_tree_node(
+                s, ref.target_symbol, depth + 1, max_depth, leave_out, visited));
         }
     }
-
     return node;
 }
 

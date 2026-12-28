@@ -10,6 +10,19 @@
 
 namespace lci {
 
+std::string_view last_name(std::string_view name) {
+    if (auto pos = name.rfind("::"); pos != std::string_view::npos)
+        return name.substr(pos + 2);
+    if (auto pos = name.rfind('.'); pos != std::string_view::npos)
+        return name.substr(pos + 1);
+    return name;
+}
+
+void add_lines_with_name(nlohmann::json& report, int count, bool more) {
+    report["lines_with_name"] = count;
+    if (more) report["lines_with_name_more"] = true;
+}
+
 namespace {
 
 using Snapshot = ReferenceTracker::Snapshot;
@@ -92,14 +105,6 @@ int drop_other_languages(Snapshot::CallersResult& result,
 }
 
 /// What `name` is called by at a site whose receiver type is unknown.
-std::string_view last_name(std::string_view name) {
-    if (auto pos = name.rfind("::"); pos != std::string_view::npos)
-        return name.substr(pos + 2);
-    if (auto pos = name.rfind('.'); pos != std::string_view::npos)
-        return name.substr(pos + 1);
-    return name;
-}
-
 bool is_constructor(const Symbol& s) {
     if (s.type == SymbolType::Constructor) return true;
     // C++ out of line: Type::Type.

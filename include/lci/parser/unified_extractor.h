@@ -400,6 +400,8 @@ class UnifiedExtractor {
     std::vector<Import> imports_;
     std::vector<ScopeInfo> scopes_;
     std::vector<Reference> references_;
+    /// Where a declaration gives its own name: that names, it does not use.
+    absl::flat_hash_set<std::pair<int, int>> declared_names_;
     absl::flat_hash_map<PositionKey, DeclarationInfo, PositionKeyHash>
         declarations_;
     std::vector<std::pair<PositionKey, int>> complexity_;
@@ -456,6 +458,9 @@ class UnifiedExtractor {
     // reference walk, so a linear vector scan made the walk O(refs^2) per
     // file; a hash set keeps each probe O(1). Cleared per file in init().
     absl::flat_hash_set<uintptr_t> handled_nodes_;
+
+    void note_declared_name(TSNode node, std::string_view node_type);
+    void keep_one_reference_per_site();
 
     // Scope-based type resolution (SCIP base case): per-function map of local
     // identifier -> type name, built syntactically (receiver, typed params,

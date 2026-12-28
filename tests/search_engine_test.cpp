@@ -133,6 +133,12 @@ TEST(SearchPureFunctions, IsWordBoundary) {
     EXPECT_TRUE(is_word_boundary(content, 6));
 }
 
+TEST(WordBoundary, ANameThatEndsInAnOperatorIsAWholeWord) {
+    const std::string_view text = "bool operator==(T a); xoperator==";
+    EXPECT_TRUE(is_whole_word(text, 5, 15));
+    EXPECT_FALSE(is_whole_word(text, 23, 33));
+}
+
 TEST(SearchPureFunctions, CalculatePatternComplexity) {
     EXPECT_EQ(0, calculate_pattern_complexity(""));
     EXPECT_GT(calculate_pattern_complexity("myFunction"), 10);

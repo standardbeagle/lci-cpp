@@ -401,7 +401,7 @@ let enabled = true;
                   {"arrow", SymbolType::Variable},
                   {"enabled", SymbolType::Variable}},
                  {{"Base", ReferenceType::Extends},
-                  {"Service", ReferenceType::Usage, 2},
+                  {"Service", ReferenceType::Usage},
                   {"Service.constructor", ReferenceType::Call},
                   {"build", ReferenceType::Call}},
                  {"./dep.js"});

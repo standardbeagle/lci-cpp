@@ -665,8 +665,12 @@ int main(int argc, char* argv[]) {
     list_cmd->add_flag("-v,--verbose", list_verbose,
                        "Show file details (size, priority)");
 
+    bool list_left_out = false;
+    list_cmd->add_flag("--left-out", list_left_out,
+                       "List what a rule keeps out of the index, and which rule");
+
     list_cmd->callback([&]() {
-        std::exit(run_list(gflags, list_verbose));
+        std::exit(run_list(gflags, list_verbose, list_left_out));
     });
 
     // -- Config subcommand ----------------------------------------------------
