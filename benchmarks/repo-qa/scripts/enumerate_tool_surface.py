@@ -45,7 +45,7 @@ CASES = {
     },
     "dict": {
         "question": "Which function makes the command that manages superusers?",
-        "oracle_command": "rg -n '^func NewSuperuserCommand' cmd/superuser.go",
+        "oracle_command": "rg -nH '^func NewSuperuserCommand' cmd/superuser.go",
         "answer": ["NewSuperuserCommand", "cmd/superuser.go"],
     },
     "find_files": {
