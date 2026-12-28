@@ -688,7 +688,7 @@
         "examples/base/main.go:119",
         "pocketbase.go:166"
       ],
-      "description": "Sub-millisecond in-memory semantic code search. Use instead of grep, rg, find. Results are grouped per file (root-relative paths) with per-hit line numbers; symbol hits carry sym/type/id (id feeds get_context) and callers (incoming-reference count). The returned lines are source evidence: answer from them without reading the file unless you need lines outside the result. total_matches is the TRUE match count; truncated:true + dirs histogram appear when the cap bit — narrow with path=. A question in plain words ('worktree folder') also answers with `elements`, the functions and types meant, best first. Note: JSON parameters, not CLI flags. See 'info search' for details.",
+      "description": "Sub-millisecond in-memory semantic code search. Use instead of grep, rg, find. Results are grouped per file (root-relative paths) with per-hit line numbers; symbol hits carry sym/type/id (id feeds get_context) and callers (incoming-reference count). The returned lines are source evidence: answer from them without reading the file unless you need lines outside the result. total_matches is the TRUE match count; truncated:true + dirs histogram appear when the cap bit — narrow with path=. A question in plain words ('worktree folder') also answers with elements, the functions and types meant, best first. Note: JSON parameters, not CLI flags. See 'info search' for details.",
       "input_schema": {
         "properties": {
           "filter": {
