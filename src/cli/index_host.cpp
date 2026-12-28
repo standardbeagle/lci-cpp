@@ -59,6 +59,7 @@ class IndexHost::ServedRoot {
     ServedRoot& operator=(const ServedRoot&) = delete;
 
     IndexServer& server() { return server_; }
+    const IndexServer& server() const { return server_; }
     const Config& config() const { return cfg_; }
 
     bool start() {
@@ -73,6 +74,9 @@ class IndexHost::ServedRoot {
         tools_wanted_.store(true);
         tools_wanted_.notify_all();
     }
+
+    /// True from when the host decides to stop it. Guarded by the host's mu_.
+    bool leaving{};
 
     bool stop() {
         const bool clean = server_.shutdown();
@@ -119,7 +123,7 @@ class IndexHost::ServedRoot {
 IndexHost::IndexHost() = default;
 IndexHost::~IndexHost() { stop(); }
 
-std::string IndexHost::add(const Config& cfg) {
+std::string IndexHost::add(const Config& cfg, const ServedRoot* asked) {
     // Windows has no owner-only socket: any local account could have this
     // process index a directory. There each root keeps its own process.
 #ifdef _WIN32
@@ -137,7 +141,14 @@ std::string IndexHost::add(const Config& cfg) {
                 return root->server().socket_path() == address;
             });
         if (same == served_.end()) break;
-        if ((*same)->server().is_running()) return {};
+        const auto lives_on = [](const ServedRoot& root) {
+            return !root.leaving && root.server().is_running();
+        };
+        if (lives_on(**same)) return {};
+        // tend() can be waiting for this very request to end.
+        if (asked != nullptr && !lives_on(*asked)) {
+            return "the server that was asked is stopping";
+        }
         // It holds the claim to its socket until tend() has torn it down. Not
         // here: this can be a request that it still answers itself.
         if (std::chrono::steady_clock::now() > patience) {
@@ -158,9 +169,10 @@ std::string IndexHost::add(const Config& cfg) {
         added->server().share_process();
         // A hundred worktrees would hold thousands of idle threads.
         if (!served_.empty()) added->server().idle_with_few_workers();
-        added->server().set_worktree_adder([this](const std::string& request) {
-            return add_requested(request);
-        });
+        added->server().set_worktree_adder(
+            [this, me = added.get()](const std::string& request) {
+                return add_requested(request, me);
+            });
     }
     std::vector<std::weak_ptr<ServedRoot>> earlier(served_.begin(),
                                                    served_.end());
@@ -197,7 +209,8 @@ std::string IndexHost::add(const Config& cfg) {
     return {};
 }
 
-std::string IndexHost::add_requested(const std::string& request) {
+std::string IndexHost::add_requested(const std::string& request,
+                                     const ServedRoot* asked) {
     const auto body =
         nlohmann::json::parse(request, nullptr, /*allow_exceptions=*/false);
     GlobalFlags flags;
@@ -217,7 +230,7 @@ std::string IndexHost::add_requested(const std::string& request) {
     }
     Config cfg;
     error = load_config_with_overrides(flags, cfg);
-    return error.empty() ? add(cfg) : error;
+    return error.empty() ? add(cfg, asked) : error;
 }
 
 std::shared_ptr<IndexHost::ServedRoot> IndexHost::too_much_for_memory() {
@@ -250,6 +263,7 @@ bool IndexHost::tend() {
         const auto too_much = too_much_for_memory();
         for (const auto& root : served_) {
             if (root == too_much || !root->server().is_running()) {
+                root->leaving = true;
                 ended.push_back(root);
             }
         }
