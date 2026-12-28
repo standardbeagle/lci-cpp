@@ -553,24 +553,8 @@ void IndexServer::handle_browse_file(const httplib::Request& req,
     if (!found && !file_str.empty()) {
         // The index holds every path with '/', on Windows too.
         std::replace(file_str.begin(), file_str.end(), '\\', '/');
-        const std::string& root = indexer_->config().project.root;
-        std::vector<FileCandidate> candidates;
-        for (auto fid : indexer_->get_all_file_ids()) {
-            auto fp = indexer_->get_file_path(fid);
-            if (fp.empty()) continue;
-            if (is_the_path(fp, root, file_str)) {
-                candidates.assign(1, FileCandidate{std::string(fp), fid});
-                break;
-            }
-            if (fp.size() > file_str.size()) {
-                auto sep = fp[fp.size() - file_str.size() - 1];
-                if ((sep == '/' || sep == '\\') &&
-                    fp.substr(fp.size() - file_str.size()) == file_str) {
-                    candidates.push_back({std::string(fp), fid});
-                }
-            }
-        }
-        if (auto choice = choose_file(std::move(candidates))) {
+        if (auto choice = find_indexed_file(*indexer_, file_str,
+                                            /*wildcards=*/false)) {
             target_fid = choice->id;
             target_path = std::move(choice->path);
             found = true;
