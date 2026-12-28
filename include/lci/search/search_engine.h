@@ -236,6 +236,18 @@ class SearchEngine {
                      const DefinitionSites& definition_sites) const;
 };
 
+/// The search behind the MCP `search` tool, for every way in: the patterns of
+/// `options.pattern_list`, else plain words with their split terms and
+/// synonyms (`options.semantic`), else the pattern as it is. A pattern that
+/// looks like a regular expression and finds fewer than `options.max_results`
+/// is tried as one too. Without an engine it reads `index` and leaves the
+/// totals in `stats` to the caller.
+std::vector<SearchResult> search_words(const SearchEngine* engine,
+                                       const MasterIndex& index,
+                                       const std::string& pattern,
+                                       const SearchOptions& options,
+                                       SearchStats& stats);
+
 // -- Search coordinator -------------------------------------------------------
 
 /// Deduplicates and merges results from multiple search methods.

@@ -21,6 +21,7 @@
 #include <lci/core/context_lookup.h>
 #include <lci/core/graph_propagator.h>
 #include <lci/core/reference_tracker.h>
+#include <lci/core/element_levels.h>
 #include <lci/core/symbol_source.h>
 #include <lci/core/semantic_annotator.h>
 #include <lci/idcodec.h>
@@ -246,6 +247,40 @@ void attach_purity(nlohmann::json& ctx, const EnhancedSymbol& sym,
     ctx["purity"] = purity_to_json(*info);
 }
 
+// Go ObjectContext (internal/mcp/server.go): definition falls back to the
+// symbol name when no signature is available; signature is `omitempty`.
+nlohmann::json build_object_context(const EnhancedSymbol& sym,
+                                    MasterIndex& indexer,
+                                    const ReferenceTracker::Snapshot& snap,
+                                    const SideEffectAnalyzer* analyzer) {
+    nlohmann::json ctx;
+    ElementLevels::id(ctx, sym);
+    ElementLevels::signature(ctx, sym);
+    ctx["file_path"] = std::string(relative_to_root(
+        indexer.get_file_path(sym.symbol.file_id),
+        indexer.config().project.root));
+    ctx["line"] = sym.symbol.line;
+    // Incoming-reference count, matching search's per-hit `callers` field —
+    // chokepoint questions answerable without a follow-up call-hierarchy
+    // request. Excludes the definition's own self-reference (see
+    // Snapshot::caller_count): an uncalled symbol reports 0, not 1.
+    if (int callers = snap.caller_count(sym.id); callers != 0) {
+        ctx["callers"] = callers;
+    }
+    ctx["symbol_type"] = std::string(to_string(sym.symbol.type));
+    ctx["symbol_name"] = sym.symbol.name;
+    ctx["is_exported"] = sym.is_exported;
+    const std::string& definition =
+        sym.signature.empty() ? sym.symbol.name : sym.signature;
+    ctx["definition"] = definition;
+    ctx["context"] = nlohmann::json::array({definition});
+    // Go getPurityInfo: function/method symbols carry a purity block when a
+    // side-effect analyzer is wired; otherwise the field is omitted.
+    attach_purity(ctx, sym, indexer, analyzer);
+    attach_source_excerpt(ctx, sym, indexer);
+    return ctx;
+}
+
 // Resolves a single comma-separated object ID into `contexts`, or records a
 // descriptive entry in `errors` — Go's buildObjectContextCompactWithError
 // never silently drops an unresolvable id (internal/mcp/handlers.go).
@@ -270,36 +305,10 @@ void resolve_object_id(std::string_view id, MasterIndex& indexer,
         return;
     }
 
-    // Go ObjectContext (internal/mcp/server.go): definition falls back to the
-    // symbol name when no signature is available; signature is `omitempty`.
-    std::string definition = sym->signature.empty()
-                                 ? std::string(sym->symbol.name)
-                                 : std::string(sym->signature);
-    nlohmann::json ctx;
-    ctx["file_path"] = std::string(relative_to_root(
-        indexer.get_file_path(sym->symbol.file_id),
-        indexer.config().project.root));
-    ctx["line"] = sym->symbol.line;
+    nlohmann::json ctx =
+        build_object_context(*sym, indexer, *rt_snap, analyzer);
+    // As the caller spelled it.
     ctx["object_id"] = std::string(id);
-    // Incoming-reference count, matching search's per-hit `callers` field —
-    // chokepoint questions answerable without a follow-up call-hierarchy
-    // request. Excludes the definition's own self-reference (see
-    // Snapshot::caller_count): an uncalled symbol reports 0, not 1.
-    if (int callers = rt_snap->caller_count(sym->id); callers != 0) {
-        ctx["callers"] = callers;
-    }
-    ctx["symbol_type"] = std::string(to_string(sym->symbol.type));
-    ctx["symbol_name"] = std::string(sym->symbol.name);
-    ctx["is_exported"] = sym->is_exported;
-    if (!sym->signature.empty()) {
-        ctx["signature"] = std::string(sym->signature);
-    }
-    ctx["definition"] = definition;
-    ctx["context"] = nlohmann::json::array({definition});
-    // Go getPurityInfo: function/method symbols carry a purity block when a
-    // side-effect analyzer is wired; otherwise the field is omitted.
-    attach_purity(ctx, *sym, indexer, analyzer);
-    attach_source_excerpt(ctx, *sym, indexer);
     contexts.push_back(std::move(ctx));
 }
 
@@ -415,54 +424,22 @@ ToolResult handle_get_context(const nlohmann::json& params,
         auto rt_snap = tracker.pin();
         auto matches = rt_snap->find_symbols_by_name(name);
         contexts.get_ref<nlohmann::json::array_t&>().reserve(matches.size());
-        NameLineCounter lines_with_name(indexer);
+        ElementLevels levels(indexer, *rt_snap);
         for (const auto& sym : matches) {
             if (sym == nullptr) continue;
 
-            std::string definition = sym->signature.empty()
-                                         ? std::string(sym->symbol.name)
-                                         : std::string(sym->signature);
-            nlohmann::json ctx;
-            ctx["file_path"] = std::string(relative_to_root(
-                indexer.get_file_path(sym->symbol.file_id),
-                indexer.config().project.root));
-            ctx["line"] = sym->symbol.line;
-            ctx["object_id"] = encode_symbol_id(sym->id);
-            // Caller count parity with search hits — see resolve_object_id.
-            // Excludes the definition's own self-reference.
-            if (int callers = rt_snap->caller_count(sym->id); callers != 0) {
-                ctx["callers"] = callers;
-            }
-            ctx["symbol_type"] = std::string(to_string(sym->symbol.type));
-            ctx["symbol_name"] = std::string(sym->symbol.name);
-            ctx["is_exported"] = sym->is_exported;
-            if (!sym->signature.empty()) {
-                ctx["signature"] = std::string(sym->signature);
-            }
-            ctx["definition"] = definition;
-            ctx["context"] = nlohmann::json::array({definition});
-            attach_purity(ctx, *sym, indexer, analyzer);
-            attach_source_excerpt(ctx, *sym, indexer);
+            nlohmann::json ctx =
+                build_object_context(*sym, indexer, *rt_snap, analyzer);
 
             if (include_call_hierarchy && want_relationships) {
                 // `callers` above is the INTEGER count and must stay an
                 // integer across every mode (MCP-4). The name list is a
                 // distinct field so the two never collide.
-                nlohmann::json caller_names = nlohmann::json::array();
-                nlohmann::json callees = nlohmann::json::array();
-                for (const auto& cn : tracker.get_caller_names(sym->id)) {
-                    caller_names.push_back(cn);
-                }
-                for (const auto& cn : tracker.get_callee_names(sym->id)) {
-                    callees.push_back(cn);
-                }
-                ctx["caller_names"] = std::move(caller_names);
-                ctx["callees"] = std::move(callees);
+                levels.caller_names(ctx, *sym, "caller_names");
+                levels.callee_names(ctx, *sym);
                 // A call whose receiver type is unknown has no caller name
                 // here: the lines that hold the name say how much there is.
-                const auto& held = lines_with_name.of(sym->symbol.name);
-                ctx["lines_with_name"] = held.count;
-                if (held.more) ctx["lines_with_name_more"] = true;
+                levels.lines_with_name(ctx, *sym);
 
                 // Recursive call tree to `max_depth` levels.
                 // Cycle detection via visited set keyed on SymbolID. We chase
