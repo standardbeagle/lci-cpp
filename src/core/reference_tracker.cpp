@@ -586,6 +586,14 @@ void ReferenceTracker::set_staged_writes(bool enabled) {
     }
 }
 
+void ReferenceTracker::set_counts_wait(bool on) {
+    write_snapshot([&](Snapshot& s) {
+        if (!on && counts_due_) update_reference_stats(s);
+        counts_due_ = false;
+        counts_wait_ = on;
+    });
+}
+
 void ReferenceTracker::clear() {
     std::lock_guard<std::mutex> lk(write_mu_);
     import_data_.clear();
@@ -1085,7 +1093,11 @@ void ReferenceTracker::remove_file(FileID file_id) {
         // at their pre-removal values, so callers counts and sort=refs
         // (incoming_ref_count) and index_stats went stale after any watch
         // delete or update_file (MCP-3).
-        update_reference_stats(s);
+        if (counts_wait_) {
+            counts_due_ = true;
+        } else {
+            update_reference_stats(s);
+        }
     });
 
     import_resolver_.remove_file(file_id);
