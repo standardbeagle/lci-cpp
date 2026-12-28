@@ -11,9 +11,10 @@ constexpr subprocess::CaptureLimits kLimits{std::chrono::seconds(30)};
 }  // namespace
 
 bool list_commit_files(const Provider& git, const std::string& commit,
-                       const std::string& directory, CommitFiles& out,
+                       const std::string& directory,
+                       std::vector<CommitFile>& out,
                        std::string& error) {
-    out = {};
+    out.clear();
     const std::string tree = commit + ":" + directory;
     std::string listing;
     if (git.run_git({"config", "--get-regexp", R"(^remote\..*\.promisor$)"},
@@ -40,9 +41,6 @@ bool list_commit_files(const Provider& git, const std::string& commit,
         const size_t tab = entry.find('\t');
         if (end == rest.npos || tab == entry.npos) return false;
         rest.remove_prefix(end + 1);
-        if (entry.starts_with("160000")) {
-            out.submodules.emplace_back(entry.substr(tab + 1));
-        }
         if (!entry.starts_with("100")) continue;
 
         std::string_view about = entry.substr(0, tab);
@@ -57,7 +55,7 @@ bool list_commit_files(const Provider& git, const std::string& commit,
         if (failed != std::errc{} || stop != size.data() + size.size()) {
             return false;
         }
-        out.files.push_back(std::move(file));
+        out.push_back(std::move(file));
     }
     error.clear();
     return true;

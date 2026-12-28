@@ -6,7 +6,6 @@
 #include <memory>
 #include <mutex>
 #include <string>
-#include <vector>
 
 #include <lci/indexing/master_index.h>
 #include <lci/search/search_engine.h>
@@ -20,9 +19,6 @@ struct CommitIndex {
     std::string commit;
     MasterIndex index;
     SearchEngine engine;
-    /// Directories below the root that are submodules. Their files are in no
-    /// commit of this repository.
-    std::vector<std::string> submodules;
 };
 
 /// Indexes of commits, each made on first use from the live index: it shares

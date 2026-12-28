@@ -98,8 +98,8 @@ literal of three characters: they read the disk.
 One that only moved within its file is not listed, and other line ends are no
 change. A function in a renamed file is listed as removed and added. After the
 functions come the files that also, or only, changed outside of functions, and
-those that lci could not compare, with the reason: too large to be parsed, or a
-submodule.
+those that lci could not compare, with the reason: too large to be parsed, a
+submodule, or behind a symbolic link.
 
 `base..head` compares two commits, `base...head` compares `head` with the
 commit where it left `base`, and without `head` both mean `HEAD`, as in git.

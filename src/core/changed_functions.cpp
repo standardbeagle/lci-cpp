@@ -1,10 +1,12 @@
 #include <lci/core/changed_functions.h>
 
 #include <algorithm>
+#include <filesystem>
 #include <map>
 #include <optional>
 #include <set>
 #include <string_view>
+#include <system_error>
 #include <tuple>
 #include <utility>
 
@@ -80,27 +82,26 @@ void drop_equal(std::vector<Function>& before, std::vector<Function>& after) {
     });
 }
 
-/// Takes the function that `now` was out of `before`: the overload with its
-/// signature, else the first of those that no other in `after` claims.
-std::optional<Function> take_older(std::vector<Function>& before,
-                                   const Function& now,
-                                   const std::vector<Function>& after) {
-    const auto has = [](const std::vector<Function>& all, const Function& f) {
-        return std::any_of(all.begin(), all.end(), [&](const Function& other) {
-            return other.signature == f.signature;
-        });
-    };
-    auto older = std::find_if(
-        before.begin(), before.end(),
-        [&](const Function& old) { return old.signature == now.signature; });
-    if (older == before.end()) {
-        older = std::find_if(before.begin(), before.end(),
-                             [&](const Function& old) { return !has(after, old); });
+/// Which of `before` each of `after` was, null for a new one; takes those out
+/// of `before`. Overloads first find the one with their signature, so that
+/// only what is left over counts as the same function with a new signature.
+std::vector<std::optional<Function>> take_older(
+    std::vector<Function>& before, const std::vector<Function>& after) {
+    std::vector<std::optional<Function>> older(after.size());
+    for (const bool same_signature : {true, false}) {
+        for (size_t i = 0; i < after.size(); ++i) {
+            if (older[i]) continue;
+            const auto it = std::find_if(
+                before.begin(), before.end(), [&](const Function& old) {
+                    return !same_signature ||
+                           old.signature == after[i].signature;
+                });
+            if (it == before.end()) continue;
+            older[i] = std::move(*it);
+            before.erase(it);
+        }
     }
-    if (older == before.end()) return std::nullopt;
-    Function found = std::move(*older);
-    before.erase(older);
-    return found;
+    return older;
 }
 
 /// The lines of the file that are in none of the functions, without the
@@ -146,11 +147,33 @@ std::string unknown_functions(const MasterIndex& index, FileID id,
                : std::string(reason);
 }
 
+struct Elsewhere {
+    std::string path;  // relative to the root
+    std::string_view reason;
+};
+
+/// Where the files on the disk go on to what no commit of this repository
+/// has as files: another repository, or what is behind a symbolic link.
+/// `file` is relative to `root`.
+std::optional<Elsewhere> outside_of_commits(const std::filesystem::path& root,
+                                            std::string_view file) {
+    for (size_t end = file.find('/');; end = file.find('/', end + 1)) {
+        const std::string part(file.substr(0, end));
+        std::error_code ec;
+        if (std::filesystem::is_symlink(root / part, ec)) {
+            return Elsewhere{part, "symlink"};
+        }
+        if (end == file.npos) return std::nullopt;
+        if (std::filesystem::exists(root / part / ".git", ec)) {
+            return Elsewhere{part, "submodule"};
+        }
+    }
+}
+
 }  // namespace
 
 ChangedFunctions changed_functions(const MasterIndex& before,
-                                   const MasterIndex& after,
-                                   const std::vector<std::string>& submodules) {
+                                   const MasterIndex& after) {
     using Kind = ChangedFunction::Kind;
     ChangedFunctions out;
     const auto files_before = before.load_snapshot();
@@ -174,17 +197,16 @@ ChangedFunctions changed_functions(const MasterIndex& before,
         }
         const std::string file(
             relative_to_root(path, after.config().project.root));
-        const auto submodule = std::find_if(
-            submodules.begin(), submodules.end(), [&](const std::string& dir) {
-                return file.size() > dir.size() && file.starts_with(dir) &&
-                       file[dir.size()] == '/';
-            });
-        if (submodule != submodules.end()) {
-            if (out.not_compared.empty() ||
-                out.not_compared.back().file != *submodule) {
-                out.not_compared.push_back({*submodule, "submodule"});
+        if (old_id == FileID{0} && after.is_of_the_disk()) {
+            if (const auto elsewhere =
+                    outside_of_commits(after.config().project.root, file)) {
+                if (out.not_compared.empty() ||
+                    out.not_compared.back().file != elsewhere->path) {
+                    out.not_compared.push_back(
+                        {elsewhere->path, std::string(elsewhere->reason)});
+                }
+                continue;
             }
-            continue;
         }
         std::string unknown =
             unknown_functions(before, old_id, old_content.get());
@@ -205,8 +227,10 @@ ChangedFunctions changed_functions(const MasterIndex& before,
         for (auto& [name, now] : new_functions) {
             auto& old = old_functions[name];
             drop_equal(old, now);
-            for (const Function& f : now) {
-                const auto older = take_older(old, f, now);
+            const auto all_older = take_older(old, now);
+            for (size_t i = 0; i < now.size(); ++i) {
+                const Function& f = now[i];
+                const auto& older = all_older[i];
                 out.functions.push_back({older ? Kind::Changed : Kind::Added,
                                          file, name, f.line,
                                          older ? older->lines : 0, f.lines});

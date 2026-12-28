@@ -24,7 +24,7 @@ struct ChangedFunctions {
     /// Files that differ outside of the functions the index knows.
     std::vector<std::string> other_files;
     struct NotCompared {
-        std::string file;  // or the directory of a submodule
+        std::string file;  // or a submodule or symbolic link
         std::string reason;
     };
     /// Files that differ, but one index cannot say which functions they have.
@@ -33,10 +33,9 @@ struct ChangedFunctions {
 
 /// Compares two indexes of the same root, by the text of each function. One
 /// that only moved within its file has not changed, nor has one whose lines
-/// end in another way. Nothing below `submodules`, directories relative to
-/// the root that `before` cannot know, counts as added.
-ChangedFunctions changed_functions(
-    const MasterIndex& before, const MasterIndex& after,
-    const std::vector<std::string>& submodules = {});
+/// end in another way. Nothing in a submodule or behind a symbolic link on the
+/// disk counts as added: no commit has those files.
+ChangedFunctions changed_functions(const MasterIndex& before,
+                                   const MasterIndex& after);
 
 }  // namespace lci

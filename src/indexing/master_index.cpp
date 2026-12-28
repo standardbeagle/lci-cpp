@@ -1118,7 +1118,9 @@ bool MasterIndex::index_from(MasterIndex& sibling, const MakeTrue& make_true) {
         std::this_thread::sleep_for(std::chrono::milliseconds(5));
     }
     const auto theirs = sibling.load_snapshot();
-    if (sibling.incomplete() || theirs->file_count() == 0) return false;
+    if (sibling.incomplete() || theirs->file_count() == 0 || stop_requested()) {
+        return false;
+    }
 
     std::lock_guard<std::mutex> snap_lock(snapshot_mu_);
     StagedWrite staged(*this);
@@ -1204,6 +1206,7 @@ bool MasterIndex::index_contents(
     const bool done = index_from(
         live,
         [&](std::shared_ptr<FileSnapshot>& work) -> std::optional<size_t> {
+            if (stop_requested()) return std::nullopt;
             size_t changed = 0;
             bool parsed = false;
             bool written = true;
@@ -1229,6 +1232,7 @@ bool MasterIndex::index_contents(
                 error = "git did not give the files of the commit";
                 return std::nullopt;
             }
+            if (stop_requested()) return std::nullopt;
             std::vector<std::string> gone;
             for (const auto& [path, id] : work->file_map) {
                 if (!here.contains(path)) gone.push_back(path);

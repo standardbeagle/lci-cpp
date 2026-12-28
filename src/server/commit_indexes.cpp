@@ -68,16 +68,23 @@ std::shared_ptr<CommitIndex> CommitIndexes::at(const std::string& ref,
     };
     if (making_hook_) making_hook_();
 
-    git::CommitFiles there;
+    // One that stops needs none of the work below, which can take long.
+    const auto stopped = [&] {
+        if (!made->index.stop_requested()) return false;
+        error = "the server is shutting down";
+        return true;
+    };
+    if (stopped()) return nullptr;
+    std::vector<git::CommitFile> there;
     if (!git::list_commit_files(
             git, commit, place->directory == "." ? "" : place->directory, there,
             error)) {
         return nullptr;
     }
-    made->submodules = std::move(there.submodules);
+    if (stopped()) return nullptr;
     ScanResult listed;
     absl::flat_hash_map<std::string, git::CommitFile> by_path;
-    for (auto& file : there.files) {
+    for (auto& file : there) {
         FileTask task;
         task.path = file.path;
         task.size = file.size;

@@ -17,16 +17,12 @@ struct CommitFile {
     int64_t size{};
 };
 
-struct CommitFiles {
-    std::vector<CommitFile> files;
-    std::vector<std::string> submodules;  // their directories
-};
-
 /// The files that `commit` has in `directory` ("" for all of it), without
-/// symbolic links. False with the reason when git cannot say, and for a
+/// symbolic links and submodules. False with the reason when git cannot say, and for a
 /// partial clone that lacks some: git would download them one by one.
 bool list_commit_files(const Provider& git, const std::string& commit,
-                       const std::string& directory, CommitFiles& out,
+                       const std::string& directory,
+                       std::vector<CommitFile>& out,
                        std::string& error);
 
 /// Hands the bytes of every file to `take`, out of git's objects and not from

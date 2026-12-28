@@ -358,6 +358,50 @@ TEST_F(CommitIndexTest, FilesOfASubmoduleAreNotAdded) {
     EXPECT_EQ(found.value("functions", json()), json::array());
     EXPECT_EQ(found.value("not_compared", json()),
               json::array({{{"file", "sub"}, {"reason", "submodule"}}}));
+    // Nor when the commit is from before the submodule.
+    for (const auto& f : changed("two").value("functions", json())) {
+        EXPECT_NE(f.at("file"), "sub/in.go") << f;
+    }
+}
+
+TEST_F(CommitIndexTest, FilesBehindASymbolicLinkAreNotAdded) {
+    git({"checkout", "-q", "app/move.go"});
+    std::error_code ec;
+    fs::create_symlink("same.go", repo_ / "app/link.go", ec);
+    if (ec) GTEST_SKIP() << "no symbolic links here: " << ec.message();
+    write("app/real/deep.go", "package real\n\nfunc Deep() {\n}\n");
+    git({"add", "-A", "app"});
+    commit("with a link");
+    config_.index.follow_symlinks = true;
+    ASSERT_NO_FATAL_FAILURE(serve("app"));
+    ASSERT_TRUE(index_->load_snapshot()->file_map.contains(
+        (repo_ / "app/link.go").generic_string()));
+    const json found = changed("HEAD");
+    EXPECT_EQ(found.value("functions", json()), json::array());
+    EXPECT_EQ(found.value("not_compared", json()),
+              json::array({{{"file", "link.go"}, {"reason", "symlink"}}}));
+}
+
+TEST_F(CommitIndexTest, FunctionsWithOneNameAreEachComparedOnce) {
+    // Both are Part.go(int a), until the first one takes a long.
+    const auto text = [](const std::string& first, const std::string& last) {
+        return "class One {\n  class Part {\n    int go(" + first +
+               " a) {\n      return 1" + last +
+               ";\n    }\n  }\n}\n"
+               "class Two {\n  class Part {\n    int go(int a) {\n"
+               "      return 2" + last + ";\n    }\n  }\n}\n";
+    };
+    write("app/Two.java", text("int", ""));
+    git({"add", "app/Two.java"});
+    commit("two parts");
+    git({"tag", "both"});
+    write("app/Two.java", text("long", " + 1"));
+    git({"checkout", "-q", "app/move.go"});
+    ASSERT_NO_FATAL_FAILURE(serve("app"));
+    const json found = changed("both").value("functions", json());
+    ASSERT_EQ(found.size(), 2U) << found;
+    EXPECT_EQ(found[0].at("change"), "changed") << found;
+    EXPECT_EQ(found[1].at("change"), "changed") << found;
 }
 
 TEST_F(CommitIndexTest, AnOverloadIsComparedWithItself) {
@@ -427,6 +471,40 @@ TEST_F(CommitIndexTest, AServerThatStopsDoesNotFinishACommitFirst) {
     go_on.set_value();
     EXPECT_NE(shown.get().find("shutting down"), npos);
     stopped.get();
+}
+
+TEST_F(CommitIndexTest, ACommitThatIsStoppedAsksGitForNothingMore) {
+    ASSERT_NO_FATAL_FAILURE(serve("app"));
+    CommitIndexes commits(*index_);
+    commits.set_making_hook([&] {
+        commits.close();
+        fs::remove_all(repo_ / ".git");  // git would fail from here on
+    });
+    std::string error;
+    EXPECT_EQ(commits.at("one", error), nullptr);
+    EXPECT_NE(error.find("shutting down"), npos) << error;
+}
+
+TEST_F(CommitIndexTest, AServerThatIsToldToStopLetsNobodyWaitForACommit) {
+    ASSERT_NO_FATAL_FAILURE(serve("app"));
+    std::promise<void> making;
+    std::promise<void> go_on;
+    server_->commits().set_making_hook([&] {
+        making.set_value();
+        go_on.get_future().wait_for(std::chrono::seconds(20));
+    });
+    auto one = std::async(std::launch::async, [&] { return show("Move", "one"); });
+    making.get_future().wait();
+    auto two = std::async(std::launch::async, [&] { return show("Move", "two"); });
+    EXPECT_EQ(two.wait_for(std::chrono::milliseconds(300)),
+              std::future_status::timeout);
+    std::string error;
+    Client(address_).shutdown(false, error);
+    // While the first one is still being made.
+    EXPECT_EQ(two.wait_for(std::chrono::seconds(10)), std::future_status::ready);
+    go_on.set_value();
+    EXPECT_NE(two.get().find("shutting down"), npos);
+    one.get();
 }
 
 TEST_F(CommitIndexTest, OneCommitIsMadeAtATimeAndKeptOnesDoNotWait) {

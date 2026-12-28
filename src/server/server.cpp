@@ -1426,6 +1426,7 @@ void IndexServer::request_self_stop(const char* reason) {
     }
     std::fprintf(stderr, "Index server exiting: %s\n", reason);
     running_.store(false, std::memory_order_release);
+    commits_->close();
     // Stop accepting immediately: an owner that never polls is_running()
     // (the embedded MCP server) must not keep serving as a half-dead
     // zombie after deciding to exit. Full teardown still happens in the
