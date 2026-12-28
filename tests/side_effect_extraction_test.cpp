@@ -2785,8 +2785,8 @@ TEST_F(SideEffectExtraction, ArrowFunctionIsPlacedWhereItsSymbolIs) {
                                "};\n",
                                "check");
     ASSERT_NE(info, nullptr);
-    EXPECT_NE(analyzer_->results().find("test.ts:1:7"),
-              analyzer_->results().end());
+    EXPECT_EQ(info->start_line, 1);
+    EXPECT_EQ(info->start_column, 7);  // of `check`, not of `(n: number)`
 }
 
 TEST_F(SideEffectExtraction, OsFileCallsAreIo) {
