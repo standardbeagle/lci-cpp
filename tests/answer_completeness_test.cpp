@@ -385,17 +385,25 @@ TEST_F(AnswerCompletenessTest, ACallWithoutReceiverReachesNoMember) {
           "export class Pin {\n  onpaste = () => {\n"
           "    const newValue = () => 1;\n    newValue();\n  };\n}\n");
     write("agent.ts",
-          "export function stopAgent() { clearTimeout(1); }\n");
+          "export function stopAgent() { clearTimeout(1); blink(); }\n");
+    write("lamp.ts", "export class Lamp {\n  blink = () => 1;\n}\n");
     write("delay.ts", "export function delay(ms: number) { return ms; }\n");
     write("runtime.ts",
-          "import {setTimeout as delay} from 'node:timers/promises';\n"
-          "export function withinTwoSeconds() { return delay(2000); }\n");
+          "import {setTimeout  as  delay} from 'node:timers/promises';\n"
+          "export function withinTwoSeconds() { return delay(2000); }\n"
+          "export function ofAnother(o: any) { o.delay(); o.setTimeout(); }\n");
+    write("late.ts", "export class Late {\n  setTimeout() { return 1; }\n}\n");
     write("own.ts",
           "import {delay} from './delay';\n"
           "export function withinOne() { return delay(1000); }\n");
     write("box.py",
           "class Box:\n    def shrink(self):\n        def once():\n"
           "            return 1\n        return once()\n");
+    write("rules.py",
+          "class Rules:\n    def make():\n        return []\n\n"
+          "    ALL = make()\n\n    def parse(self, rules=make()):\n"
+          "        return rules\n\n    def again(self):\n"
+          "        return make()\n");
     write("use.py", "def squeeze():\n    return shrink()\n");
     write("a/box.go",
           "package a\n\ntype Box struct{}\n\nfunc (b *Box) Drain() {}\n");
@@ -407,7 +415,11 @@ TEST_F(AnswerCompletenessTest, ACallWithoutReceiverReachesNoMember) {
     // The function `delay` of the project is not the one of the runtime.
     EXPECT_EQ(callees("withinTwoSeconds"), Names{});
     EXPECT_EQ(callees("withinOne"), Names{"delay.ts:delay"});
+    EXPECT_EQ(callees("ofAnother"), Names{});
     EXPECT_EQ(callees("squeeze"), Names{});
+    // In the body of a class its functions have bare names, in a method not.
+    EXPECT_EQ(callers("make")["total_call_sites"], 2);
+    EXPECT_EQ(callees("again"), Names{});
     EXPECT_EQ(callees("shrink"), Names{"box.py:once"});
     EXPECT_EQ(callees("Empty"), Names{});
 }

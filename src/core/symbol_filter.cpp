@@ -112,6 +112,8 @@ std::string why_not_indexed(const std::string& root, const std::string& asked) {
     // Nothing is said about files outside the project, also not of those that
     // a link in it leads to.
     std::error_code ec;
+    // `//host/share` would ask another computer on Windows.
+    if (asked.starts_with("//")) return "file not found: " + asked;
     const fs::path base = fs::canonical(root, ec);
     const fs::path full = ec ? fs::path{} : fs::canonical(base / asked, ec);
     const fs::path inside = ec ? fs::path{} : full.lexically_relative(base);

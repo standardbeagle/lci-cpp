@@ -5,6 +5,10 @@
 
 namespace lci {
 
+namespace {
+constexpr std::string_view kRuntimeModules = "node:";
+}  // namespace
+
 // ---------------------------------------------------------------------------
 // ImportResolver
 // ---------------------------------------------------------------------------
@@ -126,8 +130,9 @@ SymbolID ImportResolver::resolve_symbol_reference(
     if (auto it = import_graph_.find(ref_file_id);
         it != import_graph_.end()) {
         for (const auto& binding : it->second) {
-            if (binding.imported_name == referenced_name ||
-                binding.original_name == referenced_name) {
+            // `import {a as b}` binds no `a`, and no index holds the runtime.
+            if (binding.imported_name == referenced_name &&
+                !binding.source_file.starts_with(kRuntimeModules)) {
                 SymbolID only = 0;
                 for (SymbolID cid : candidates) {
                     if (symbol_lookup(cid) == nullptr) continue;
@@ -182,7 +187,7 @@ bool ImportResolver::is_from_runtime(FileID file_id,
     if (it == import_graph_.end()) return false;
     for (const auto& binding : it->second) {
         if (binding.imported_name == name &&
-            binding.source_file.starts_with("node:")) {
+            binding.source_file.starts_with(kRuntimeModules)) {
             return true;
         }
     }
@@ -320,8 +325,10 @@ std::vector<ImportBinding> ImportResolver::extract_js_imports(
                 b.imported_name = std::string(name);
                 b.original_name = std::string(name);
                 if (auto as = name.find(" as "); as != std::string_view::npos) {
-                    b.imported_name = std::string(name.substr(as + 4));
-                    b.original_name = std::string(name.substr(0, as));
+                    b.imported_name =
+                        std::string(name.substr(name.find_last_of(" \t") + 1));
+                    b.original_name =
+                        std::string(name.substr(0, name.find_first_of(" \t")));
                 }
                 b.source_file = source_file;
                 bindings.push_back(std::move(b));

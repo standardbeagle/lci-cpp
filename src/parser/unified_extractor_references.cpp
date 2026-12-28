@@ -779,6 +779,22 @@ void UnifiedExtractor::process_js_reference(TSNode node,
     }
 }
 
+// Whether `node` runs in the scope of a class, where its functions have bare
+// names: a statement of its body, a decorator, a parameter's default value.
+static bool in_python_class_scope(TSNode node) {
+    for (TSNode child = node, up = ts_node_parent(node); !ts_node_is_null(up);
+         child = up, up = ts_node_parent(up)) {
+        const std::string_view type = ts_node_type(up);
+        if (type == "class_definition") return true;
+        if (type == "lambda") return false;
+        if (type == "function_definition" &&
+            std::string_view(ts_node_type(child)) == "block") {
+            return false;
+        }
+    }
+    return false;
+}
+
 void UnifiedExtractor::process_python_reference(TSNode node,
                                                 std::string_view node_type) {
     auto is_handled = [&](TSNode n) {
@@ -880,7 +896,8 @@ void UnifiedExtractor::process_python_reference(TSNode node,
         }
         Reference cref = create_call_reference(func, node);
         cref.never_member =
-            std::string_view(ts_node_type(func)) == "identifier";
+            std::string_view(ts_node_type(func)) == "identifier" &&
+            (enclosing_class_name().empty() || !in_python_class_scope(node));
         references_.push_back(std::move(cref));
     } else if (node_type == "attribute") {
         TSNode attr = ts_node_child_by_field_name(
