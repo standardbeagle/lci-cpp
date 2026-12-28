@@ -786,7 +786,8 @@ TEST(TransitivePropagation, APureFunctionNamesTheCallsItCannotKnow) {
              "func outer(s string) string { return trims(s) }\n"
              "func loop(s string) string { trims(s); return loop(s) }\n"
              "func makes() func() { return func() { text.Reverse(s) } }\n"
-             "func fIO() { println(1); text.Reverse(s) }\n";
+             "func fIO() { println(1); text.Reverse(s) }\n"
+             "func logs() func() { return func() { fIO() } }\n";
     }
     Config config;
     config.project.root = dir.string();
@@ -815,6 +816,15 @@ TEST(TransitivePropagation, APureFunctionNamesTheCallsItCannotKnow) {
                                              : unknown.empty() ? 1.0
                                                                : 0.8)
             << name;
+    }
+
+    // Effects reach the function literal and the function around it.
+    for (const std::string name : {"logs", ""}) {
+        int impure = 0;
+        for (const auto& [key, info] : analyzer.results()) {
+            impure += info.function_name == name && !info.is_pure;
+        }
+        EXPECT_EQ(impure, 1) << name;
     }
 }
 

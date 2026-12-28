@@ -744,7 +744,7 @@ void SideEffectAnalyzer::propagate_transitive(const MasterIndex& indexer) {
     by_symbol.reserve(results_.size());
     auto rt_snap = ref.pin();
     // What a function literal without a name calls, the function that it is
-    // written in calls.
+    // written in calls too.
     absl::flat_hash_map<SymbolID, SymbolID> literal_owner;
     absl::flat_hash_map<SymbolID, std::vector<SymbolID>> literals_of;
     for (FileID fid : indexer.get_all_file_ids()) {
@@ -776,12 +776,15 @@ void SideEffectAnalyzer::propagate_transitive(const MasterIndex& indexer) {
         for (const auto& call :
              rt_snap->get_symbol_references(callee, "incoming")) {
             if (call.type != ReferenceType::Call) continue;
-            const auto owner = literal_owner.find(call.source_symbol);
-            const SymbolID caller = owner == literal_owner.end()
-                                        ? call.source_symbol
-                                        : owner->second;
-            if (by_symbol.contains(caller) && seen.insert(caller).second) {
-                callers.push_back(caller);
+            const auto add = [&](SymbolID caller) {
+                if (by_symbol.contains(caller) && seen.insert(caller).second) {
+                    callers.push_back(caller);
+                }
+            };
+            add(call.source_symbol);
+            if (const auto owner = literal_owner.find(call.source_symbol);
+                owner != literal_owner.end()) {
+                add(owner->second);
             }
         }
         return callers;
