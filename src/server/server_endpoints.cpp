@@ -305,7 +305,7 @@ void IndexServer::handle_shutdown(const httplib::Request& req,
     bool expected = false;
     if (shutdown_triggered_.compare_exchange_strong(expected, true)) {
         shutdown_trigger_ = std::thread([this, force, torn_down = torn_down_,
-                                         shared = shares_process_] {
+                                         others = others_running_] {
             std::this_thread::sleep_for(std::chrono::milliseconds{100});
             // The single self-stop gate: clears running_ (the CLI serve
             // loop exits on !is_running()), stops the listener through
@@ -324,11 +324,14 @@ void IndexServer::handle_shutdown(const httplib::Request& req,
                 // watchdog captures nothing and touches no members, so it
                 // cannot use-after-free (unlike the trigger thread itself,
                 // which is owned and joined for exactly that reason).
-                std::thread([torn_down, shared] {
+                std::thread([torn_down, others] {
                     std::this_thread::sleep_for(std::chrono::seconds{5});
-                    // The others in this process live on.
-                    if (shared && torn_down->load(std::memory_order_acquire)) {
-                        return;
+                    // Another root in this process may still be served: then
+                    // even a teardown that hangs costs only this server.
+                    while (others != nullptr) {
+                        if (torn_down->load(std::memory_order_acquire)) return;
+                        if (others->load(std::memory_order_acquire) == 0) break;
+                        std::this_thread::sleep_for(std::chrono::seconds{1});
                     }
                     // Non-zero: reaching this line means teardown HUNG and
                     // the watchdog killed the process. Exiting 0 here made

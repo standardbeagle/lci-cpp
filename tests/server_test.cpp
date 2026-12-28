@@ -29,6 +29,7 @@
 #include <nlohmann/json.hpp>
 
 #include "lci_binary.h"
+#include "portable_env.h"
 #include "test_socket.h"
 #include "unique_temp.h"
 
@@ -2278,6 +2279,29 @@ TEST(ServerExitTest, RegistryEntryIsFoundByAddress) {
     EXPECT_EQ(found.pid, listed[0].pid);
     EXPECT_EQ(found.root, listed[0].root);
     EXPECT_EQ(found.entry_path, listed[0].entry_path);
+}
+
+TEST(ServerExitTest, RestartAfterAnUnfinishedBuildBuildsAgain) {
+    TempDir tmp;
+    tmp.write_file("a.go", "package main\n\nfunc Again() {}\n");
+    Config config;
+    config.project.root = tmp.path().string();
+    IndexServer server(config);
+    server.set_socket_path(test::next_test_server_address());
+    ::setenv("LCI_DEBUG_INDEX_DELAY_MS", "3000", 1);
+    ASSERT_TRUE(server.start());
+    ::unsetenv("LCI_DEBUG_INDEX_DELAY_MS");
+    server.shutdown();
+    ASSERT_FALSE(server.is_ready());
+
+    ASSERT_TRUE(server.start());
+    const auto deadline =
+        std::chrono::steady_clock::now() + std::chrono::seconds(10);
+    while (!server.is_ready() && std::chrono::steady_clock::now() < deadline) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    EXPECT_TRUE(server.is_ready()) << server.index_error();
+    server.shutdown();
 }
 
 TEST(ServerExitTest, SuccessorOnTheAddressIsNotTheOldServer) {

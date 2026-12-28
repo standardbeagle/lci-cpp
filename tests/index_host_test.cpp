@@ -6,6 +6,11 @@
 
 #include <gtest/gtest.h>
 
+#include <sys/socket.h>
+#include <sys/un.h>
+#include <unistd.h>
+
+#include <algorithm>
 #include <chrono>
 #include <cstdlib>
 #include <filesystem>
@@ -109,6 +114,16 @@ class IndexHostTest : public ::testing::Test {
         const auto found = client(name).get_definition(symbol, 10, error);
         return found && !found->definitions.empty();
     }
+    /// From its start to the end of its teardown, when it answers no more.
+    bool there(const std::string& name) const {
+        return fs::exists(get_socket_path_for_root(tree(name).string()));
+    }
+    bool registered(const std::string& name) const {
+        const auto all = list_server_instances(cli::instance_registry_dir());
+        return std::any_of(all.begin(), all.end(), [&](const auto& server) {
+            return server.root == tree(name).string();
+        });
+    }
     std::string join(const std::string& name) const {
         std::string error;
         client("main").add_worktree({{"root", tree(name).string()}}, error);
@@ -206,6 +221,8 @@ TEST_F(IndexHostTest, OneStopsAndTheOthersLiveOn) {
     // The end that a forced shutdown sets itself is for its own teardown.
     std::this_thread::sleep_for(5500ms);
     EXPECT_TRUE(defines("linked", "InLinked"));
+    EXPECT_FALSE(there("main"));
+    host.tend();
 
     // It can come back, from the one that stayed.
     ASSERT_EQ(host.add(config("main")), "");
@@ -242,7 +259,8 @@ TEST_F(IndexHostTest, StopsWhileItWaitsForTheFirstBuild) {
     ::testing::internal::CaptureStderr();
     std::string error;
     ASSERT_TRUE(client("linked").shutdown(false, error)) << error;
-    EXPECT_TRUE(eventually([&] { return !answers("linked") && host.tend(); }, 2s));
+    EXPECT_TRUE(eventually(
+        [&] { return host.tend() && !there("linked"); }, 2s));
     const std::string said = ::testing::internal::GetCapturedStderr();
     EXPECT_EQ(said.find("index stages"), std::string::npos) << said;
     ASSERT_TRUE(ready("main"));
@@ -280,11 +298,7 @@ TEST_F(IndexHostTest, RootComesBackBeforeItsOldServerIsGone) {
     host.tend();
     ASSERT_TRUE(ready("linked"));
     EXPECT_TRUE(defines("linked", "InLinked"));
-    bool registered = false;
-    for (const auto& server : list_server_instances(cli::instance_registry_dir())) {
-        registered |= server.root == tree("linked").string();
-    }
-    EXPECT_TRUE(registered);
+    EXPECT_TRUE(registered("linked"));
 }
 
 TEST_F(IndexHostTest, StoppingDoesNotWaitForARequestThatWaitsForIt) {
@@ -294,8 +308,7 @@ TEST_F(IndexHostTest, StoppingDoesNotWaitForARequestThatWaitsForIt) {
     ASSERT_EQ(join("linked"), "");
     ASSERT_TRUE(ready("linked"));
 
-    // Main waits for the old server of linked to go, which tend() clears away
-    // after main itself.
+    // Main waits for the old server of linked to go, which nobody clears away.
     std::string error;
     client("linked").shutdown(false, error);
     ASSERT_TRUE(eventually([&] { return !answers("linked"); }));
@@ -305,9 +318,69 @@ TEST_F(IndexHostTest, StoppingDoesNotWaitForARequestThatWaitsForIt) {
     ASSERT_TRUE(eventually([&] { return !answers("main"); }));
 
     const auto start = std::chrono::steady_clock::now();
-    EXPECT_FALSE(host.tend());
+    EXPECT_TRUE(eventually([&] { return !host.tend(); }));
     EXPECT_LT(std::chrono::steady_clock::now() - start, 2500ms);
     EXPECT_NE(asked.get(), "");
+}
+
+TEST_F(IndexHostTest, OneThatIsSlowToStopHoldsUpNoOther) {
+    add_worktree("third");
+    cli::IndexHost host;
+    ASSERT_EQ(host.add(config("main")), "");
+    ASSERT_TRUE(ready("main"));
+    ASSERT_EQ(join("linked"), "");
+    ASSERT_EQ(join("third"), "");
+    ASSERT_TRUE(ready("linked"));
+    ASSERT_TRUE(ready("third"));
+
+    // A request to linked whose body never comes: its worker waits for it.
+    const std::string address =
+        get_socket_path_for_root(tree("linked").string());
+    sockaddr_un to{};
+    to.sun_family = AF_UNIX;
+    ASSERT_LT(address.size(), sizeof(to.sun_path));
+    std::copy(address.begin(), address.end(), to.sun_path);
+    const int slow = ::socket(AF_UNIX, SOCK_STREAM, 0);
+    ASSERT_GE(slow, 0);
+    ASSERT_EQ(::connect(slow, reinterpret_cast<const sockaddr*>(&to), sizeof(to)),
+              0);
+    const std::string head =
+        "POST /search HTTP/1.1\r\nHost: x\r\nContent-Length: 9\r\n\r\n";
+    ASSERT_EQ(::send(slow, head.data(), head.size(), 0),
+              static_cast<ssize_t>(head.size()));
+    std::this_thread::sleep_for(200ms);
+
+    // Forced: after five seconds the end of the process would follow.
+    std::string error;
+    ASSERT_TRUE(client("linked").shutdown(true, error)) << error;
+    ASSERT_TRUE(eventually([&] { return !answers("linked"); }));
+    host.tend();
+    ASSERT_TRUE(client("third").shutdown(true, error)) << error;
+    EXPECT_TRUE(eventually(
+        [&] { return host.tend() && !there("third"); }, 2s));
+    EXPECT_TRUE(there("linked")) << "it was not slow";
+    const auto until = std::chrono::steady_clock::now() + 6s;
+    while (std::chrono::steady_clock::now() < until) {
+        host.tend();
+        std::this_thread::sleep_for(50ms);
+    }
+    EXPECT_TRUE(defines("main", "InMain"));
+
+    ::close(slow);
+    EXPECT_TRUE(eventually(
+        [&] { return host.tend() && !there("linked"); }));
+    EXPECT_TRUE(defines("main", "InMain"));
+}
+
+TEST_F(IndexHostTest, TakesNoneIntoAProcessWithASettingOfItsOwn) {
+    ::setenv("LCI_ERROR_REPORT", "capture", 1);
+    cli::IndexHost host;
+    const std::string added = host.add(config("main"));
+    const std::string joined = join("linked");
+    ::unsetenv("LCI_ERROR_REPORT");
+    EXPECT_EQ(added, "");
+    EXPECT_NE(joined, "");
+    EXPECT_FALSE(answers("linked"));
 }
 
 TEST_F(IndexHostTest, PlaceIsTheSameInEveryWorktree) {

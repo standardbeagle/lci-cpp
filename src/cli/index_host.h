@@ -1,5 +1,6 @@
 #pragma once
 
+#include <atomic>
 #include <chrono>
 #include <memory>
 #include <mutex>
@@ -31,7 +32,8 @@ class IndexHost {
     std::string add(const Config& cfg) { return add(cfg, nullptr); }
 
     /// Clears away the servers that have stopped, and stops the one used
-    /// least recently while the process holds more memory than it may. False
+    /// least recently while the process holds more memory than it may. Waits
+    /// for none of them: one can be busy for long, and the others go on. False
     /// when none is left; nothing can be added from then on.
     bool tend();
 
@@ -48,14 +50,14 @@ class IndexHost {
     std::string add(const Config& cfg, const ServedRoot* asked);
     /// The root to give up for the process to keep within its memory.
     std::shared_ptr<ServedRoot> too_much_for_memory();
-    /// Without mu_: a server ends when its workers do, and one of them can be
-    /// waiting in add_requested.
-    static void stop_all(const std::vector<std::shared_ptr<ServedRoot>>& roots);
-
     std::mutex mu_;  // Guards all below, and lets one server start at a time.
     std::vector<std::shared_ptr<ServedRoot>> served_;
     std::optional<git::RepositoryPlace> place_;
     bool closed_{};
+    /// How many of them are not being stopped. Read by the end that a forced
+    /// shutdown sets itself, which can outlive this.
+    std::shared_ptr<std::atomic<int>> running_ =
+        std::make_shared<std::atomic<int>>(0);
     std::chrono::steady_clock::time_point memory_checked_{};
 };
 

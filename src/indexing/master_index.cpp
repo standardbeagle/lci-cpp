@@ -588,6 +588,10 @@ void MasterIndex::request_stop() {
     }
 }
 
+void MasterIndex::forget_stop() {
+    stop_requested_.store(false, std::memory_order_release);
+}
+
 bool MasterIndex::has_active_pipeline() const {
     std::lock_guard<std::mutex> stop_lock(stop_mu_);
     return active_pipeline_ != nullptr;
