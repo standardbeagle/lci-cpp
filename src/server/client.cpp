@@ -90,8 +90,7 @@ std::optional<nlohmann::json> Client::search(
     // Only attach `paths` when scoping is requested so unscoped queries keep
     // their exact prior wire shape.
     if (!paths.empty()) body["paths"] = paths;
-    if (!at.empty()) body["at"] = at;
-    auto j = post_json("/search", body, error);
+    auto j = post_at("/search", std::move(body), at, error);
     if (!j) return std::nullopt;
 
     if (j->contains("error") && !(*j)["error"].get<std::string>().empty()) {
@@ -402,7 +401,6 @@ std::optional<nlohmann::json> Client::browse_file(
     const BrowseFileRequest& req, std::string& error) {
     nlohmann::json body;
     if (!req.file.empty()) body["file"] = req.file;
-    if (!req.at.empty()) body["at"] = req.at;
     if (req.file_id.has_value()) body["file_id"] = *req.file_id;
     if (!req.kind.empty()) body["kind"] = req.kind;
     if (req.exported.has_value()) body["exported"] = *req.exported;
@@ -416,7 +414,7 @@ std::optional<nlohmann::json> Client::browse_file(
         body["if_content_hash"] = req.if_content_hash;
     }
 
-    auto j = post_json("/browse-file", body, error);
+    auto j = post_at("/browse-file", std::move(body), req.at, error);
     if (!j) return std::nullopt;
 
     if (j->contains("error") && !(*j)["error"].get<std::string>().empty()) {
@@ -430,8 +428,7 @@ std::optional<nlohmann::json> Client::show(
     const std::vector<std::string>& targets, int max_lines,
     const std::string& at, std::string& error) {
     nlohmann::json body{{"targets", targets}, {"max_lines", max_lines}};
-    if (!at.empty()) body["at"] = at;
-    return post_json("/show", body, error);
+    return post_at("/show", std::move(body), at, error);
 }
 
 std::optional<nlohmann::json> Client::changed(const std::string& range,
@@ -475,6 +472,21 @@ int Client::mcp_dispatch(const std::string& line, std::string& response_out,
     }
     response_out = res->body;
     return res->status;
+}
+
+std::optional<nlohmann::json> Client::post_at(const std::string& path,
+                                              nlohmann::json body,
+                                              const std::string& at,
+                                              std::string& error) {
+    if (!at.empty()) body["at"] = at;
+    auto j = post_json(path, body, error);
+    if (!j || at.empty() || j->contains("commit") || j->contains("error")) {
+        return j;
+    }
+    // A server that does not know `at` has read the files on the disk.
+    error = "the running server is of an older build and cannot read " + at +
+            "; run `lci shutdown` and ask again";
+    return std::nullopt;
 }
 
 std::optional<nlohmann::json> Client::post_json(const std::string& path,

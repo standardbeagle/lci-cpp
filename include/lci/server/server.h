@@ -436,8 +436,8 @@ class IndexServer {
         others_running_ = std::move(running);
     }
 
-    /// Keeps few worker threads while idle and starts more, up to the usual
-    /// number, as requests come in. Set before start().
+    /// Starts with few worker threads and adds one, up to the usual number,
+    /// when a request finds none free; they stay. Set before start().
     void idle_with_few_workers() { few_idle_workers_ = true; }
 
     /// Installs the handler of POST /worktree: it gets the request body, has

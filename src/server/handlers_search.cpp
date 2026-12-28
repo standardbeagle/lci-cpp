@@ -160,6 +160,7 @@ void IndexServer::handle_search(const httplib::Request& req,
         rj["context"] = ctx;
         j["results"].push_back(rj);
     }
+    if (commit) j["commit"] = commit->commit;
     json_response(res, j);
 }
 

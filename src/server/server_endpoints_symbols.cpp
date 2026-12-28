@@ -526,8 +526,10 @@ void IndexServer::handle_show(const httplib::Request& req,
         error_response(res, 400, "targets is required");
         return;
     }
-    json_response(res, {{"text", std::move(shown.text)},
-                        {"not_found", std::move(shown.not_found)}});
+    nlohmann::json j{{"text", std::move(shown.text)},
+                     {"not_found", std::move(shown.not_found)}};
+    if (commit) j["commit"] = commit->commit;
+    json_response(res, j);
 }
 
 // -- Endpoint: /changed -------------------------------------------------------
@@ -540,7 +542,13 @@ bool IndexServer::commit_asked_for(const nlohmann::json& body, std::string& at,
         error_response(res, 400, error);
         return false;
     }
-    if (at.empty()) return true;
+    if (const auto it = body.find("at"); it == body.end() || it->is_null()) {
+        return true;
+    }
+    if (at.empty()) {
+        error_response(res, 400, "at names no commit, branch or tag");
+        return false;
+    }
     commit = commits_->at(at, error);
     if (commit == nullptr) error_response(res, 400, error);
     return commit != nullptr;
@@ -782,6 +790,7 @@ void IndexServer::handle_browse_file(const httplib::Request& req,
     j["total"] = total;
     j["showing"] = static_cast<int>(entries.size());
     j["has_more"] = static_cast<int>(entries.size()) < total;
+    if (commit) j["commit"] = commit->commit;
     // Says that the condition was checked: older servers do not know it.
     if (!if_content_hash.empty()) j["content_hash"] = if_content_hash;
     add_file_gaps(j, find_file_gaps(index, target_fid));

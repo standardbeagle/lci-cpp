@@ -53,6 +53,11 @@ static constexpr const char* kAtHelp =
     "Read the code of this commit, branch or tag instead of the files on the "
     "disk";
 
+/// An unset variable in `--at "$BASE"` must not read the files on the disk.
+static std::string names_a_ref(const std::string& at) {
+    return at.empty() ? "names no commit, branch or tag" : "";
+}
+
 int main(int argc, char* argv[]) {
     using namespace lci::cli;
 
@@ -121,7 +126,7 @@ int main(int argc, char* argv[]) {
                            "results to (e.g. src/ or src/foo.cpp)");
 
     std::string search_at;
-    search_cmd->add_option("--at", search_at, kAtHelp);
+    search_cmd->add_option("--at", search_at, kAtHelp)->check(names_a_ref);
 
     int search_max_lines = 0;
     search_cmd->add_option("-m,--max-lines", search_max_lines,
@@ -971,7 +976,7 @@ int main(int argc, char* argv[]) {
         ->capture_default_str();
 
     std::string show_at;
-    show_cmd->add_option("--at", show_at, kAtHelp);
+    show_cmd->add_option("--at", show_at, kAtHelp)->check(names_a_ref);
 
     bool show_json = false;
     show_cmd->add_flag("-j,--json", show_json, "Output as JSON");
@@ -1016,7 +1021,7 @@ int main(int argc, char* argv[]) {
     browse_cmd->add_option("file", browse_file, "File path")->required();
 
     std::string browse_at;
-    browse_cmd->add_option("--at", browse_at, kAtHelp);
+    browse_cmd->add_option("--at", browse_at, kAtHelp)->check(names_a_ref);
 
     std::string browse_kind;
     browse_cmd->add_option("-k,--kind", browse_kind,
