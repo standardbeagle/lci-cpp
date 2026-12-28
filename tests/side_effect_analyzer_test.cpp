@@ -828,6 +828,57 @@ TEST(TransitivePropagation, APureFunctionNamesTheCallsItCannotKnow) {
     }
 }
 
+// What a function literal calls, every function around it calls too, up to the
+// nearest one with a name.
+TEST(TransitivePropagation, ALiteralsCallsBelongToTheFunctionsAroundIt) {
+    auto dir = lci::test::unique_temp_dir("lci_se_literals_");
+    std::filesystem::create_directories(dir);
+    {
+        std::ofstream o(dir / "a.go");
+        o << "package main\n\n"
+             "func fIO() { println(1) }\n"
+             "func one() int { return 1 }\n"
+             "func logs() func() {\n"
+             "\tone()\n"
+             "\treturn func() {\n"
+             "\t\t(func() { one() })()\n"
+             "\t\tdefer func() { fIO() }()\n"
+             "\t}\n"
+             "}\n"
+             "func asks() func() {\n"
+             "\treturn func() {\n"
+             "\t\tdefer func() { text.Reverse(s) }()\n"
+             "\t}\n"
+             "}\n";
+    }
+    Config config;
+    config.project.root = dir.string();
+    MasterIndex indexer(config);
+    indexer.index_directory(dir.string());
+    SideEffectAnalyzer analyzer("generic");
+    analyzer.populate_from_index(indexer);
+    analyzer.propagate_transitive(indexer);
+
+    std::map<int, bool> pure;
+    std::map<int, std::vector<std::string>> unknown;
+    for (const auto& [key, info] : analyzer.results()) {
+        pure[info.start_line] = info.is_pure;
+        unknown[info.start_line] = info.unknown_calls;
+    }
+    const std::map<int, bool> expected = {
+        {3, false}, {4, true},   {5, false}, {7, false}, {8, true},
+        {9, false}, {12, true}, {13, true}, {14, true}};
+    EXPECT_EQ(pure, expected);
+    // Running a literal where it stands calls no name.
+    EXPECT_TRUE(unknown[8].empty());
+    for (int line : {12, 13, 14}) {
+        EXPECT_EQ(unknown[line], std::vector<std::string>{"Reverse"}) << line;
+    }
+
+    std::error_code ec;
+    std::filesystem::remove_all(dir, ec);
+}
+
 // The fixpoint must iterate a sorted symbol order. Probe note: by_symbol is
 // keyed by SymbolID (an integer), and absl's integer hash carries no
 // per-process salt, so no cross-process divergence was reproducible on the

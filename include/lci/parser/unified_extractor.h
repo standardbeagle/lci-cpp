@@ -378,6 +378,8 @@ class UnifiedExtractor {
     SideEffectArm enter_side_effect_arm(TSNode node,
                                         std::string_view node_type);
     void leave_side_effect_arm(const SideEffectArm& arm);
+    /// The names in the `name` fields of a declaration.
+    std::vector<std::string_view> name_fields(TSNode node) const;
     // Registers the current function's parameters (and Go/method receiver) with
     // the side-effect sink so end_function can tell a param write from a global
     // write. Called once on entry to the outermost tracked function.
@@ -460,9 +462,9 @@ class UnifiedExtractor {
     // SideEffectAnalyzer per-function lifecycle. se_func_depth_ tracks function
     // nesting so effects in nested functions/closures are conservatively
     // attributed to the enclosing top-level function (the analyzer holds one
-    // function context at a time); nested_functions_ are those with a name,
-    // which get a result of their own afterwards, each with the analyzer's
-    // frame of names around it.
+    // function context at a time); nested_functions_ are those that are
+    // symbols, which get a result of their own afterwards, each with the
+    // analyzer's frame of names around it.
     SideEffectAnalyzer* side_effects_{};
     std::vector<std::pair<TSNode, int>> nested_functions_;
     int se_func_depth_{};

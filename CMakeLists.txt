@@ -326,6 +326,19 @@ elseif(TARGET httplib::httplib)
     target_compile_definitions(httplib::httplib INTERFACE CPPHTTPLIB_LISTEN_BACKLOG=128)
 endif()
 
+# httplib sends without MSG_NOSIGNAL and ignores SIGPIPE only once a Server
+# exists. In a process that is only a client (`lci mcp`, the CLI), a server that
+# closes during a send would end the process instead of failing the request.
+# macOS has no such flag: open_connection() in src/server/client.cpp sets
+# SO_NOSIGPIPE there.
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    if(TARGET httplib)
+        target_compile_definitions(httplib INTERFACE CPPHTTPLIB_SEND_FLAGS=MSG_NOSIGNAL)
+    elseif(TARGET httplib::httplib)
+        target_compile_definitions(httplib::httplib INTERFACE CPPHTTPLIB_SEND_FLAGS=MSG_NOSIGNAL)
+    endif()
+endif()
+
 find_package(xxHash CONFIG QUIET)
 if(NOT xxHash_FOUND)
     FetchContent_Declare(xxhash

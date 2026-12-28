@@ -588,6 +588,13 @@ void UnifiedExtractor::process_go_reference(TSNode node,
                 return;
             }
         }
+        // `func() {...}()` runs the literal where it stands: no name is called.
+        TSNode callee = func;
+        while (get_node_type(callee) == "parenthesized_expression" &&
+               ts_node_named_child_count(callee) == 1) {
+            callee = ts_node_named_child(callee, 0);
+        }
+        if (get_node_type(callee) == "func_literal") return;
         Reference cref = create_call_reference(func, node);
         cref.never_member =
             std::string_view(ts_node_type(func)) == "identifier";
