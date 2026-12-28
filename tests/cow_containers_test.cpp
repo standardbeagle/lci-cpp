@@ -2,7 +2,9 @@
 
 #include <gtest/gtest.h>
 
+#include <iterator>
 #include <map>
+#include <new>
 #include <random>
 #include <string>
 #include <string_view>
@@ -99,6 +101,58 @@ TEST(CowVectorTest, PushesAndPopsAcrossChunks) {
     EXPECT_EQ(vector.back(), "new");
     EXPECT_EQ(std::vector<std::string>(copy.begin(), copy.end()).size(), 100u);
     EXPECT_EQ(copy[30], "30");
+}
+
+// A value whose copy fails when it is told to.
+struct Fragile {
+    static inline int copies_left = -1;
+    int value{};
+    Fragile() = default;
+    explicit Fragile(int v) : value(v) {}
+    Fragile(const Fragile& other) : value(other.value) {
+        if (copies_left == 0) throw std::bad_alloc();
+        if (copies_left > 0) --copies_left;
+    }
+    Fragile(Fragile&&) noexcept = default;
+    Fragile& operator=(const Fragile&) = default;
+    Fragile& operator=(Fragile&&) noexcept = default;
+};
+
+TEST(CowVectorTest, StaysAsItWasWhenAWriteFails) {
+    for (const int size : {1, 31, 32, 33, 64, 70}) {
+        CowVector<Fragile> before;
+        for (int i = 0; i < size; ++i) before.push_back(Fragile(i));
+        CowVector<Fragile> after = before;
+        const Fragile more(size);
+        Fragile::copies_left = 0;
+        EXPECT_THROW(after.emplace_back(more), std::bad_alloc);
+        if (size % 32 != 1) {
+            EXPECT_THROW(after.pop_back(), std::bad_alloc);
+        }
+        Fragile::copies_left = -1;
+        ASSERT_EQ(after.size(), static_cast<size_t>(size));
+        after.emplace_back(more);
+        for (int i = 0; i <= size; ++i) {
+            EXPECT_EQ(after[static_cast<size_t>(i)].value, i);
+        }
+        while (!after.empty()) after.pop_back();
+        EXPECT_EQ(before.size(), static_cast<size_t>(size));
+    }
+}
+
+TEST(CowMapTest, IsSoundWhenItsGrowthFails) {
+    CowMap<int, Fragile> before;
+    for (int i = 0; i < 32; ++i) before[i].value = i;
+    CowMap<int, Fragile> after = before;
+    Fragile::copies_left = 10;
+    EXPECT_THROW(after[32], std::bad_alloc);
+    Fragile::copies_left = -1;
+    EXPECT_EQ(after.size(), static_cast<size_t>(
+                                std::distance(after.begin(), after.end())));
+    for (int i = 0; i < 100; ++i) after[i].value = i;
+    EXPECT_EQ(after.size(), 100u);
+    EXPECT_EQ(before.size(), 32u);
+    EXPECT_EQ(before.find(31)->second.value, 31);
 }
 
 }  // namespace

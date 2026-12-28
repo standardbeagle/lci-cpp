@@ -230,7 +230,11 @@ class CowMap {
         if (size <= chunks_.size() * kEntriesPerChunk) return;
         size_t count = chunks_.empty() ? 1 : chunks_.size();
         while (size > count * kEntriesPerChunk) count *= 4;
+        // Counted anew on the way, so that a throw leaves a map that is
+        // sound, though without the entries not yet moved.
         std::vector<ChunkPtr> before = std::move(chunks_);
+        chunks_.clear();
+        size_ = 0;
         chunks_.assign(count, nullptr);
         for (ChunkPtr& chunk : before) {
             if (chunk == nullptr) continue;
@@ -238,11 +242,12 @@ class CowMap {
                 chunk->owner == owner_.id() && chunk.use_count() == 1;
             for (auto& [key, value] : chunk->data) {
                 Data& data = writable(chunks_[chunk_of(key)]);
-                if (own) {
-                    data.try_emplace(key, std::move(value));
-                } else {
-                    data.try_emplace(key, value);
-                }
+                // Copied first: flat_hash_map counts an entry whose
+                // construction throws.
+                K new_key(key);
+                V new_value = own ? V(std::move(value)) : V(value);
+                data.try_emplace(std::move(new_key), std::move(new_value));
+                ++size_;
             }
             chunk.reset();
         }
@@ -306,22 +311,26 @@ class CowVector {
 
     template <typename... Args>
     T& emplace_back(Args&&... args) {
-        if (size_ % kPerChunk == 0) chunks_.emplace_back();
-        Data& data = cow_detail::writable(chunks_.back(), owner_);
+        // A new chunk goes in last: a throw before leaves all as it was.
+        ChunkPtr fresh;
+        const bool full = size_ % kPerChunk == 0;
+        Data& data =
+            cow_detail::writable(full ? fresh : chunks_.back(), owner_);
         if (data.capacity() < kPerChunk) data.reserve(kPerChunk);
         data.emplace_back(std::forward<Args>(args)...);
+        if (full) chunks_.push_back(std::move(fresh));
         ++size_;
         return data.back();
     }
     void push_back(T value) { emplace_back(std::move(value)); }
 
     void pop_back() {
-        --size_;
-        if (size_ % kPerChunk == 0) {
+        if (size_ % kPerChunk == 1) {
             chunks_.pop_back();
         } else {
             cow_detail::writable(chunks_.back(), owner_).pop_back();
         }
+        --size_;
     }
 
     void clear() {
