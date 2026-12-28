@@ -10,6 +10,7 @@
 #include <fstream>
 #include <iostream>
 #include <iterator>
+#include <random>
 #include <thread>
 #include <utility>
 
@@ -164,17 +165,21 @@ bool save_printed(const std::string& text, const fs::path& file) {
         const auto written = entry.last_write_time(gone);
         if (!gone && now - written > kKeptFor) fs::remove(entry.path(), gone);
     }
-    const fs::path partial =
-        file.string() + "." +
-        hex(static_cast<uint64_t>(
-            std::chrono::steady_clock::now().time_since_epoch().count()));
+    std::random_device random;
+    const fs::path partial = file.string() + "." +
+                             hex((uint64_t{random()} << 32) | random());
+    bool kept = false;
     {
         std::ofstream out(partial, std::ios::binary);
         out << text;
-        if (!out.flush()) return false;
+        kept = static_cast<bool>(out.flush());
     }
-    fs::rename(partial, file, ec);
-    return !ec;
+    if (kept) {
+        fs::rename(partial, file, ec);
+        kept = !ec;
+    }
+    if (!kept) fs::remove(partial, ec);
+    return kept;
 }
 
 /// The directory whose index would hold the file.
@@ -259,9 +264,12 @@ std::optional<json> shorter_output(const json& event) {
             printed_file(input.at("command").get_ref<const std::string&>());
         if (!parsed) return std::nullopt;
         printed = std::move(*parsed);
+        candidates = {cwd / printed.directory / printed.path};
         // The event's directory may be the one before or after the `cd`.
-        candidates = {cwd / printed.directory / printed.path,
-                      cwd / printed.path};
+        if (!printed.directory.empty() &&
+            fs::path(printed.directory).is_relative()) {
+            candidates.push_back(cwd / printed.path);
+        }
         text = output.at("stdout").get_ptr<std::string*>();
     } else if (tool == "Read") {
         if (output.value("type", "") != "text") return std::nullopt;
@@ -302,10 +310,12 @@ std::optional<json> shorter_output(const json& event) {
         if (!root) return std::nullopt;
         const auto outline = indexed_outline(*root, file, *content);
         if (!outline) return std::nullopt;
-        const bool whole_file = tool == "Read" ? !input.contains("offset") &&
-                                                     !input.contains("limit")
-                                               : asked.first == 1 &&
-                                                     asked.last == asked.total;
+        // By what was asked: a range that covers a short file is a range.
+        const bool whole_file =
+            tool == "Read"
+                ? !input.contains("offset") && !input.contains("limit")
+                : printed.first == 1 && printed.last == 0 &&
+                      printed.from_end == 0;
         const fs::path saved = place_for(*text);
         auto shorter =
             shortened(root->generic_string(), file.generic_string(), asked,
@@ -454,7 +464,7 @@ std::optional<std::string> shortened(const std::string& root,
     const int printed = asked.last - asked.first + 1;
     // Whoever names a range gets its lines, as many as `lci show` gives.
     const int shown = whole_file ? 0 : std::min(printed, kShowMaxLines);
-    if (shown == printed) return std::nullopt;
+    if (printed <= shown) return std::nullopt;
 
     std::string out;
     size_t end = 0;

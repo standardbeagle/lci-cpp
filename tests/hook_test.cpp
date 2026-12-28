@@ -205,11 +205,14 @@ class HookEventTest : public ::testing::Test {
         std::filesystem::create_directories(root_ / ".git");
         root_ = std::filesystem::canonical(root_);
         std::string source = "package demo\n\n";
-        for (int i = 0; i < 12; ++i) {
+        for (int i = 0; i < 20; ++i) {
             source += "func Step" + std::to_string(i) + "(total int) int {\n" +
                       lines_of_code(1, 30) + "\treturn total\n}\n\n";
         }
         write("steps.go", source);
+        write("short.go",
+              "package demo\n\nfunc Short(total int) int {\n" +
+                  lines_of_code(1, 150) + "\treturn total\n}\n");
         write("t.jsonl", "");
         run({"search", "Step1"});
     }
@@ -299,6 +302,27 @@ TEST_F(HookEventTest, PrintOfALargeFileBecomesItsOutline) {
     // Every other field stays as the tool gave it.
     response["stdout"] = event["tool_response"]["stdout"];
     EXPECT_EQ(response, event["tool_response"]);
+}
+
+TEST_F(HookEventTest, RangeBeyondTheEndOfTheFileIsStillARange) {
+#ifdef _WIN32
+    GTEST_SKIP() << "the test pipes the event through /bin/sh";
+#endif
+    const std::string small = read(path("short.go"));
+    EXPECT_NE(answer(bash("cat short.go", small)), "");
+    const std::string large = read(path("steps.go"));
+    for (const std::string print :
+         {"head -n 900 ", "sed -n '1,900p' ", "tail -n 900 "}) {
+        EXPECT_EQ(answer(bash(print + "short.go", small)), "") << print;
+        const std::string out = answer(bash(print + "steps.go", large));
+        ASSERT_NE(out, "") << print;
+        const std::string text = json::parse(
+            out)["hookSpecificOutput"]["updatedToolOutput"]["stdout"];
+        EXPECT_TRUE(text.starts_with("package demo\n")) << text;
+        EXPECT_NE(text.find("[lci: outline in place of lines 201-"),
+                  std::string::npos)
+            << text;
+    }
 }
 
 TEST_F(HookEventTest, ReadOfALargeFileBecomesItsOutline) {
