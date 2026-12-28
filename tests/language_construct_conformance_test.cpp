@@ -37,7 +37,7 @@ bool tree_has_error(TSNode node) {
 
 ExtractionResults extract_spec_fixture(
     Language language, std::string_view extension, std::string_view path,
-    std::string_view source) {
+    std::string_view source, bool conforms = true) {
     auto parser = make_parser(language);
     EXPECT_TRUE(parser) << path;
     if (!parser) return {};
@@ -47,8 +47,8 @@ ExtractionResults extract_spec_fixture(
         static_cast<uint32_t>(source.size())));
     EXPECT_TRUE(tree) << path;
     if (!tree) return {};
-    EXPECT_FALSE(tree_has_error(ts_tree_root_node(tree.get())))
-        << path << " fixture no longer conforms to the pinned grammar";
+    EXPECT_EQ(tree_has_error(ts_tree_root_node(tree.get())), !conforms)
+        << path << " fixture and the pinned grammar no longer agree";
 
     UnifiedExtractor extractor;
     extractor.init(source, 1, extension, path);
@@ -963,10 +963,11 @@ end
 /// "name:kind@line" of every symbol, in the order of the file.
 std::vector<std::string> placed_symbols(Language language,
                                         std::string_view extension,
-                                        std::string_view source) {
+                                        std::string_view source,
+                                        bool conforms = true) {
     auto graph = extract_spec_fixture(language, extension,
                                       "fixture" + std::string(extension),
-                                      source);
+                                      source, conforms);
     std::vector<std::string> out;
     for (const auto& s : graph.symbols) {
         out.push_back(s.name + ":" + std::string(to_string(s.type)) + "@" +
@@ -996,8 +997,10 @@ public class Sink
 {
     public Sink() { }
 }
-)");
-    EXPECT_EQ(std::count(placed.begin(), placed.end(), "Write:method@7"), 1);
+)",
+                                       /*conforms=*/false);
+    EXPECT_EQ(std::count(placed.begin(), placed.end(), "Write:method@7"), 1)
+        << ::testing::PrintToString(placed);
     EXPECT_EQ(std::count(placed.begin(), placed.end(), "Sink:constructor@15"),
               1);
     for (const auto& symbol : placed) {

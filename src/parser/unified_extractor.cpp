@@ -702,8 +702,10 @@ TSNode UnifiedExtractor::first_declaring_child(TSNode node) {
             after_attribute = true;
             continue;
         }
+        // Where C# has no rule for an `#if`, the parser makes it an error node.
         if (after_attribute &&
-            (type.ends_with("comment") || type.starts_with("preproc_"))) {
+            (type.ends_with("comment") || type.starts_with("preproc_") ||
+             (type == "ERROR" && node_text(child).starts_with('#')))) {
             continue;
         }
         if (type == "modifiers") {
