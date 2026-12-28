@@ -185,7 +185,8 @@ int count_declarations_without_body(std::string_view content,
     parser::Language language{};
     if (!parser::language_from_extension(extension, language) ||
         (language != parser::Language::Cpp && language != parser::Language::C &&
-         language != parser::Language::TypeScript)) {
+         language != parser::Language::TypeScript &&
+         language != parser::Language::Tsx)) {
         return 0;
     }
     auto ts_parser = parser::make_parser(language);
