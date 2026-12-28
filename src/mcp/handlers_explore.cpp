@@ -1000,7 +1000,8 @@ void register_explore_handlers(McpServer& server, MasterIndex* indexer) {
     server.add_tool(
         {"show",
          "Read functions by name instead of reading files: the whole code of "
-         "each target as plain text with line numbers, doc comment included. "
+         "each target as plain text under its file and lines, doc comment "
+         "included. "
          "Use it in place of sed, cat or a file read when you know a name or "
          "a line. A target over max_lines answers with its head, an outline "
          "of the rest and the target that shows it.",

@@ -1,5 +1,5 @@
 api/handler.go:8-11 function Logf
-8	// Logf writes a formatted line to stderr. Impure (I/O).
-9	func Logf(format string, args ...interface{}) {
-10		fmt.Fprintf(os.Stderr, format+"\n", args...)
-11	}
+// Logf writes a formatted line to stderr. Impure (I/O).
+func Logf(format string, args ...interface{}) {
+	fmt.Fprintf(os.Stderr, format+"\n", args...)
+}

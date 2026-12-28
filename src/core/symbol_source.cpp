@@ -319,8 +319,6 @@ void SourceAnswer::add(std::string_view target) {
 
 void SourceAnswer::print(const SourceFile& file, LineSpan span) {
     for (int n = span.first; n <= std::min(span.last, file.line_count()); ++n) {
-        out_.text += std::to_string(n);
-        out_.text += '\t';
         out_.text += file.line(n);
         out_.text += '\n';
     }
