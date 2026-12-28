@@ -110,7 +110,8 @@ def flatten(nodes, owner=None, local=False):
         s["name"] = plain(s["name"])
         r, sel = (s["range"], s["selectionRange"]) if "range" in s else (s["location"]["range"],) * 2
         yield {"name": s["name"], "kind": kind, "line": sel["start"]["line"] + 1, "col": sel["start"]["character"],
-               "start": r["start"]["line"] + 1, "end": r["end"]["line"] + 1, "owner": owner, "local": local}
+               "start": r["start"]["line"] + 1, "end": r["end"]["line"] + 1, "end_col": r["end"]["character"],
+               "owner": owner, "local": local}
         yield from flatten(s.get("children"), s["name"], local or (kind not in HOLDERS and s["name"] != "script"))
 
 

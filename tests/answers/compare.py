@@ -172,7 +172,10 @@ class Repo:
         saved = self.mcp.call("context", operation="save", refs=[ref], to_string=True)
         j = self.mcp.call("context", operation="load", from_string=saved["manifest"]) if "manifest" in saved else saved
         r = (j.get("refs") or [{}])[0] if isinstance(j, dict) else {}
-        want = "\n".join(self.lines(e["file"])[e["line"] - 1:e["end"]]).strip().rstrip(",;")
+        # A range can end at the start of the line after the last one.
+        want = self.lines(e["file"])[e["line"] - 1:e["end"]]
+        want[-1] = want[-1][:e["end_col"]]
+        want = "\n".join(want).strip().rstrip(",;")
         got = (r.get("source") or "").replace("\r", "").strip().rstrip(",;")
         same = any(g == want for g in (got, "\n".join(got.split("\n")[1:]))) or want in got and len(got) < len(want) + 400
         said = isinstance(j, dict) and any(u.get("symbol") == name for u in j.get("unresolved", []))
