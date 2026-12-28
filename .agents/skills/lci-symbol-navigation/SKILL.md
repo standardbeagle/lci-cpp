@@ -1,6 +1,6 @@
 ---
 name: lci-symbol-navigation
-description: "Use when: changing or debugging lci def/refs/callers/tree/symbols/inspect/browse/list, MCP list_symbols/inspect_symbol/browse_file/find_files/callers, the symbol store, reference tracker, call resolution, import resolver, object IDs, pagination, or comparing lci navigation against ctags, LSP, SCIP, cscope, GNU global, Serena."
+description: "Use when: changing or debugging lci def/refs/callers/tree/symbols/inspect/browse/show/list, MCP list_symbols/inspect_symbol/browse_file/find_files/callers, the symbol store, reference tracker, call resolution, import resolver, object IDs, pagination, or comparing lci navigation against ctags, LSP, SCIP, cscope, GNU global, Serena."
 ---
 
 # LCI Symbol Navigation
@@ -21,6 +21,7 @@ Symbol navigation answers "where is X defined, who references it, who calls it, 
 | CLI `browse` (alias `br`) | `src/cli/main.cpp:948` -> `run_browse` `src/cli/commands_query.cpp:661` | POST /browse-file; `--imports`, `--stats`, `-s` default `line` |
 | MCP `list_symbols` | `src/mcp/handlers_explore.cpp:1049` (handler `:661`) | `kind` required; `max` clamp [1,500] via `normalize_page` |
 | MCP `inspect_symbol` | `src/mcp/handlers_explore.cpp:1100` (handler `:740`) | `name` or `id`; `include` default `all` incl. `type_hierarchy` |
+| CLI `show`, MCP `show`, HTTP POST `/show` | `run_show` `src/cli/commands_query.cpp`, `handle_show` `src/mcp/handlers_explore.cpp`, `IndexServer::handle_show` | all three pass on the text of `show_source` (`src/core/symbol_source.cpp`): whole bodies by name, `File:Name` or `File:120-180` |
 | MCP `browse_file` | `src/mcp/handlers_explore.cpp:1134` (handler `:861`) | `file` glob or `file_id`; `show_stats`; `ambiguous[]` on basename collision |
 | MCP `callers` | `src/mcp/handlers_explore.cpp:1169` (handler `:832`) | `name`; `max` clamp [1,1000]; shared report builder |
 | MCP `find_files` | `src/mcp/handlers_core.cpp:329` -> `handle_find_files` `src/mcp/handlers_find_files.cpp` | fuzzy + glob; `filter`, `flags` (`ci`,`exact`), `directory`, `include_hidden`; `max` clamp [1,200] |

@@ -111,8 +111,8 @@ TEST(McpResponse, LossyDumpToleratesInvalidUtf8) {
 
 // -- Tool registration tests --------------------------------------------------
 
-TEST_F(McpServerTest, RegistersAll15Tools) {
-    EXPECT_EQ(server_->tool_count(), 15u);
+TEST_F(McpServerTest, RegistersAll16Tools) {
+    EXPECT_EQ(server_->tool_count(), 16u);
     // Registration order follows the register_*_handlers bundle order (not a
     // single registrar), so assert distinct names (no shadow double-registration
     // under forward-iter dispatch) + presence of the boundary tools, not order.
@@ -120,7 +120,7 @@ TEST_F(McpServerTest, RegistersAll15Tools) {
     for (size_t i = 0; i < server_->tool_count(); ++i) {
         names.insert(server_->tool_at(i).name);
     }
-    EXPECT_EQ(names.size(), 15u) << "tool names must be unique (no shadows)";
+    EXPECT_EQ(names.size(), 16u) << "tool names must be unique (no shadows)";
     EXPECT_TRUE(names.count("info"));
     EXPECT_TRUE(names.count("search"));
     EXPECT_TRUE(names.count("browse_file"));
@@ -558,6 +558,7 @@ TEST_F(McpServerTest, EverySchemaParameterHasAReader) {
         {"browse_file", {"handlers_explore.cpp"}},
         {"list_symbols", {"handlers_explore.cpp"}},
         {"callers", {"handlers_explore.cpp"}},
+        {"show", {"handlers_explore.cpp"}},
         {"inspect_symbol", {"handlers_explore.cpp"}},
         {"code_insight", {"handlers_analysis.cpp", "insight_sections.cpp"}},
         {"context", {"handlers_context.cpp", "context_manifest_expander.cpp"}},
@@ -711,7 +712,7 @@ TEST_F(McpStdioTest, ToolsList) {
     EXPECT_EQ(tools_resp["id"], 2);
 
     auto& tools = tools_resp["result"]["tools"];
-    EXPECT_EQ(tools.size(), 15u);
+    EXPECT_EQ(tools.size(), 16u);
 
     // Tools emit alphabetically by name. First tool alphabetically across the
     // 15 registered names is "browse_file".
@@ -1170,9 +1171,9 @@ TEST_F(McpStdioTest, AllToolSchemasValid) {
     }
 }
 
-// -- Verify all 15 tool names --------------------------------------------------
+// -- Verify all tool names -----------------------------------------------------
 
-TEST_F(McpStdioTest, All15ToolNamesPresent) {
+TEST_F(McpStdioTest, AllToolNamesPresent) {
     auto responses = exchange({
         make_request("initialize", 1),
         make_request("tools/list", 2),
@@ -1188,7 +1189,8 @@ TEST_F(McpStdioTest, All15ToolNamesPresent) {
         "debug_info",      "find_files",     "get_context",
         "git_analysis",    "index_stats",    "info",
         "inspect_symbol",  "list_symbols",   "search",
-        "semantic_annotations", "side_effects",
+        "semantic_annotations", "show",
+        "side_effects",
     };
 
     ASSERT_EQ(tools.size(), expected.size());

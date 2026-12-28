@@ -16,6 +16,7 @@
 #include <lci/core/callers_report.h>
 #include <lci/core/file_outline.h>
 #include <lci/core/symbol_filter.h>
+#include <lci/core/symbol_source.h>
 #include <lci/core/reference_tracker.h>
 #include <lci/core/text.h>
 #include <lci/pagination.h>
@@ -481,6 +482,45 @@ void IndexServer::handle_inspect_symbol(const httplib::Request& req,
     j["symbols"] = symbols;
     j["count"] = static_cast<int>(symbols.size());
     json_response(res, j);
+}
+
+// -- Endpoint: /show ----------------------------------------------------------
+
+void IndexServer::handle_show(const httplib::Request& req,
+                              httplib::Response& res) {
+    if (!require_ready(res)) return;
+
+    nlohmann::json body;
+    try {
+        body = nlohmann::json::parse(req.body);
+    } catch (const nlohmann::json::exception&) {
+        error_response(res, 400, "invalid JSON body");
+        return;
+    }
+
+    std::vector<std::string> targets;
+    int max_lines = kShowMaxLines;
+    std::string decode_error;
+    if (!server_request::require_object(body, decode_error) ||
+        !server_request::optional_string_array(body, "targets", targets,
+                                               decode_error) ||
+        !server_request::optional_field(body, "max_lines", max_lines,
+                                        decode_error)) {
+        error_response(res, 400, decode_error);
+        return;
+    }
+    if (max_lines < 1) {
+        error_response(res, 400, "max_lines must be 1 or more");
+        return;
+    }
+
+    ShownSource shown = show_source(*indexer_, targets, max_lines);
+    if (shown.asked == 0) {
+        error_response(res, 400, "targets is required");
+        return;
+    }
+    json_response(res, {{"text", std::move(shown.text)},
+                        {"not_found", std::move(shown.not_found)}});
 }
 
 // -- Endpoint: /browse-file ---------------------------------------------------

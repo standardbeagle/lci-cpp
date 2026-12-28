@@ -56,6 +56,21 @@ lci refs SYMBOL      # find symbol references
 lci tree SYMBOL       # function call hierarchy with annotations
 ```
 
+## Reading code
+
+```sh
+lci show Move                      # every function or type of this name, whole
+lci show Mover.Move,Stop           # several, one of them by its type too
+lci show src/Mover.cs:Move         # the one in this file
+lci show src/Mover.cs:120-180      # these lines and the functions they touch
+lci show Move --max-lines 500      # up to 500 lines of it (200 by default)
+```
+
+The comment and attributes above a function come with it, and each line has its
+number in the file. A definition over the limit answers with its head, an
+outline of the rest and the command for more. The exit status is 1 when a
+target names nothing.
+
 ## Git analysis
 
 ```sh

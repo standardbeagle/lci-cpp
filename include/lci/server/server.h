@@ -492,6 +492,7 @@ class IndexServer {
                                httplib::Response& res);
     void handle_browse_file(const httplib::Request& req,
                             httplib::Response& res);
+    void handle_show(const httplib::Request& req, httplib::Response& res);
 
     // -- Helpers --------------------------------------------------------------
     void json_response(httplib::Response& res, const nlohmann::json& body);

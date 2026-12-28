@@ -4,6 +4,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include <lci/core/callers_report.h>
@@ -663,6 +664,21 @@ ToolResult handle_inspect_symbol(const nlohmann::json& params,
     return make_json_response(response);
 }
 
+// -- handle_show --------------------------------------------------------------
+
+ToolResult handle_show(const nlohmann::json& params, MasterIndex& indexer) {
+    const std::string targets = params.value("targets", "");
+    const int max_lines = params.value("max_lines", kShowMaxLines);
+    if (max_lines < 1) {
+        return make_error_response("show", "'max_lines' must be 1 or more");
+    }
+    ShownSource shown = show_source(indexer, {targets}, max_lines);
+    if (shown.asked == 0) {
+        return make_error_response("show", "'targets' parameter is required");
+    }
+    return {std::move(shown.text), shown.not_found.size() == shown.asked};
+}
+
 // -- handle_callers -----------------------------------------------------------
 
 ToolResult handle_callers(const nlohmann::json& params, MasterIndex& indexer) {
@@ -979,6 +995,32 @@ void register_explore_handlers(McpServer& server, MasterIndex* indexer) {
         },
         // concurrent_ok proof: tracker.pin() snapshot + snapshot-based file
         // path / content store reads; only const statics.
+        /*concurrent_ok=*/true);
+
+    server.add_tool(
+        {"show",
+         "Read functions by name instead of reading files: the whole code of "
+         "each target as plain text with line numbers, doc comment included. "
+         "Use it in place of sed, cat or a file read when you know a name or "
+         "a line. A target over max_lines answers with its head, an outline "
+         "of the rest and the target that shows it.",
+         {{"targets", "string",
+           "REQUIRED: one or more, comma-separated: Name, Type.Name, "
+           "path/File.cs:Name, or path/File.cs:120-180 (the functions those "
+           "lines touch)",
+           ""},
+          {"max_lines", "integer",
+           "Most lines for one target (default: 200)", ""}},
+         {"targets"}},
+        [indexer](const nlohmann::json& p) -> ToolResult {
+            if (!indexer) {
+                return make_unavailable_response(
+                    "show", "index not available",
+                    "retry shortly; the server is still starting or indexing");
+            }
+            return handle_show(p, *indexer);
+        },
+        // concurrent_ok proof: show_source reads one published generation.
         /*concurrent_ok=*/true);
 
     server.add_tool(

@@ -397,6 +397,15 @@ TEST_F(ClientTest, BrowseFile) {
     EXPECT_TRUE(j->contains("symbols"));
 }
 
+TEST_F(ClientTest, Show) {
+    std::string err;
+    auto j = client_->show({"Add"}, 200, err);
+    ASSERT_TRUE(j.has_value()) << err;
+    EXPECT_NE((*j)["text"].get<std::string>().find("main.go:"),
+              std::string::npos)
+        << *j;
+}
+
 TEST_F(ClientTest, BrowseFileNotFound) {
     std::string err;
     BrowseFileRequest req;

@@ -68,6 +68,7 @@ additionally accept `GET` with no body. Responses are `application/json`.
 | `POST /list-symbols` | Enumerate + filter symbols |
 | `POST /inspect-symbol` | Deep inspect one symbol |
 | `POST /browse-file` | Symbol outline for a file |
+| `POST /show` | Whole code of functions and types (`lci show`): `{"targets": ["Name", "a.go:10-40"], "max_lines": 200}` answers `{"text", "not_found"}` |
 | `POST /callers` | Resolved call sites for a symbol |
 | `POST /mcp` | Generic MCP JSON-RPC bridge (`lci mcp` forwards stdio frames here so bridged clients share this server's warmed index); `501` if this server has no MCP hosting enabled |
 | `GET /ping` | Liveness check, no body |

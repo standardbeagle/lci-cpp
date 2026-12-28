@@ -1308,7 +1308,7 @@ TEST_F(ExploreIndexTestFixture, RegisterExploreHandlers) {
     McpServer server(config, *indexer_, nullptr);
     size_t before = server.tool_count();
     register_explore_handlers(server, indexer_.get());
-    EXPECT_EQ(server.tool_count(), before + 4);
+    EXPECT_EQ(server.tool_count(), before + 5);
 }
 
 TEST_F(ExploreIndexTestFixture, RegisterIndexHandlers) {
