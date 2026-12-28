@@ -3,6 +3,8 @@
 
 #include <algorithm>
 #include <cctype>
+#include <chrono>
+#include <optional>
 
 #include <httplib.h>
 
@@ -31,6 +33,47 @@ bool valid_tcp_address(const std::string& addr) {
 }
 }  // namespace
 #endif
+
+namespace {
+// The one place that opens a connection to the server at `address`: a Unix
+// socket, on Windows "127.0.0.1:<port>". Empty, with `error` set, when the
+// address cannot be one.
+std::optional<httplib::Client> open_connection(
+    const std::string& address, std::chrono::milliseconds connect_timeout,
+    std::chrono::milliseconds read_timeout, std::string& error) {
+#ifdef _WIN32
+    if (!valid_tcp_address(address)) {
+        error = "failed to connect to server at " + address +
+                ": invalid address";
+        return std::nullopt;
+    }
+    httplib::Client cli("http://" + address);
+#else
+    (void)error;
+    httplib::Client cli(address);
+    cli.set_address_family(AF_UNIX);
+#endif
+#ifdef SO_NOSIGPIPE
+    // macOS has no send flag for this (Linux: CPPHTTPLIB_SEND_FLAGS in
+    // CMakeLists.txt). A server that closes during a send is a failed request,
+    // not a SIGPIPE that ends this process. Only this socket: `lci search |
+    // head` relies on the signal.
+    cli.set_socket_options([](socket_t sock) {
+        httplib::set_socket_opt(sock, SOL_SOCKET, SO_NOSIGPIPE, 1);
+    });
+#endif
+    cli.set_connection_timeout(connect_timeout);
+    cli.set_read_timeout(read_timeout);
+    // Local IPC: never negotiate compression. httplib advertises "br, gzip"
+    // by default (this build links brotli+zlib), and the server then
+    // brotli-encodes large responses at max quality — measured 1.86s vs
+    // 0.11s uncompressed for a 176 KB /search page over the unix socket.
+    // Compression buys nothing on a local socket; identity keeps the
+    // round-trip at transfer cost.
+    cli.set_default_headers({{"Accept-Encoding", "identity"}});
+    return cli;
+}
+}  // namespace
 
 Client::Client() : socket_path_(get_socket_path()) {
     portable::prime_ctype_narrow_cache();
@@ -468,25 +511,14 @@ void Client::set_timeout(std::chrono::milliseconds timeout) {
 
 int Client::mcp_dispatch(const std::string& line, std::string& response_out,
                          std::string& error) {
-#ifdef _WIN32
-    if (!valid_tcp_address(socket_path_)) {
-        error = "failed to connect to server at " + socket_path_ +
-                ": invalid address";
-        return kMcpUnreachable;
-    }
-    httplib::Client cli("http://" + socket_path_);
-#else
-    httplib::Client cli(socket_path_);
-    cli.set_address_family(AF_UNIX);
-#endif
-    cli.set_connection_timeout(timeout_);
     // A tool call blocks server-side until the index + MCP runtime are
     // warm; the read timeout must cover a full first index, not one IPC
     // round-trip.
-    cli.set_read_timeout(std::chrono::minutes{15});
-    cli.set_default_headers({{"Accept-Encoding", "identity"}});
+    auto cli = open_connection(socket_path_, timeout_,
+                               std::chrono::minutes{15}, error);
+    if (!cli) return kMcpUnreachable;
 
-    auto res = cli.Post("/mcp", line, "application/json");
+    auto res = cli->Post("/mcp", line, "application/json");
     if (!res) {
         const bool unreachable =
             res.error() == httplib::Error::Connection ||
@@ -518,29 +550,10 @@ std::optional<nlohmann::json> Client::post_at(const std::string& path,
 std::optional<nlohmann::json> Client::post_json(const std::string& path,
                                                 const nlohmann::json& body,
                                                 std::string& error) {
-#ifdef _WIN32
-    // On Windows, socket_path_ is "127.0.0.1:<port>" for TCP transport.
-    if (!valid_tcp_address(socket_path_)) {
-        error = "failed to connect to server at " + socket_path_ +
-                ": invalid address";
-        return std::nullopt;
-    }
-    httplib::Client cli("http://" + socket_path_);
-#else
-    httplib::Client cli(socket_path_);
-    cli.set_address_family(AF_UNIX);
-#endif
-    cli.set_connection_timeout(timeout_);
-    cli.set_read_timeout(timeout_);
-    // Local IPC: never negotiate compression. httplib advertises "br, gzip"
-    // by default (this build links brotli+zlib), and the server then
-    // brotli-encodes large responses at max quality — measured 1.86s vs
-    // 0.11s uncompressed for a 176 KB /search page over the unix socket.
-    // Compression buys nothing on a local socket; identity keeps the
-    // round-trip at transfer cost.
-    cli.set_default_headers({{"Accept-Encoding", "identity"}});
+    auto cli = open_connection(socket_path_, timeout_, timeout_, error);
+    if (!cli) return std::nullopt;
 
-    auto res = cli.Post(path, body.dump(), "application/json");
+    auto res = cli->Post(path, body.dump(), "application/json");
     if (!res) {
         error = "failed to connect to server at " + socket_path_ + ": " +
                 httplib::to_string(res.error());
@@ -563,23 +576,10 @@ std::optional<nlohmann::json> Client::post_json(const std::string& path,
 
 std::optional<nlohmann::json> Client::get_json(const std::string& path,
                                                std::string& error) {
-#ifdef _WIN32
-    if (!valid_tcp_address(socket_path_)) {
-        error = "failed to connect to server at " + socket_path_ +
-                ": invalid address";
-        return std::nullopt;
-    }
-    httplib::Client cli("http://" + socket_path_);
-#else
-    httplib::Client cli(socket_path_);
-    cli.set_address_family(AF_UNIX);
-#endif
-    cli.set_connection_timeout(timeout_);
-    cli.set_read_timeout(timeout_);
-    // See post_json: no compression negotiation over local IPC.
-    cli.set_default_headers({{"Accept-Encoding", "identity"}});
+    auto cli = open_connection(socket_path_, timeout_, timeout_, error);
+    if (!cli) return std::nullopt;
 
-    auto res = cli.Get(path);
+    auto res = cli->Get(path);
     if (!res) {
         error = "failed to connect to server at " + socket_path_ + ": " +
                 httplib::to_string(res.error());

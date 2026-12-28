@@ -385,13 +385,15 @@ void UnifiedExtractor::visit_node(TSNode node) {
         complexity_stack_.push_back(1);  // base complexity = 1
 
         // Side-effect lifecycle: the outermost function takes the effects of
-        // the functions written inside it. A named one among those is read
-        // once more on its own when the outermost is done.
+        // the functions written inside it. Each of those is read once more on
+        // its own when the outermost is done, if it is a symbol: it has a
+        // name, or it is a function literal of Go.
         if (side_effects_) {
             if (se_func_depth_ == 0) {
                 begin_side_effects(node, node_type, /*enclosing_frame=*/-1);
             } else {
-                if (!extract_function_name(node, node_type).empty()) {
+                if (node_type == "func_literal" ||
+                    !extract_function_name(node, node_type).empty()) {
                     nested_functions_.push_back(
                         {node, side_effects_->current_frame()});
                 }

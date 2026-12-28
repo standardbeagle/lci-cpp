@@ -694,17 +694,13 @@ TEST(SymbolLocationIndexTest, BenchmarkPositionLookup) {
 // ---------------------------------------------------------------------------
 TEST(SymbolStoreTest, SetUpdateCostPerSymbolIndependentOfNameBucketSize) {
     constexpr int kSymbolCount = 20000;
-    constexpr int kSharedNameCount = 5;
     auto build = [](bool shared_names) {
-        static const char* kNames[kSharedNameCount] = {
-            "render", "get", "set", "init", "constructor"};
         SymbolStore store(kSymbolCount);
         for (int i = 0; i < kSymbolCount; ++i) {
             // One file per symbol so the file bucket stays size 1 and the
             // measured dimension is the shared-name bucket.
             const std::string name =
-                shared_names ? kNames[i % kSharedNameCount]
-                             : "unique_" + std::to_string(i);
+                shared_names ? "render" : "unique_" + std::to_string(i);
             store.set(static_cast<SymbolID>(i + 1),
                       make_symbol(static_cast<SymbolID>(i + 1),
                                   name, SymbolType::Function,
@@ -732,28 +728,28 @@ TEST(SymbolStoreTest, SetUpdateCostPerSymbolIndependentOfNameBucketSize) {
         v.assign(all.begin(), all.end());
         return v;
     };
-    auto best_per_symbol = [&](bool shared_names) {
-        SymbolStore store = build(shared_names);
-        auto snap = take_snapshot(store);
-        (void)reset_pass(store, snap);  // warmup
-        long long best = std::numeric_limits<long long>::max();
-        for (int rep = 0; rep < 5; ++rep) {
-            best = std::min(best, reset_pass(store, snap));
-        }
-        EXPECT_EQ(store.stats().total_symbols, kSymbolCount);
-        EXPECT_EQ(static_cast<int>(store.get_symbols_by_name("render").size()),
-                  shared_names ? kSymbolCount / kSharedNameCount : 0);
-        return best;
-    };
+    SymbolStore unique = build(false);
+    SymbolStore shared = build(true);
+    auto unique_snap = take_snapshot(unique);
+    auto shared_snap = take_snapshot(shared);
+    (void)reset_pass(unique, unique_snap);  // warmup
+    (void)reset_pass(shared, shared_snap);
 
-    long long unique_ns = best_per_symbol(false);
-    long long shared_ns = best_per_symbol(true);
-    // unique_ns is reset_pass's total divided by snapshot.size() -- a
-    // per-symbol AVERAGE. Each store.set() hashes once, so the whole pass is
-    // far above the symbol count and the average cannot round to zero; the
-    // clamp never becomes a fabricated denominator.
-    double ratio = static_cast<double>(shared_ns) /
-                   static_cast<double>(std::max<long long>(unique_ns, 1));
+    // The two sides take turns, so that load on the machine meets both, and
+    // each counts with its best pass.
+    long long unique_ns = std::numeric_limits<long long>::max();
+    long long shared_ns = std::numeric_limits<long long>::max();
+    for (int turn = 0; turn < 7; ++turn) {
+        unique_ns = std::min(unique_ns, reset_pass(unique, unique_snap));
+        shared_ns = std::min(shared_ns, reset_pass(shared, shared_snap));
+    }
+    const double ratio = static_cast<double>(shared_ns) /
+                         static_cast<double>(std::max(unique_ns, 1LL));
+    EXPECT_EQ(unique.stats().total_symbols, kSymbolCount);
+    EXPECT_EQ(shared.stats().total_symbols, kSymbolCount);
+    EXPECT_EQ(unique.get_symbols_by_name("render").size(), 0u);
+    EXPECT_EQ(shared.get_symbols_by_name("render").size(),
+              static_cast<size_t>(kSymbolCount));
     std::printf("[ SetUpdateScaling ] unique=%lldns/sym shared=%lldns/sym ratio=%.2f\n",
                 unique_ns, shared_ns, ratio);
     std::fflush(stdout);

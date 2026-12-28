@@ -18,6 +18,7 @@
 #include <mutex>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <vector>
 
@@ -25,6 +26,7 @@
 #include "unique_temp.h"
 
 #ifndef _WIN32
+#include <signal.h>
 #include <sys/socket.h>
 #include <sys/un.h>
 #include <unistd.h>
@@ -713,6 +715,71 @@ TEST(McpBridgeLinkTest, FrameLostAfterDeliveryIsNotSentAgain) {
     EXPECT_EQ(link.dispatch("{}", response, error), Client::kMcpLost);
     EXPECT_NE(error.find("lost the connection"), std::string::npos);
     EXPECT_EQ(reconnects, 0);
+
+    server.join();
+    ::close(listener);
+    ::unlink(address.c_str());
+}
+
+volatile sig_atomic_t g_sigpipes = 0;
+
+// Counts SIGPIPE while it lives. Without it an httplib::Server made earlier in
+// this process would have the signal ignored and hide it from the test.
+class SigpipeCounter {
+  public:
+    SigpipeCounter() {
+        g_sigpipes = 0;
+        struct sigaction count {};
+        count.sa_handler = [](int) { g_sigpipes = g_sigpipes + 1; };
+        sigemptyset(&count.sa_mask);
+        ::sigaction(SIGPIPE, &count, &before_);
+    }
+    ~SigpipeCounter() { ::sigaction(SIGPIPE, &before_, nullptr); }
+    SigpipeCounter(const SigpipeCounter&) = delete;
+    SigpipeCounter& operator=(const SigpipeCounter&) = delete;
+    int count() const { return g_sigpipes; }
+
+  private:
+    struct sigaction before_ {};
+};
+
+TEST(McpBridgeLinkTest, ServerThatClosesDuringASendRaisesNoSigpipe) {
+    const std::string address = test::next_test_server_address();
+    const int listener = ::socket(AF_UNIX, SOCK_STREAM, 0);
+    ASSERT_GE(listener, 0);
+    sockaddr_un addr{};
+    addr.sun_family = AF_UNIX;
+    ASSERT_LT(address.size(), sizeof(addr.sun_path));
+    address.copy(addr.sun_path, address.size());
+    ASSERT_EQ(::bind(listener, reinterpret_cast<sockaddr*>(&addr),
+                     sizeof(addr)),
+              0);
+    ASSERT_EQ(::listen(listener, 1), 0);
+    std::thread server([listener] {
+        const int conn = ::accept(listener, nullptr, nullptr);
+        if (conn < 0) return;
+        // httplib sends a large body only after "100 Continue". Closing before
+        // that would lose the answer, not the send.
+        std::string head;
+        char buf[1024];
+        while (head.find("\r\n\r\n") == std::string::npos) {
+            const ssize_t n = ::read(conn, buf, sizeof(buf));
+            if (n <= 0) break;
+            head.append(buf, static_cast<size_t>(n));
+        }
+        constexpr std::string_view kGoOn = "HTTP/1.1 100 Continue\r\n\r\n";
+        (void)!::write(conn, kGoOn.data(), kGoOn.size());
+        ::close(conn);
+    });
+
+    // Far more than a socket buffer holds: with nobody reading, some send of
+    // the body has to meet the closed connection.
+    const std::string frame(16 * 1024 * 1024, ' ');
+    SigpipeCounter sigpipes;
+    Client client(address);
+    std::string response, error;
+    EXPECT_EQ(client.mcp_dispatch(frame, response, error), Client::kMcpLost);
+    EXPECT_EQ(sigpipes.count(), 0);
 
     server.join();
     ::close(listener);

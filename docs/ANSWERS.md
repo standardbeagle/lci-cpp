@@ -82,7 +82,6 @@ The functions and types of every file, not only of the sample, against `lci brow
 | The use counts of `inspect` go by name: overloads and members of the same name are counted together (`Write` 24 for 6). A parameter that is called goes to a project function of its name | `inspect`, `callers`, `tree` | 01max3zwnzkm3qjc2nfr8nycm9 |
 | C and C++ prototypes and TypeScript overload signatures have no symbol. `browse` says how many it leaves out; `context` can give the text of another overload | `browse`, `context` | 01max3zvwqcps2a4dr6r41cc30 |
 | A declaration that `#if` cuts in two, and sometimes the class around it, has no symbol. `browse` says so; `def`, `refs` and `callers` do not | all by name | 01max926j9v04tm8weyqyyx32d |
-| A function without a name that runs a function literal which throws is called pure, with a note only on the calls that lci cannot follow | `side_effects` | 01maxhyg253kkegnnzqvq8caw5 |
 
 The other differences are not faults of lci, or are not decided:
 
