@@ -145,6 +145,42 @@ integration. `--tools` narrows the session to a comma-separated list of tools
 and fails at startup on an unknown or empty name. See
 [MCP Server](/lci-cpp/mcp-server/#serving-a-subset-of-tools).
 
+## Hook for Claude Code
+
+```sh
+lci hook posttooluse    # reads the hook event on stdin
+```
+
+An agent that prints a whole code file pays for all of it in every later
+request. With this hook it gets the outline instead: the functions and types
+with their lines, the `lci show` command for any of them, and the path of a
+file with everything that was printed. A range (`sed -n '100,600p'`, `head`,
+`tail`, or a Read with an offset) keeps its first 200 lines and has the
+outline for the rest. Register it in the `settings.json` of Claude Code:
+
+```json
+{
+  "hooks": {
+    "PostToolUse": [
+      {
+        "matcher": "Bash|Read",
+        "hooks": [
+          { "type": "command", "command": "lci hook posttooluse", "timeout": 5 }
+        ]
+      }
+    ]
+  }
+}
+```
+
+It acts on 100 lines or 6 KB and more, and only when the output is exactly
+what the file holds and the index holds the same content. It prints nothing,
+and the agent sees the output unchanged, for any other command, a command that
+failed, a file that this session may have edited, a file whose outline has
+gaps or tells of less than half of the lines, any error, and after one second.
+The file with everything that was printed is kept for a day, where only you
+can read it.
+
 ## Self-update
 
 ```sh

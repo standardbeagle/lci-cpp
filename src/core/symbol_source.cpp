@@ -176,15 +176,6 @@ LineSpan span_of(const SourceFile& file, const Symbol& symbol) {
             std::clamp(symbol.end_line, line, std::max(line, file.line_count()))};
 }
 
-std::string shell_quoted(std::string_view s) {
-    std::string out = "'";
-    for (char c : s) {
-        if (c == '\'') out += "'\\''";
-        else out += c;
-    }
-    return out + "'";
-}
-
 std::string to_text(LineSpan span) {
     return std::to_string(span.first) + "-" + std::to_string(span.last);
 }
@@ -685,6 +676,15 @@ void SourceAnswer::print_outline(const SourceFile& file,
 }
 
 }  // namespace
+
+std::string shell_quoted(std::string_view s) {
+    std::string out = "'";
+    for (char c : s) {
+        if (c == '\'') out += "'\\''";
+        else out += c;
+    }
+    return out + "'";
+}
 
 ShownSource show_source(const MasterIndex& index,
                         const std::vector<std::string>& targets,

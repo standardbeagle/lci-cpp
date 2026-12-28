@@ -43,4 +43,7 @@ ShownSource show_source(const MasterIndex& index,
                         int max_lines = kShowMaxLines,
                         const std::string& at = {});
 
+/// One word for a shell, whatever is in it.
+std::string shell_quoted(std::string_view text);
+
 }  // namespace lci

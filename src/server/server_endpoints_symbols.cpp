@@ -630,7 +630,7 @@ void IndexServer::handle_browse_file(const httplib::Request& req,
     }
 
     std::optional<int> file_id_raw;
-    std::string file_str, kind_str, sort_key;
+    std::string file_str, kind_str, sort_key, if_content_hash;
     bool include_locals = false;
     std::optional<bool> exported_filter;
     int max_results = 100;
@@ -650,6 +650,8 @@ void IndexServer::handle_browse_file(const httplib::Request& req,
                                         decode_error) ||
         !server_request::optional_string(body, "sort", sort_key,
                                          decode_error) ||
+        !server_request::optional_string(body, "if_content_hash",
+                                         if_content_hash, decode_error) ||
         !server_request::optional_field(body, "locals", include_locals,
                                         decode_error) ||
         !server_request::optional_field(body, "show_imports", show_imports,
@@ -707,6 +709,20 @@ void IndexServer::handle_browse_file(const httplib::Request& req,
                    : why_not_indexed(index.config().project.root, file_str);
         json_response(res, j);
         return;
+    }
+
+    if (!if_content_hash.empty()) {
+        char held[17];
+        std::snprintf(held, sizeof(held), "%016llx",
+                      static_cast<unsigned long long>(
+                          index.file_content_store().get_fast_hash(
+                              target_fid)));
+        if (if_content_hash != held) {
+            json_response(res,
+                          {{"error", "the index holds other content of " +
+                                         target_path}});
+            return;
+        }
     }
 
     if (max_results <= 0) max_results = 100;
@@ -768,6 +784,8 @@ void IndexServer::handle_browse_file(const httplib::Request& req,
     j["total"] = total;
     j["showing"] = static_cast<int>(entries.size());
     j["has_more"] = static_cast<int>(entries.size()) < total;
+    // Says that the condition was checked: older servers do not know it.
+    if (!if_content_hash.empty()) j["content_hash"] = if_content_hash;
     add_file_gaps(j, find_file_gaps(index, target_fid));
     if (outline.locals_left_out > 0) {
         j["locals_left_out"] = outline.locals_left_out;

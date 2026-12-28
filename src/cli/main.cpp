@@ -15,6 +15,7 @@
 
 #include <CLI/CLI.hpp>
 
+#include "hook.h"
 #include "profiling.h"
 
 namespace {
@@ -994,6 +995,16 @@ int main(int argc, char* argv[]) {
     changed_cmd->callback([&]() {
         std::exit(run_changed(gflags, changed_range, changed_json));
     });
+
+    // -- Hook subcommand ------------------------------------------------------
+    auto* hook_cmd = app.add_subcommand(
+        "hook", "Answer a hook event of Claude Code, read from stdin");
+    hook_cmd->require_subcommand(1);
+    hook_cmd
+        ->add_subcommand("posttooluse",
+                         "Replace the print of a large code file by its "
+                         "outline; prints nothing when in doubt")
+        ->callback([] { std::exit(run_hook_posttooluse()); });
 
     // -- Browse subcommand ----------------------------------------------------
     auto* browse_cmd =

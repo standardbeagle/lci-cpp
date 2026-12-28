@@ -6,6 +6,7 @@
 
 #include <atomic>
 #include <chrono>
+#include <cstdio>
 #include <filesystem>
 #include <fstream>
 #include <future>
@@ -15,6 +16,7 @@
 #include <vector>
 
 #include <nlohmann/json.hpp>
+#include <xxhash.h>
 
 #include <lci/config.h>
 #include <lci/core/line_endings.h>
@@ -176,6 +178,27 @@ TEST_F(CommitIndexTest, OutlineAndSearchReadTheCommit) {
     EXPECT_EQ(hits("old_way", "two"), 0U);
     EXPECT_EQ(hits("not_yet_in", "two"), 0U);
     EXPECT_EQ(hits("not_yet_in", ""), 1U);
+}
+
+TEST_F(CommitIndexTest, TheContentThatAnOutlineMustBeOfIsThatOfTheCommit) {
+    ASSERT_NO_FATAL_FAILURE(serve("app"));
+    const auto browse = [&](const std::string& text) {
+        BrowseFileRequest request;
+        request.file = "move.go";
+        request.at = "one";
+        char hash[17];
+        std::snprintf(hash, sizeof(hash), "%016llx",
+                      static_cast<unsigned long long>(
+                          XXH64(text.data(), text.size(), 0)));
+        request.if_content_hash = hash;
+        std::string error;
+        return client_->browse_file(request, error).has_value();
+    };
+    EXPECT_TRUE(browse(
+        "package app\n\nfunc Move() int {\n\treturn old_way()\n}\n\n"
+        "func Stop() {\n}\n"));
+    EXPECT_FALSE(browse(
+        "package app\n\nfunc Move() int {\n\treturn not_yet_in()\n}\n"));
 }
 
 TEST_F(CommitIndexTest, HoldsTheFilesTheIndexWouldHold) {

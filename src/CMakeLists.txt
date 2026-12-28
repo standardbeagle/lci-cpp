@@ -103,6 +103,7 @@ add_library(lci_lib STATIC
     cli/search.cpp
     cli/grep.cpp
     cli/grep_filters.cpp
+    cli/hook.cpp
     cli/ast_filters.cpp
     cli/status.cpp
     cli/server.cpp
