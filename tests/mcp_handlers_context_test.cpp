@@ -1477,7 +1477,7 @@ TEST_F(ContextResolutionFixture, LoadMarksTheCodeThatChangedSinceTheSave) {
     update("shift.go", shift);
     update("dup_b.go", "package p\n\n// Dup is two.\nfunc Dup() int { return 2 }\n");
 
-    for (const char* format : {"full", "signatures"}) {
+    for (const char* format : {"full", "signatures", "outline"}) {
         const auto result = handle_context({{"operation", "load"},
                                             {"format", format},
                                             {"from_string", manifest.dump()}},

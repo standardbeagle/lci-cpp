@@ -459,6 +459,11 @@ ExpansionEngine::HydrateResult ExpansionEngine::hydrate_reference(
             return {{}, 0, "no symbols found for outline: " + ref.file,
                     RefResolution::Resolved};
         }
+        if (!ref.body_hash.empty()) {
+            const auto body =
+                extract_symbol_source(file_path, ref.symbol, format);
+            hr.changed = body.error.empty() && is_other_body(body.source);
+        }
         {
             auto snap = index_.ref_tracker().pin();
             auto sym = snap->get_enhanced_symbol(rs.id);
