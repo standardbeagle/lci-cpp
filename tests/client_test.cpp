@@ -399,7 +399,7 @@ TEST_F(ClientTest, BrowseFile) {
 
 TEST_F(ClientTest, Show) {
     std::string err;
-    auto j = client_->show({"Add"}, 200, err);
+    auto j = client_->show({"Add"}, 200, "", err);
     ASSERT_TRUE(j.has_value()) << err;
     EXPECT_NE((*j)["text"].get<std::string>().find("main.go:"),
               std::string::npos)

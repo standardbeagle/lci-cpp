@@ -10,6 +10,7 @@ add_library(lci_lib STATIC
     core/file_outline.cpp
     core/symbol_filter.cpp
     core/symbol_source.cpp
+    core/changed_functions.cpp
     core/reference_tracker.cpp
     core/import_resolver.cpp
     core/portable.cpp
@@ -77,6 +78,7 @@ add_library(lci_lib STATIC
     core/context_lookup_ai.cpp
     server/server.cpp
     server/server_endpoints.cpp
+    server/commit_indexes.cpp
     server/server_endpoints_symbols.cpp
     server/handlers_search.cpp
     server/client.cpp
@@ -119,6 +121,7 @@ add_library(lci_lib STATIC
     git/types.cpp
     git/provider.cpp
     git/worktree.cpp
+    git/commit_files.cpp
     git/analyzer.cpp
     git/serialize.cpp
     git/frequency_analyzer.cpp

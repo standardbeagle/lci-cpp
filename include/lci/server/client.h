@@ -43,7 +43,8 @@ class Client {
                                          bool declaration_only,
                                          std::string& error,
                                          const std::vector<std::string>& paths =
-                                             {});
+                                             {},
+                                         const std::string& at = {});
 
     /// Retrieves symbol information by ID.
     std::optional<nlohmann::json> get_symbol(uint64_t symbol_id,
@@ -110,7 +111,13 @@ class Client {
 
     /// The code behind each target; see show_source.
     std::optional<nlohmann::json> show(const std::vector<std::string>& targets,
-                                       int max_lines, std::string& error);
+                                       int max_lines, const std::string& at,
+                                       std::string& error);
+
+    /// The functions that changed between two commits, `base..head` as git
+    /// writes it, or since `base`.
+    std::optional<nlohmann::json> changed(const std::string& range,
+                                          std::string& error);
 
     /// mcp_dispatch result: no server accepted the connection, so the frame
     /// was not delivered.
@@ -131,12 +138,23 @@ class Client {
     /// Sets the connection and read timeout.
     void set_timeout(std::chrono::milliseconds timeout);
 
+    /// For requests that read a commit: the first one about it waits until
+    /// the server has read its files.
+    static constexpr std::chrono::minutes kCommitTimeout{5};
+
   private:
     /// Posts JSON to the given path and returns the parsed response.
     /// On failure, sets error and returns nullopt.
     std::optional<nlohmann::json> post_json(const std::string& path,
                                             const nlohmann::json& body,
                                             std::string& error);
+
+    /// post_json for a request about the commit `at`; empty is the disk. An
+    /// answer that names no commit is an error then: it is that of the disk.
+    std::optional<nlohmann::json> post_at(const std::string& path,
+                                          nlohmann::json body,
+                                          const std::string& at,
+                                          std::string& error);
 
     /// GET request returning parsed JSON.
     std::optional<nlohmann::json> get_json(const std::string& path,

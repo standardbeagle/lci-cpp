@@ -99,13 +99,18 @@ void FileScanner::leave_out_binary_content(ScanResult& result) const {
 
 ScanResult FileScanner::scan(bool apply_budget) const {
     ScanResult result;
-    auto& tasks = result.tasks;
     absl::flat_hash_set<uint64_t> visited_inodes;
     std::filesystem::path root(config_.project.root);
 
     // A root that is missing is one that cannot be read, not an empty one.
     walk_directory(root, "", visited_inodes, result);
     sort_by_path(result.left_out);
+    spend_budget(result, apply_budget);
+    return result;
+}
+
+void FileScanner::spend_budget(ScanResult& result, bool apply_budget) const {
+    auto& tasks = result.tasks;
 
     // Sort by priority descending so high-priority files are processed
     // first. Within the same priority bucket, sort by path ascending so
@@ -117,7 +122,7 @@ ScanResult FileScanner::scan(bool apply_budget) const {
                   return a.path < b.path;
               });
 
-    if (!apply_budget) return result;
+    if (!apply_budget) return;
 
     // Corpus budget: the priority sort above means the budget is spent on
     // the most valuable files first, and the cut point is deterministic.
@@ -135,7 +140,7 @@ ScanResult FileScanner::scan(bool apply_budget) const {
         }
         running_bytes += tasks[i].size;
     }
-    if (cut == tasks.size()) return result;  // within budget
+    if (cut == tasks.size()) return;  // within budget
 
     int64_t over_bytes = 0;
     for (size_t i = cut; i < tasks.size(); ++i) over_bytes += tasks[i].size;
@@ -152,13 +157,12 @@ ScanResult FileScanner::scan(bool apply_budget) const {
             " (raise the limits, tighten exclude patterns, or set "
             "index.overflow_policy \"reduced\")";
         tasks.clear();
-        return result;
+        return;
     }
 
     result.skipped_files = static_cast<int>(tasks.size() - cut);
     result.skipped_bytes = over_bytes;
     tasks.resize(cut);
-    return result;
 }
 
 bool path_admissible_for_index(const std::filesystem::path& path,
@@ -419,6 +423,16 @@ std::string_view FileScanner::file_left_out_by(
         return "path attribute";
     }
     return {};
+}
+
+void FileScanner::admit(ScanResult& listed) const {
+    const std::filesystem::path root(config_.project.root);
+    std::erase_if(listed.tasks, [&](FileTask& task) {
+        task.priority = get_file_priority(task.path);
+        return task.size <= 0 || task.size > config_.index.max_file_size ||
+               !file_admitted(root / task.path, task.path);
+    });
+    spend_budget(listed, true);
 }
 
 int FileScanner::get_file_priority(std::string_view path) {

@@ -1,5 +1,7 @@
 #include <lci/server/server.h>
 
+#include "commit_indexes.h"
+
 #include <algorithm>
 #include <charconv>
 #include <chrono>
@@ -341,7 +343,8 @@ std::chrono::milliseconds debug_index_delay() {
 IndexServer::IndexServer(const Config& config)
     : config_(config),
       owned_indexer_(std::make_unique<MasterIndex>(config)),
-      indexer_(owned_indexer_.get()) {
+      indexer_(owned_indexer_.get()),
+      commits_(std::make_unique<CommitIndexes>(*indexer_)) {
     portable::prime_ctype_narrow_cache();
 }
 
@@ -349,7 +352,8 @@ IndexServer::IndexServer(const Config& config,
                          MasterIndex& indexer,
                          SearchEngine* search_engine)
     : config_(config),
-      indexer_(&indexer) {
+      indexer_(&indexer),
+      commits_(std::make_unique<CommitIndexes>(indexer)) {
     if (search_engine != nullptr) {
         // The caller owns the engine: hold it without ownership.
         search_engine_.store(std::shared_ptr<SearchEngine>(
@@ -616,6 +620,7 @@ bool IndexServer::start() {
         std::lock_guard lock(watch_mu_);
         watch_closed_ = false;
     }
+    commits_->open();
 
     auto sock = socket_path();
 
@@ -933,6 +938,8 @@ bool IndexServer::start() {
     return true;
 }
 
+void IndexServer::forget_commits() { commits_->forget(); }
+
 void IndexServer::wait() {
     std::unique_lock lock(shutdown_mu_);
     shutdown_cv_.wait(lock, [this] { return shutdown_requested_; });
@@ -946,6 +953,7 @@ bool IndexServer::shutdown() {
         std::lock_guard lock(watch_mu_);
         watch_closed_ = true;
     }
+    commits_->close();
     return shutdown_locked();
 }
 
@@ -1421,6 +1429,7 @@ void IndexServer::request_self_stop(const char* reason) {
     }
     std::fprintf(stderr, "Index server exiting: %s\n", reason);
     running_.store(false, std::memory_order_release);
+    commits_->close();
     // Stop accepting immediately: an owner that never polls is_running()
     // (the embedded MCP server) must not keep serving as a half-dead
     // zombie after deciding to exit. Full teardown still happens in the
@@ -1516,6 +1525,7 @@ void IndexServer::reaper_loop() {
         if (config_.server.max_rss_mb > 0 && others_running_ == nullptr) {
             const long rss_mb = read_own_rss_mb();
             if (rss_mb > config_.server.max_rss_mb) {
+                commits_->forget();
 #if defined(__GLIBC__)
                 malloc_trim(0);  // freed arena back to the OS first
 #endif
@@ -1678,6 +1688,10 @@ void IndexServer::register_handlers() {
     svr_.Post("/show",
               [this](const httplib::Request& r, httplib::Response& s) {
                   handle_show(r, s);
+              });
+    svr_.Post("/changed",
+              [this](const httplib::Request& r, httplib::Response& s) {
+                  handle_changed(r, s);
               });
 
     // Generic MCP bridge endpoint: `lci mcp` forwards each stdio JSON-RPC

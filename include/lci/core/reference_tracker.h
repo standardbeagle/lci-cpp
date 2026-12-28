@@ -591,6 +591,10 @@ class ReferenceTracker {
     /// batches such as MasterIndex::apply_file_changes.
     void set_staged_writes(bool enabled);
 
+    /// While on, remove_file leaves the reference counts to be made once,
+    /// when this is turned off: counting reads the whole index each time.
+    void set_counts_wait(bool on);
+
     /// Takes over what `other` holds, sharing it, for an index whose files
     /// carry the same ids; `path_of` gives their paths here. `other` must not
     /// be written meanwhile. False when the paths could bind some reference
@@ -792,6 +796,8 @@ class ReferenceTracker {
     mutable std::mutex write_mu_;
     /// Non-null only inside a bulk window (guarded by write_mu_).
     std::shared_ptr<Snapshot> staging_;
+    bool counts_wait_{};  // see set_counts_wait; guarded by write_mu_
+    bool counts_due_{};
 
     std::shared_ptr<const Snapshot> load_snapshot() const;
     template <class Fn>

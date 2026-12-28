@@ -49,6 +49,15 @@ void restore_arrow_tokens(std::vector<std::string>& v) {
 
 }  // namespace
 
+static constexpr const char* kAtHelp =
+    "Read the code of this commit, branch or tag instead of the files on the "
+    "disk";
+
+/// An unset variable in `--at "$BASE"` must not read the files on the disk.
+static std::string names_a_ref(const std::string& at) {
+    return at.empty() ? "names no commit, branch or tag" : "";
+}
+
 int main(int argc, char* argv[]) {
     using namespace lci::cli;
 
@@ -115,6 +124,9 @@ int main(int argc, char* argv[]) {
     search_cmd->add_option("paths", search_paths,
                            "Optional files or directory prefixes to scope "
                            "results to (e.g. src/ or src/foo.cpp)");
+
+    std::string search_at;
+    search_cmd->add_option("--at", search_at, kAtHelp)->check(names_a_ref);
 
     int search_max_lines = 0;
     search_cmd->add_option("-m,--max-lines", search_max_lines,
@@ -252,6 +264,7 @@ int main(int argc, char* argv[]) {
         SearchCommandOptions options{
             .pattern = search_pattern,
             .paths = search_paths,
+            .at = search_at,
             .max_lines = search_max_lines,
             .case_insensitive = search_case_insensitive,
             .json_output = search_json,
@@ -962,11 +975,30 @@ int main(int argc, char* argv[]) {
         ->check(CLI::PositiveNumber)
         ->capture_default_str();
 
+    std::string show_at;
+    show_cmd->add_option("--at", show_at, kAtHelp)->check(names_a_ref);
+
     bool show_json = false;
     show_cmd->add_flag("-j,--json", show_json, "Output as JSON");
 
     show_cmd->callback([&]() {
-        std::exit(run_show(gflags, show_targets, show_max_lines, show_json));
+        std::exit(run_show(gflags, show_targets, show_max_lines, show_at,
+                            show_json));
+    });
+
+    // -- Changed subcommand ---------------------------------------------------
+    auto* changed_cmd = app.add_subcommand(
+        "changed", "List the functions that changed between two commits");
+    std::string changed_range;
+    changed_cmd
+        ->add_option("range", changed_range,
+                     "BASE..HEAD, BASE...HEAD (since HEAD left BASE), or BASE "
+                     "alone for what changed since then")
+        ->required();
+    bool changed_json = false;
+    changed_cmd->add_flag("-j,--json", changed_json, "Output as JSON");
+    changed_cmd->callback([&]() {
+        std::exit(run_changed(gflags, changed_range, changed_json));
     });
 
     // -- Hook subcommand ------------------------------------------------------
@@ -987,6 +1019,9 @@ int main(int argc, char* argv[]) {
 
     std::string browse_file;
     browse_cmd->add_option("file", browse_file, "File path")->required();
+
+    std::string browse_at;
+    browse_cmd->add_option("--at", browse_at, kAtHelp)->check(names_a_ref);
 
     std::string browse_kind;
     browse_cmd->add_option("-k,--kind", browse_kind,
@@ -1023,7 +1058,7 @@ int main(int argc, char* argv[]) {
     browse_cmd->add_flag("-j,--json", browse_json, "Output as JSON");
 
     browse_cmd->callback([&]() {
-        std::exit(run_browse(gflags, browse_file, browse_kind,
+        std::exit(run_browse(gflags, browse_file, browse_at, browse_kind,
                              browse_exported, browse_sort, browse_max,
                              browse_locals, browse_imports, browse_stats,
                              browse_json));

@@ -50,6 +50,7 @@ add_executable(lci_tests
     cow_containers_test.cpp
     worktree_index_test.cpp
     index_host_test.cpp
+    commit_index_test.cpp
     show_source_test.cpp
     hook_test.cpp
     language_extraction_test.cpp

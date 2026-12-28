@@ -40,21 +40,34 @@ void split_fields(std::string_view line, std::vector<std::string_view>& fields) 
 }  // namespace
 
 bool is_safe_ref(std::string_view ref) {
-    return !ref.empty() && ref.front() != '-';
+    // An argument ends at a NUL, and with it a "^{commit}" put after it.
+    return !ref.empty() && ref.front() != '-' &&
+           ref.find('\0') == ref.npos;
 }
 
 bool Provider::run_git(const std::vector<std::string>& args,
-                       std::string& out) const {
+                       std::string& out,
+                       const subprocess::CaptureLimits& limits) const {
     // No shell: args go to git verbatim (subprocess::run_capture), so
     // `--format=%H|%an|%at` needs no quoting and cannot be injected. Values
     // that came from the caller still have to be screened with is_safe_ref
     // and terminated with `--` at each call site — argv exec stops SHELL
     // injection, not GIT option injection.
     std::vector<std::string> argv;
-    argv.reserve(args.size() + 1);
+    argv.reserve(args.size() + 13);
     argv.emplace_back("git");
+    if (!downloads_) {
+        // The general rule gives way to one that the user set for a protocol.
+        for (const char* rule :
+             {"protocol.allow=never", "protocol.file.allow=never",
+              "protocol.git.allow=never", "protocol.http.allow=never",
+              "protocol.https.allow=never", "protocol.ssh.allow=never"}) {
+            argv.emplace_back("-c");
+            argv.emplace_back(rule);
+        }
+    }
     argv.insert(argv.end(), args.begin(), args.end());
-    return subprocess::run_capture(argv, repo_root_, out);
+    return subprocess::run_capture(argv, repo_root_, out, limits);
 }
 
 bool Provider::create(std::string_view repo_root, Provider& out) {

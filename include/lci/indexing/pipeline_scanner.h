@@ -66,6 +66,10 @@ class FileScanner {
     /// would silently hide matches and memory is not at stake.
     ScanResult scan(bool apply_budget = true) const;
 
+    /// Leaves of a list of files, by paths relative to the root and sizes,
+    /// what scan() would return if they were the files on the disk.
+    void admit(ScanResult& listed) const;
+
     /// Moves the files with binary content from the tasks to left_out. The
     /// index drops them when it loads them; a scan alone reads no content.
     void leave_out_binary_content(ScanResult& result) const;
@@ -167,6 +171,9 @@ class FileScanner {
     /// or every hidden directory would reappear with no config at all.
     bool hidden_path_explicitly_included(std::string_view rel_path,
                                          std::string_view dirname) const;
+
+    /// Sorts the tasks and cuts them to the budget; see scan().
+    void spend_budget(ScanResult& result, bool apply_budget) const;
 
     /// Assigns a processing priority based on file extension.
     static int get_file_priority(std::string_view path);
