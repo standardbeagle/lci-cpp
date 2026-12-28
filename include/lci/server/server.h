@@ -179,6 +179,12 @@ struct DefinitionLocation {
     std::string doc_comment;
 };
 
+struct DefinitionList {
+    std::vector<DefinitionLocation> definitions;
+    /// All there are in the index; more than are listed when a limit cut them.
+    int total{};
+};
+
 struct ReferencesRequest {
     std::string pattern;
     int max_results{};

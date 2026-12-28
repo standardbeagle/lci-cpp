@@ -536,6 +536,112 @@ void UnifiedExtractor::process_side_effect_node(
 }
 
 // ---------------------------------------------------------------------------
+// One function at a time
+// ---------------------------------------------------------------------------
+
+void UnifiedExtractor::begin_side_effects(TSNode node,
+                                          std::string_view node_type,
+                                          int enclosing_frame) {
+    const TSPoint start = function_start(node);
+    side_effects_->begin_function(
+        extract_function_name(node, node_type), path_,
+        static_cast<int>(start.row) + 1,
+        static_cast<int>(ts_node_end_point(node).row) + 1,
+        static_cast<int>(start.column) + 1, enclosing_frame);
+    register_function_signature(node, node_type);
+}
+
+void UnifiedExtractor::begin_inner_function(TSNode node,
+                                            std::string_view node_type) {
+    side_effects_->inner_function_begins();
+    register_function_signature(node, node_type);
+    side_effects_->inner_signature_ends();
+}
+
+// Without a result of its own a nested function was judged by the names of its
+// callees alone: `def error(): raise AppError()` inside a test read as pure.
+void UnifiedExtractor::analyze_nested_functions() {
+    const auto nested = std::move(nested_functions_);
+    nested_functions_.clear();
+    for (const auto& [node, frame] : nested) {
+        begin_side_effects(node, get_node_type(node), frame);
+        ++se_func_depth_;
+        const uint32_t count = ts_node_child_count(node);
+        for (uint32_t i = 0; i < count; ++i) {
+            walk_side_effects(ts_node_child(node, i), visit_depth_);
+        }
+        --se_func_depth_;
+        side_effects_->end_function();
+    }
+}
+
+void UnifiedExtractor::walk_side_effects(TSNode node, int depth) {
+    // visit_node stops at the same depth and says so.
+    if (depth >= kMaxVisitDepth) return;
+    const std::string_view node_type = get_node_type(node);
+    const bool is_function = is_function_node(node_type);
+    if (is_function) begin_inner_function(node, node_type);
+    process_side_effect_node(node, node_type);
+    const SideEffectArm arm = enter_side_effect_arm(node, node_type);
+    const uint32_t count = ts_node_child_count(node);
+    for (uint32_t i = 0; i < count; ++i) {
+        walk_side_effects(ts_node_child(node, i), depth + 1);
+    }
+    if (is_function) side_effects_->inner_function_ends();
+    leave_side_effect_arm(arm);
+}
+
+UnifiedExtractor::SideEffectArm UnifiedExtractor::enter_side_effect_arm(
+    TSNode node, std::string_view node_type) {
+    SideEffectArm arm{false, se_branch_id_};
+    if (!side_effects_) return arm;
+
+    // Cleanup-guard scope (defer/finally/ensure/using/with): calls inside
+    // carry guarded release credit for the side-effect resource pairing.
+    if (is_se_guard_node(node_type)) {
+        arm.guarded = true;
+        ++se_guard_depth_;
+        // A finally that returns or throws deletes the in-flight exception.
+        if (node_type == "finally_clause" || node_type == "finally_block" ||
+            node_type == "ensure") {
+            check_finally_hijack(node);
+        }
+    }
+
+    // Alternative-branch scope: state changes in sibling arms are choices, not
+    // a sequence, so an error cannot leave one arm half-applied by the other.
+    if (is_se_branch_node(node_type)) {
+        se_branch_id_ = ts_node_start_byte(node);
+    } else if (node_type == "control_structure_body") {
+        // Kotlin spells the else arm as a control_structure_body under the
+        // `alternative` field, not as an else_clause node (okhttp's
+        // CallServerInterceptor: one write per if/else arm read as torn).
+        TSNode parent = ts_node_parent(node);
+        if (!ts_node_is_null(parent) &&
+            get_node_type(parent) == "if_expression") {
+            // The second body of an if_expression is the else arm.
+            uint32_t nc = ts_node_named_child_count(parent);
+            bool seen_body = false;
+            for (uint32_t i = 0; i < nc; ++i) {
+                TSNode c = ts_node_named_child(parent, i);
+                if (get_node_type(c) != "control_structure_body") continue;
+                if (ts_node_eq(c, node)) {
+                    if (seen_body) se_branch_id_ = ts_node_start_byte(node);
+                    break;
+                }
+                seen_body = true;
+            }
+        }
+    }
+    return arm;
+}
+
+void UnifiedExtractor::leave_side_effect_arm(const SideEffectArm& arm) {
+    if (arm.guarded) --se_guard_depth_;
+    se_branch_id_ = arm.branch_before;
+}
+
+// ---------------------------------------------------------------------------
 // Cleanup-guard scopes
 // ---------------------------------------------------------------------------
 

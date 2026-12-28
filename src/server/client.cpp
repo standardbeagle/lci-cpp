@@ -150,7 +150,7 @@ bool Client::reindex(const std::string& path, std::string& error) {
     return true;
 }
 
-std::optional<std::vector<DefinitionLocation>> Client::get_definition(
+std::optional<DefinitionList> Client::get_definition(
     const std::string& pattern, int max_results, std::string& error) {
     nlohmann::json body = {{"pattern", pattern}, {"max_results", max_results}};
     auto j = post_json("/definition", body, error);
@@ -161,7 +161,8 @@ std::optional<std::vector<DefinitionLocation>> Client::get_definition(
         return std::nullopt;
     }
 
-    std::vector<DefinitionLocation> defs;
+    DefinitionList out;
+    out.total = j->value("total", 0);
     if (j->contains("definitions") && (*j)["definitions"].is_array()) {
         for (const auto& d : (*j)["definitions"]) {
             DefinitionLocation loc;
@@ -172,10 +173,10 @@ std::optional<std::vector<DefinitionLocation>> Client::get_definition(
             loc.column = d.value("column", 0);
             loc.signature = d.value("signature", "");
             loc.doc_comment = d.value("doc_comment", "");
-            defs.push_back(std::move(loc));
+            out.definitions.push_back(std::move(loc));
         }
     }
-    return defs;
+    return out;
 }
 
 std::optional<nlohmann::json> Client::get_callers(const std::string& symbol,

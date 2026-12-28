@@ -33,7 +33,7 @@ uint8_t UnifiedExtractor::count_parameter_names(TSNode node) {
         while (!ts_node_is_null(decl)) {
             params = field(decl, "parameters");
             if (!ts_node_is_null(params)) break;
-            decl = field(decl, "declarator");
+            decl = inner_declarator(decl);
         }
     }
     if (ts_node_is_null(params)) {

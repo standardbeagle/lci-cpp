@@ -645,6 +645,79 @@ TEST_F(AnswerCompletenessTest, ACallOnAnEmbeddedTypeFindsItsMethod) {
     }
 }
 
+TEST_F(AnswerCompletenessTest, TreeHoldsTheCallsOfFunctionLiterals) {
+    write("a.go",
+          "package a\n\nfunc Next() {}\n\nfunc Log() {}\n\n"
+          "func Handler() func() {\n\treturn func() {\n"
+          "\t\tdefer func() { Log() }()\n\t\tNext()\n\t}\n}\n");
+    index();
+    auto handler = index_->ref_tracker().pin()->find_symbol_by_name("Handler");
+    ASSERT_NE(handler, nullptr);
+    const auto tree =
+        index_->ref_tracker().build_function_tree(handler->id, 1, {});
+    std::set<std::string> calls;
+    for (const auto& child : tree.children) calls.insert(child.name);
+    EXPECT_EQ(calls, (std::set<std::string>{"Log", "Next"}));
+}
+
+TEST_F(AnswerCompletenessTest, BrowseCountsTheDeclarationsWithoutABody) {
+    write("util.h",
+          "class Edge;\nclass Edge* edge;\n"
+          "#define NORETURN\nNORETURN void Fatal(const char* msg, ...);\n"
+          "int size, *Find(int), (*done)(int);\n"
+          "struct Plan {\n  bool more() const;\n  int left;\n"
+          "  void stop() { Plan other(left); }\n"
+          "  Plan(int);\n  ~Plan();\n  FRIEND_TEST(Suite, Case);\n};\n");
+    write("a.ts",
+          "export function size(x: string): number;\n"
+          "export function size(x: number): number;\n"
+          "export function size(x: any): number { return 1; }\n"
+          "interface Shape { area(): number }\n"
+          "abstract class S { abstract area(): number; }\n"
+          "declare module \"m\" { export function f(x: string): void; }\n");
+    write("a.go", "package a\n\nfunc Run() {}\n");
+    index();
+    EXPECT_EQ(browse({{"file", "util.h"}}).value("declarations_without_body", 0),
+              6);
+    EXPECT_EQ(browse({{"file", "a.ts"}}).value("declarations_without_body", 0),
+              4);
+    const auto listed = nlohmann::json::parse(
+        mcp::handle_list_symbols({{"file", "util.h"}}, *index_).text);
+    EXPECT_EQ(listed.value("declarations_without_body", 0), 6);
+    EXPECT_FALSE(
+        browse({{"file", "a.go"}}).contains("declarations_without_body"));
+}
+
+TEST_F(AnswerCompletenessTest, CppReferencesHaveNamesAndTypes) {
+    write("a.cc",
+          "struct Log {\n  void Open() {}\n"
+          "  const int& Count() const { return n; }\n  int n;\n};\n"
+          "Log& Shared() { static Log log; return log; }\n"
+          "void Use() { Log& log = Shared(); log.Open(); }\n");
+    write("b.cc", "struct Store {\n  void Open() {}\n};\n");
+    index();
+    const auto listed = names(browse({{"file", "a.cc"}}));
+    EXPECT_TRUE(listed.contains("Count"));
+    EXPECT_TRUE(listed.contains("Shared"));
+    EXPECT_EQ(callees("Use"),
+              (std::set<std::string>{"a.cc:Open", "a.cc:Shared"}));
+}
+
+// A file too big for the indexer's parser is not parsed per request either.
+TEST_F(AnswerCompletenessTest, BrowseParsesNoFileTheIndexerRefused) {
+    write("small.h", "int Find(int);\n");
+    write("big.h", "int Find(int);\n" + std::string(4096, '\n'));
+    config_.index.max_parse_file_size = 1024;
+    index();
+    EXPECT_EQ(browse({{"file", "small.h"}}).value("declarations_without_body", 0),
+              1);
+    const auto big = browse({{"file", "big.h"}});
+    EXPECT_FALSE(big.contains("declarations_without_body"));
+    // No symbols listed is not "no symbols".
+    EXPECT_EQ(big.value("symbols_unknown", ""), "oversize");
+    EXPECT_FALSE(browse({{"file", "small.h"}}).contains("symbols_unknown"));
+}
+
 TEST_F(AnswerCompletenessTest, AMemberDoesNotStandBeforeTheNameItself) {
     write("a.cc", "void Store::Open() {}\nvoid Log::Open() {}\n");
     write("z.cc", "void Open() {}\nvoid File::Open() {}\n");
@@ -680,6 +753,8 @@ TEST_F(AnswerCompletenessTest, AMemberDoesNotTakeTheUsesOfItsNamesake) {
           "void run() { Reset(); }\n");
     write("reader.go", "package p\n\ntype Reader struct{ copy int }\n");
     write("args.go", "package p\n\nfunc Args(a, b []int) { copy(a, b) }\n");
+    write("replace.cc", "int Replace(int find) { return find; }\n");
+    write("split.cc", "int Split(int a) { return find(a); }\n");
     index();
     auto snap = index_->ref_tracker().pin();
     const auto uses = [&](const std::string& name, SymbolType type) {
@@ -694,6 +769,7 @@ TEST_F(AnswerCompletenessTest, AMemberDoesNotTakeTheUsesOfItsNamesake) {
     EXPECT_EQ(uses("Reset", SymbolType::Function), 1);
     EXPECT_EQ(uses("Reset", SymbolType::EnumMember), 0);
     EXPECT_EQ(uses("copy", SymbolType::Field), 0);
+    EXPECT_EQ(uses("find", SymbolType::Variable), 1);
 }
 
 TEST_F(AnswerCompletenessTest, APatternThatDeclaresIsNoUse) {

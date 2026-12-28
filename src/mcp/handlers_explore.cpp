@@ -497,6 +497,23 @@ void sort_symbols(std::vector<SymbolWithFile>& symbols,
     }
 }
 
+void attach_what_has_no_symbol(nlohmann::json& response,
+                               const MasterIndex& indexer, FileID file_id) {
+    if (const auto reason = symbols_unknown_because(indexer, file_id);
+        !reason.empty()) {
+        response["symbols_unknown"] = reason;
+        response["symbols_unknown_hint"] =
+            "this file was indexed as text only, so its symbols are not "
+            "known; search it or read it.";
+    }
+    const int bodiless = count_declarations_without_body(indexer, file_id);
+    if (bodiless == 0) return;
+    response["declarations_without_body"] = bodiless;
+    response["declarations_hint"] =
+        "declarations without a body have no symbol and are not listed; "
+        "read the file for them.";
+}
+
 }  // namespace
 
 // -- handle_list_symbols ------------------------------------------------------
@@ -538,6 +555,7 @@ ToolResult handle_list_symbols(const nlohmann::json& params,
     std::vector<SymbolWithFile> all_symbols;
     std::vector<std::string> path_store;
     path_store.reserve(file_ids.size());
+    FileID only_file{0};  // The file asked for, when the filter names one.
 
     for (auto fid : file_ids) {
         auto file_path = indexer.get_file_path(fid);
@@ -549,6 +567,7 @@ ToolResult handle_list_symbols(const nlohmann::json& params,
             !path_matches_glob(rel, file_filter)) {
             continue;
         }
+        if (!file_filter.empty()) only_file = path_store.empty() ? fid : FileID{0};
 
         path_store.push_back(std::move(rel));
         const std::string_view rel_view = path_store.back();
@@ -594,6 +613,9 @@ ToolResult handle_list_symbols(const nlohmann::json& params,
     response["showing"] = static_cast<int>(all_symbols.size());
     response["has_more"] =
         page_has_more(total, offset, static_cast<int>(all_symbols.size()));
+    if (only_file != FileID{0}) {
+        attach_what_has_no_symbol(response, indexer, only_file);
+    }
 
     return make_json_response(response);
 }
@@ -863,6 +885,7 @@ ToolResult handle_browse_file(const nlohmann::json& params,
             " symbols are not shown. Repeat the call with max=" +
             std::to_string(total) + " for all of them.";
     }
+    attach_what_has_no_symbol(response, indexer, target_fid);
     if (outline.locals_left_out > 0) {
         response["locals_left_out"] = outline.locals_left_out;
         response["locals_hint"] =

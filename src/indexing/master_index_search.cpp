@@ -1,6 +1,7 @@
 #include <lci/indexing/master_index.h>
 
 #include <algorithm>
+#include <limits>
 #include <string>
 #include <string_view>
 #include <tuple>
@@ -131,6 +132,8 @@ std::vector<SearchResult> MasterIndex::search_definitions(
     SearchOptions options;
     options.declaration_only = true;
     options.max_context_lines = 5;
+    // Every one: who shows fewer has to say how many there are.
+    options.max_results = std::numeric_limits<int>::max();
     return search_with_options(pattern, options);
 }
 

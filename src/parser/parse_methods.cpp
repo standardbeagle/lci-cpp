@@ -25,6 +25,22 @@ namespace lci::parser {
 // Java extraction
 // ---------------------------------------------------------------------------
 
+std::string_view UnifiedExtractor::enclosing_type_name(TSNode node) {
+    for (TSNode up = ts_node_parent(node); !ts_node_is_null(up);
+         up = ts_node_parent(up)) {
+        const std::string_view type = get_node_type(up);
+        if (type != "class_declaration" && type != "struct_declaration" &&
+            type != "record_declaration" && type != "interface_declaration" &&
+            type != "record_struct_declaration") {
+            continue;
+        }
+        TSNode name = ts_node_child_by_field_name(
+            up, "name", static_cast<uint32_t>(std::strlen("name")));
+        return ts_node_is_null(name) ? std::string_view{} : node_text(name);
+    }
+    return {};
+}
+
 void UnifiedExtractor::extract_java_constructor(TSNode node) {
     TSPoint start = declaration_start(node);
     TSPoint end = ts_node_end_point(node);
@@ -34,6 +50,11 @@ void UnifiedExtractor::extract_java_constructor(TSNode node) {
     if (ts_node_is_null(name_node)) return;
     std::string_view name = node_text(name_node);
     if (name.empty()) return;
+    // The C# grammar takes a call under `#if` for a constructor.
+    if (lang_ == LangId::CSharp) {
+        const std::string_view owner = enclosing_type_name(node);
+        if (!owner.empty() && name != owner) return;
+    }
 
     BlockBoundary block;
     block.start = static_cast<int>(start.row);

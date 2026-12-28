@@ -1749,6 +1749,11 @@ SymbolID ReferenceTracker::resolve_reference_target(
             if (ref.type_position && !is_type_like_symbol(sym->symbol.type))
                 continue;
             if (is_uncallable(sym->symbol.type)) continue;
+            // C++ `find(...)` is not the parameter `find` of a function in
+            // another file.
+            if (sym->symbol.is_local && sym->symbol.file_id != owner_fid) {
+                continue;
+            }
             // `copy(a, b)` in another file is not the field `copy` of a type.
             if (ref.type == ReferenceType::Call &&
                 sym->symbol.type == SymbolType::Field) {
@@ -1880,6 +1885,49 @@ std::vector<SymbolID> ReferenceTracker::get_symbols_by_ref_type(
     return result;
 }
 
+std::vector<SymbolID> ReferenceTracker::unnamed_functions_in(
+    const Snapshot& s, const EnhancedSymbol& outer) {
+    const auto is_function = [](const Symbol& sym) {
+        return sym.type == SymbolType::Function ||
+               sym.type == SymbolType::Method;
+    };
+    const auto place = [](const Symbol& sym) {
+        return std::pair(sym.line, sym.column);
+    };
+    const auto holds = [&](const Symbol& a, const Symbol& b) {
+        return place(a) < place(b) &&
+               std::pair(b.end_line, b.end_column) <=
+                   std::pair(a.end_line, a.end_column);
+    };
+    std::vector<SymbolID> found;
+    if (!is_function(outer.symbol) || outer.symbol.name.empty()) return found;
+    std::vector<const Symbol*> named;
+    for (SymbolID id : s.symbols.get_symbols_by_file(outer.symbol.file_id)) {
+        const auto* sym = s.symbols.get(id);
+        if (sym == nullptr || !is_function(sym->symbol) ||
+            !holds(outer.symbol, sym->symbol)) {
+            continue;
+        }
+        if (sym->symbol.name.empty()) {
+            found.push_back(id);
+        } else {
+            named.push_back(&sym->symbol);
+        }
+    }
+    // What a named function inside holds belongs to that one.
+    std::erase_if(found, [&](SymbolID id) {
+        const Symbol& literal = s.symbols.get(id)->symbol;
+        return std::any_of(named.begin(), named.end(), [&](const Symbol* n) {
+            return holds(*n, literal);
+        });
+    });
+    std::sort(found.begin(), found.end(), [&](SymbolID a, SymbolID b) {
+        return place(s.symbols.get(a)->symbol) <
+               place(s.symbols.get(b)->symbol);
+    });
+    return found;
+}
+
 FunctionTreeNode ReferenceTracker::build_tree_node(
     const Snapshot& s, SymbolID symbol_id, int depth, int max_depth,
     const std::function<bool(const EnhancedSymbol&)>& leave_out,
@@ -1902,7 +1950,12 @@ FunctionTreeNode ReferenceTracker::build_tree_node(
         }
     };
     absl::flat_hash_set<SymbolID> own_children;
-    for (const auto& ref : s.get_symbol_references(symbol_id, "outgoing")) {
+    auto calls = s.get_symbol_references(symbol_id, "outgoing");
+    for (SymbolID literal : unnamed_functions_in(s, *sym)) {
+        const auto more = s.get_symbol_references(literal, "outgoing");
+        calls.insert(calls.end(), more.begin(), more.end());
+    }
+    for (const auto& ref : calls) {
         if (ref.type != ReferenceType::Call) continue;
         const auto* callee = s.symbols.get(ref.target_symbol);
         if (callee == nullptr) {

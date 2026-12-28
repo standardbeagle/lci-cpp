@@ -214,6 +214,9 @@ nlohmann::json purity_to_json(const SideEffectInfo& info) {
     nlohmann::json purity;
     purity["is_pure"] = info.is_pure;
     purity["purity_score"] = info.purity_score;
+    if (!info.unknown_calls.empty()) {
+        purity["unknown_calls"] = info.unknown_calls;
+    }
     purity["confidence"] = std::string(to_string(info.confidence));
     auto local = categories_to_strings(info.categories);
     if (!local.empty()) purity["local_effects"] = std::move(local);

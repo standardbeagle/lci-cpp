@@ -4,6 +4,7 @@
 #include <memory>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include <absl/container/flat_hash_map.h>
@@ -146,6 +147,10 @@ class UnifiedExtractor {
     /// that `[Fact]` on a line of its own does not move the method up.
     TSPoint declaration_start(TSNode node);
 
+    /// Where the symbol of a function is placed: `const f = () => 1` starts at
+    /// `f`. The facts about a function find its symbol by this place.
+    TSPoint function_start(TSNode node);
+
     // True when entering this node swaps in a fresh local type env (a
     // function/method definition in every language whose reference handler
     // clears local_var_types_). visit_node snapshots the enclosing env on
@@ -274,6 +279,8 @@ class UnifiedExtractor {
     // --- Language-specific extraction (in parse_methods.cpp) ---
     // Java
     void extract_java_constructor(TSNode node);
+    /// Name of the C# type that `node` is declared in; empty outside one.
+    std::string_view enclosing_type_name(TSNode node);
     void extract_annotation_type(TSNode node);
     void extract_java_import(TSNode node);
     void extract_package_declaration(TSNode node);
@@ -357,6 +364,20 @@ class UnifiedExtractor {
 
     // --- Side effect tracking (in unified_extractor_side_effects.cpp) ---
     void process_side_effect_node(TSNode node, std::string_view node_type);
+    void begin_inner_function(TSNode node, std::string_view node_type);
+    void begin_side_effects(TSNode node, std::string_view node_type,
+                            int enclosing_frame);
+    void analyze_nested_functions();
+    void walk_side_effects(TSNode node, int depth);
+
+    /// The guard and the branch that were in force before a node.
+    struct SideEffectArm {
+        bool guarded = false;
+        uint32_t branch_before = 0;
+    };
+    SideEffectArm enter_side_effect_arm(TSNode node,
+                                        std::string_view node_type);
+    void leave_side_effect_arm(const SideEffectArm& arm);
     // Registers the current function's parameters (and Go/method receiver) with
     // the side-effect sink so end_function can tell a param write from a global
     // write. Called once on entry to the outermost tracked function.
@@ -439,8 +460,11 @@ class UnifiedExtractor {
     // SideEffectAnalyzer per-function lifecycle. se_func_depth_ tracks function
     // nesting so effects in nested functions/closures are conservatively
     // attributed to the enclosing top-level function (the analyzer holds one
-    // function context at a time).
+    // function context at a time); nested_functions_ are those with a name,
+    // which get a result of their own afterwards, each with the analyzer's
+    // frame of names around it.
     SideEffectAnalyzer* side_effects_{};
+    std::vector<std::pair<TSNode, int>> nested_functions_;
     int se_func_depth_{};
     // Depth of enclosing cleanup-guard scopes (defer/finally/ensure/using/
     // with); >0 means calls here carry guarded release/acquire credit.

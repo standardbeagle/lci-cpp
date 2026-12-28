@@ -1,11 +1,22 @@
 #include <lci/core/file_outline.h>
 
 #include <algorithm>
+#include <filesystem>
 #include <string>
+#include <string_view>
+#include <utility>
+#include <vector>
 
 #include <absl/strings/ascii.h>
 
+#include <tree_sitter/api.h>
+
+#include <lci/core/file_content_store.h>
 #include <lci/core/symbol_filter.h>
+#include <lci/core/trigram.h>
+#include <lci/indexing/master_index.h>
+#include <lci/indexing/pipeline_types.h>
+#include <lci/parser/parser_pool.h>
 
 namespace lci {
 
@@ -120,6 +131,183 @@ FileOutlineStats file_outline_stats(
             static_cast<double>(total_complexity) / with_complexity;
     }
     return out;
+}
+
+namespace {
+
+TSNode child_by_field(TSNode node, std::string_view field) {
+    return ts_node_child_by_field_name(node, field.data(),
+                                       static_cast<uint32_t>(field.size()));
+}
+
+/// `*Find(int)` declares a function, `(*done)(int)` a variable that holds one.
+bool declares_function(TSNode declarator) {
+    while (!ts_node_is_null(declarator)) {
+        const std::string_view type = ts_node_type(declarator);
+        TSNode inner = child_by_field(declarator, "declarator");
+        if (type == "function_declarator") {
+            return ts_node_is_null(inner) ||
+                   std::string_view(ts_node_type(inner)) !=
+                       "parenthesized_declarator";
+        }
+        if (type == "reference_declarator" && ts_node_is_null(inner) &&
+            ts_node_named_child_count(declarator) > 0) {
+            inner = ts_node_named_child(declarator, 0);
+        }
+        declarator = inner;
+    }
+    return false;
+}
+
+/// True for `Plan(int);` and `~Plan();` in class Plan.
+bool is_named_as_its_class(TSNode declarator, std::string_view content) {
+    const auto text = [&](TSNode n) {
+        const uint32_t from = ts_node_start_byte(n);
+        return content.substr(from, ts_node_end_byte(n) - from);
+    };
+    const TSNode name = child_by_field(declarator, "declarator");
+    if (ts_node_is_null(name)) return false;
+    if (std::string_view(ts_node_type(name)) == "destructor_name") return true;
+    for (TSNode up = ts_node_parent(declarator); !ts_node_is_null(up);
+         up = ts_node_parent(up)) {
+        const std::string_view type = ts_node_type(up);
+        if (type != "class_specifier" && type != "struct_specifier") continue;
+        const TSNode own = child_by_field(up, "name");
+        return !ts_node_is_null(own) && text(own) == text(name);
+    }
+    return false;
+}
+
+int declarations_without_body_at(TSNode node, std::string_view content) {
+    const std::string_view type = ts_node_type(node);
+    if (type == "function_signature") return 1;
+    if (type == "method_signature" || type == "abstract_method_signature") {
+        const TSNode parent = ts_node_parent(node);
+        return !ts_node_is_null(parent) &&
+               std::string_view(ts_node_type(parent)) == "class_body";
+    }
+    if (type == "class_specifier" || type == "struct_specifier") {
+        // `class Edge;`; in `class Edge* edge;` it is part of a declaration.
+        const std::string_view parent = ts_node_type(ts_node_parent(node));
+        return ts_node_is_null(child_by_field(node, "body")) &&
+               (parent == "translation_unit" || parent == "declaration_list" ||
+                parent == "linkage_specification" ||
+                parent.starts_with("preproc_"));
+    }
+    if (type != "declaration" && type != "field_declaration") return 0;
+    // `FRIEND_TEST(Suite, Case);` in a class is a macro, not a constructor.
+    const bool typed = !ts_node_is_null(child_by_field(node, "type"));
+    int found = 0;
+    const uint32_t count = ts_node_child_count(node);
+    for (uint32_t i = 0; i < count; ++i) {
+        const char* field = ts_node_field_name_for_child(node, i);
+        if (field != nullptr && std::string_view(field) == "declarator" &&
+            declares_function(ts_node_child(node, i)) &&
+            (typed || is_named_as_its_class(ts_node_child(node, i), content))) {
+            ++found;
+        }
+    }
+    return found;
+}
+
+std::string extension_of(const MasterIndex& index, FileID file_id) {
+    return std::filesystem::path(index.get_file_path(file_id))
+        .extension()
+        .string();
+}
+
+/// The text of an indexed file, also after the store let it go.
+class FileText {
+  public:
+    FileText(const MasterIndex& index, FileID file_id)
+        : held_(index.file_content_store().get_file(file_id)) {
+        if (!held_) {
+            reloaded_ =
+                index.reload_evicted_content(*index.load_snapshot(), file_id);
+        }
+    }
+    std::string_view view() const { return held_ ? held_->view() : reloaded_; }
+
+  private:
+    decltype(std::declval<const MasterIndex&>().file_content_store().get_file(
+        FileID{})) held_;
+    std::string reloaded_;
+};
+
+/// Why the indexer did not parse a text of this size and shape, or empty.
+std::string_view refused_by_parser(const MasterIndex& index,
+                                   std::string_view content) {
+    const int64_t limit = index.config().index.max_parse_file_size;
+    if (limit > 0 && static_cast<int64_t>(content.size()) > limit) {
+        return to_string(ParseSkipReason::Oversize);
+    }
+    if (is_trigram_hostile(content)) {
+        return to_string(ParseSkipReason::MinifiedBundle);
+    }
+    return {};
+}
+
+bool declares_without_body(std::string_view extension,
+                           parser::Language& language) {
+    return parser::language_from_extension(extension, language) &&
+           (language == parser::Language::Cpp ||
+            language == parser::Language::C ||
+            language == parser::Language::TypeScript ||
+            language == parser::Language::Tsx);
+}
+
+}  // namespace
+
+int count_declarations_without_body(std::string_view content,
+                                    std::string_view extension) {
+    parser::Language language{};
+    if (!declares_without_body(extension, language)) return 0;
+    parser::PooledParser ts_parser(language);
+    if (!ts_parser) return 0;
+    parser::UniqueTree tree(
+        ts_parser_parse_string(ts_parser.get(), nullptr, content.data(),
+                               static_cast<uint32_t>(content.size())));
+    if (!tree) return 0;
+
+    int found = 0;
+    std::vector<TSNode> open = {ts_tree_root_node(tree.get())};
+    while (!open.empty()) {
+        const TSNode node = open.back();
+        open.pop_back();
+        const std::string_view type = ts_node_type(node);
+        // `Foo bar(x);` in a body is a variable more often than a prototype.
+        if (type == "compound_statement") continue;
+        found += declarations_without_body_at(node, content);
+        const uint32_t count = ts_node_named_child_count(node);
+        for (uint32_t i = 0; i < count; ++i) {
+            open.push_back(ts_node_named_child(node, i));
+        }
+    }
+    return found;
+}
+
+int count_declarations_without_body(const MasterIndex& index, FileID file_id) {
+    const std::string extension = extension_of(index, file_id);
+    parser::Language language{};
+    if (!declares_without_body(extension, language)) return 0;
+    const FileText text(index, file_id);
+    if (!refused_by_parser(index, text.view()).empty()) return 0;
+    return count_declarations_without_body(text.view(), extension);
+}
+
+std::string_view symbols_unknown_because(const MasterIndex& index,
+                                         FileID file_id) {
+    if (!index.ref_tracker().pin()->get_file_enhanced_symbols(file_id).empty()) {
+        return {};
+    }
+    const std::string extension = extension_of(index, file_id);
+    parser::Language language{};
+    // A Svelte file is read by the grammar of its script.
+    if (extension != ".svelte" &&
+        !parser::language_from_extension(extension, language)) {
+        return to_string(ParseSkipReason::UnsupportedGrammar);
+    }
+    return refused_by_parser(index, FileText(index, file_id).view());
 }
 
 }  // namespace lci

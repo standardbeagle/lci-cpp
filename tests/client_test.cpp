@@ -193,9 +193,9 @@ TEST_F(ClientTest, GetDefinition) {
     std::string err;
     auto defs = client_->get_definition("Add", 10, err);
     ASSERT_TRUE(defs.has_value()) << err;
-    if (!defs->empty()) {
-        EXPECT_FALSE((*defs)[0].name.empty());
-    }
+    ASSERT_FALSE(defs->definitions.empty());
+    EXPECT_EQ(defs->definitions[0].name, "Add");
+    EXPECT_EQ(defs->total, static_cast<int>(defs->definitions.size()));
 }
 
 // -- References tests ---------------------------------------------------------

@@ -3275,6 +3275,50 @@ void shutdown_lci_server(const std::filesystem::path& lci_bin,
         {lci_bin.string(), "shutdown", "-r", root.string()}, "", ignored);
 }
 
+TEST(CliDefTest, SaysHowManyDefinitionsAreNotShown) {
+    namespace fs = std::filesystem;
+    const auto lci_bin = lci::test::lci_binary_path();
+    ASSERT_TRUE(fs::exists(lci_bin)) << lci_bin;
+    const auto root = lci::test::unique_temp_dir("lci_def_max_");
+    fs::create_directories(root);
+    std::string source = "package a\n\n";
+    for (int i = 0; i < 103; ++i) {
+        const std::string type = "T" + std::to_string(i);
+        source += "type " + type + " struct{}\n\nfunc (t " + type +
+                  ") Write() {}\n\n";
+    }
+    write_corpus_file(root, "a.go", source);
+
+    std::string out;
+    ASSERT_TRUE(run_lci_search(lci_bin, root,
+                               {lci_bin.string(), "def", "Write"}, out));
+    EXPECT_NE(out.find("... 3 of 103 definitions not shown; all of them: "
+                       "lci def Write --max 103"),
+              std::string::npos)
+        << out;
+    ASSERT_TRUE(run_lci_search(
+        lci_bin, root, {lci_bin.string(), "def", "Write", "--max", "103"},
+        out));
+    EXPECT_EQ(std::count(out.begin(), out.end(), '\n'), 103) << out;
+    EXPECT_EQ(out.find("not shown"), std::string::npos) << out;
+
+    // Not defined here: says where it is imported.
+    for (int i = 0; i < 12; ++i) {
+        write_corpus_file(root, "m" + std::to_string(i) + ".py",
+                          "from joblib import dump\n");
+    }
+    shutdown_lci_server(lci_bin, root);
+    ASSERT_TRUE(run_lci_search(lci_bin, root,
+                               {lci_bin.string(), "def", "dump"}, out));
+    EXPECT_NE(out.find("... and 2 more; all uses: lci refs dump --max 12"),
+              std::string::npos)
+        << out;
+
+    shutdown_lci_server(lci_bin, root);
+    std::error_code ec;
+    fs::remove_all(root, ec);
+}
+
 TEST(SearchMetaRegexTest, TextModePrintsTextNotJson) {
     namespace fs = std::filesystem;
     const auto lci_bin =

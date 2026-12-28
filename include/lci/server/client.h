@@ -60,7 +60,7 @@ class Client {
     bool reindex(const std::string& path, std::string& error);
 
     /// Searches for symbol definitions by name pattern.
-    std::optional<std::vector<DefinitionLocation>> get_definition(
+    std::optional<DefinitionList> get_definition(
         const std::string& pattern, int max_results, std::string& error);
 
     /// Searches for symbol references by name pattern.

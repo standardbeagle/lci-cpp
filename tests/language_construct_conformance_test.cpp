@@ -37,7 +37,7 @@ bool tree_has_error(TSNode node) {
 
 ExtractionResults extract_spec_fixture(
     Language language, std::string_view extension, std::string_view path,
-    std::string_view source) {
+    std::string_view source, bool conforms = true) {
     auto parser = make_parser(language);
     EXPECT_TRUE(parser) << path;
     if (!parser) return {};
@@ -47,8 +47,8 @@ ExtractionResults extract_spec_fixture(
         static_cast<uint32_t>(source.size())));
     EXPECT_TRUE(tree) << path;
     if (!tree) return {};
-    EXPECT_FALSE(tree_has_error(ts_tree_root_node(tree.get())))
-        << path << " fixture no longer conforms to the pinned grammar";
+    EXPECT_EQ(tree_has_error(ts_tree_root_node(tree.get())), !conforms)
+        << path << " fixture and the pinned grammar no longer agree";
 
     UnifiedExtractor extractor;
     extractor.init(source, 1, extension, path);
@@ -963,10 +963,11 @@ end
 /// "name:kind@line" of every symbol, in the order of the file.
 std::vector<std::string> placed_symbols(Language language,
                                         std::string_view extension,
-                                        std::string_view source) {
+                                        std::string_view source,
+                                        bool conforms = true) {
     auto graph = extract_spec_fixture(language, extension,
                                       "fixture" + std::string(extension),
-                                      source);
+                                      source, conforms);
     std::vector<std::string> out;
     for (const auto& s : graph.symbols) {
         out.push_back(s.name + ":" + std::string(to_string(s.type)) + "@" +
@@ -976,6 +977,68 @@ std::vector<std::string> placed_symbols(Language language,
 }
 
 using Placed = std::vector<std::string>;
+
+// serilog's ILogger: a body that is there for some targets only.
+TEST(DeclarationPlace, ConditionalCSharpAttributesDoNotMoveAMethod) {
+    const auto placed = placed_symbols(Language::CSharp, ".cs",
+                                       R"(public interface ILogger
+{
+    [First("a")]
+#if FEATURE
+    [Second]
+#endif
+    void Write(int level)
+#if FEATURE
+        => Write(level, 0)
+#endif
+    ;
+}
+public class Sink
+{
+    public Sink() { }
+}
+)",
+                                       /*conforms=*/false);
+    EXPECT_EQ(std::count(placed.begin(), placed.end(), "Write:method@7"), 1)
+        << ::testing::PrintToString(placed);
+    EXPECT_EQ(std::count(placed.begin(), placed.end(), "Sink:constructor@15"),
+              1);
+    for (const auto& symbol : placed) {
+        EXPECT_FALSE(symbol.starts_with("Write:constructor")) << symbol;
+    }
+}
+
+TEST(DeclarationPlace, ACallInAConditionalCSharpBodyIsNoConstructor) {
+    const auto placed = placed_symbols(Language::CSharp, ".cs",
+                                       R"(public interface ILogger
+{
+    ILogger For(IEnumerable<Enricher> enrichers)
+#if FEATURE
+    {
+        if (enrichers == null!)
+            return this;
+
+        return For(new SafeEnricher(enrichers));
+    }
+#else
+        ;
+#endif
+
+    void Write(int level, string text)
+#if FEATURE
+        => Write(level, (Exception?)null, text)
+#endif
+    ;
+
+    void Flush();
+}
+)",
+                                       /*conforms=*/false);
+    for (const auto& symbol : placed) {
+        EXPECT_EQ(symbol.find(":constructor"), std::string::npos)
+            << ::testing::PrintToString(placed);
+    }
+}
 
 TEST(DeclarationPlace, AttributesDoNotMoveADeclaration) {
     EXPECT_EQ(placed_symbols(Language::CSharp, ".cs", R"([Serializable]
