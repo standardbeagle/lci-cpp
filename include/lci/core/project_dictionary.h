@@ -91,6 +91,10 @@ class ProjectDictionary {
     /// Words of lci's own list of synonyms that names here have, with how many
     /// elements: a guess, for a word that this project does not use.
     std::vector<OtherWord> usual_synonyms(std::string_view word) const;
+    /// Functions and types whose names have the same words as `name` in other
+    /// forms or another order: `OpenFile` for `file_opened`. Two words or more.
+    std::vector<ReferenceTracker::Snapshot::SymbolHandle> named_the_same(
+        std::string_view name) const;
     /// How many elements have the word in their name.
     int named_with(std::string_view word) const;
 
@@ -152,6 +156,9 @@ class ProjectDictionary {
 std::string plain_doc(std::string_view comment);
 /// The first sentence of such a text.
 std::string_view first_sentence(std::string_view text);
+
+/// The stems of the words of a name or a text, with a space between them.
+std::string stems_of(std::string_view text);
 
 /// Calls `take` with each word of a name or a text, in lower case:
 /// `readJSONFile` is read, json, file.

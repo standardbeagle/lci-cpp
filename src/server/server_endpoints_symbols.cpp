@@ -24,6 +24,7 @@
 #include <lci/pagination.h>
 #include <lci/file_info.h>
 #include <lci/git/analyzer.h>
+#include <lci/git/name_check.h>
 #include <lci/git/provider.h>
 #include <lci/idcodec.h>
 #include <lci/indexing/master_index.h>
@@ -439,11 +440,18 @@ void IndexServer::handle_dict(const httplib::Request& req,
     }
 
     std::string question;
+    git::SymbolInfo named;
     int max_elements = kElementsShown;
     SearchOptions options;
     std::string decode_error;
     if (!server_request::require_object(body, decode_error) ||
         !server_request::optional_string(body, "question", question,
+                                         decode_error) ||
+        !server_request::optional_string(body, "name", named.name,
+                                         decode_error) ||
+        !server_request::optional_string(body, "kind", named.type,
+                                         decode_error) ||
+        !server_request::optional_string(body, "file", named.file_path,
                                          decode_error) ||
         !server_request::optional_field(body, "max_elements", max_elements,
                                         decode_error) ||
@@ -458,9 +466,10 @@ void IndexServer::handle_dict(const httplib::Request& req,
         error_response(res, 400, decode_error);
         return;
     }
-    if (question.empty() || max_elements < 0 || max_elements > 100) {
-        error_response(res, 400, question.empty()
-                                     ? "question is required"
+    if (question.empty() == named.name.empty() || max_elements < 0 ||
+        max_elements > 100) {
+        error_response(res, 400, question.empty() == named.name.empty()
+                                     ? "one of question and name is required"
                                      : "max_elements must be 0 to 100");
         return;
     }
@@ -468,9 +477,12 @@ void IndexServer::handle_dict(const httplib::Request& req,
     std::string at;
     std::shared_ptr<CommitIndex> commit;
     if (!commit_asked_for(body, at, commit, res)) return;
-    nlohmann::json j = dictionary_answer(
-        commit ? commit->index : *indexer_, question, options,
-        levels.value_or(kDefaultLevels), max_elements);
+    const MasterIndex& index = commit ? commit->index : *indexer_;
+    const LevelSet asked = levels.value_or(kDefaultLevels);
+    nlohmann::json j =
+        named.name.empty()
+            ? dictionary_answer(index, question, options, asked, max_elements)
+            : git::name_answer(index, named, asked, max_elements);
     if (commit) j["commit"] = commit->commit;
     json_response(res, j);
 }

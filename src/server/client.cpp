@@ -438,6 +438,17 @@ std::optional<nlohmann::json> Client::dict(
     return post_at("/dict", std::move(body), at, error);
 }
 
+std::optional<nlohmann::json> Client::name_check(
+    const std::string& name, const std::string& kind, const std::string& file,
+    int max_elements, const std::string& levels, std::string& error) {
+    nlohmann::json body{{"name", name},
+                        {"kind", kind},
+                        {"file", file},
+                        {"max_elements", max_elements}};
+    if (!levels.empty()) body["levels"] = levels;
+    return post_json("/dict", body, error);
+}
+
 std::optional<nlohmann::json> Client::show(
     const std::vector<std::string>& targets, int max_lines,
     const std::string& at, std::string& error, const std::string& levels) {

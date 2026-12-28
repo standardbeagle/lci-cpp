@@ -132,6 +132,7 @@ add_library(lci_lib STATIC
     git/worktree.cpp
     git/commit_files.cpp
     git/analyzer.cpp
+    git/name_check.cpp
     git/serialize.cpp
     git/frequency_analyzer.cpp
 )

@@ -157,6 +157,8 @@ class ElementLevels {
 
 /// Function, method or constructor.
 bool is_callable(const EnhancedSymbol& sym);
+/// Classes and their like: what a signature can name.
+bool is_type(SymbolType type);
 
 /// The levels asked for of every element behind the targets of show_source:
 /// `symbols`, `costs`, `not_found`, and in `text` why a target named nothing.

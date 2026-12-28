@@ -173,6 +173,9 @@ enum class NamingIssueType : uint8_t {
     AmbiguousName,      ///< Name already defined at many distinct sites
     VagueName,          ///< Name's tokens fail to narrow the corpus
     VocabularyOutlier,  ///< Token is jargon/obscure/misspelled vocabulary
+    MixedTerms,         ///< Two words for one concept of the project
+    SameWords,          ///< Another element has the same words
+    HardToFind,         ///< A search for its description shows others first
 };
 
 /// Returns the string name for a NamingIssueType value.
@@ -183,6 +186,9 @@ constexpr std::string_view to_string(NamingIssueType t) {
         case NamingIssueType::AmbiguousName: return "ambiguous_name";
         case NamingIssueType::VagueName: return "vague_name";
         case NamingIssueType::VocabularyOutlier: return "vocabulary_outlier";
+        case NamingIssueType::MixedTerms: return "mixed_terms";
+        case NamingIssueType::SameWords: return "same_words";
+        case NamingIssueType::HardToFind: return "hard_to_find";
     }
     return "unknown";
 }

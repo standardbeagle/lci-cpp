@@ -509,7 +509,8 @@ void register_index_handlers(McpServer& server, MasterIndex* indexer) {
            "Target git reference for range scope (defaults to HEAD)", ""},
           {"focus", "array",
            "Analysis areas to focus on: 'duplicates', 'naming', 'metrics' "
-           "(defaults to all)",
+           "(the default is these three), 'words' (changed names against the "
+           "project's dictionary)",
            "string"},
           {"similarity_threshold", "number",
            "Similarity threshold for duplicate detection (0.0-1.0, "

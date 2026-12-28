@@ -142,16 +142,6 @@ void for_each_name_around(const EnhancedSymbol& sym, Take&& take) {
 
 std::string stem_of(std::string_view word) { return porter2_stem(word); }
 
-/// The stems of a term of one or more words, as one key.
-std::string stems_of(std::string_view text) {
-    std::string out;
-    for_each_word(text, [&](std::string_view word) {
-        if (!out.empty()) out += ' ';
-        out += stem_of(word);
-    });
-    return out;
-}
-
 void split_list(std::string_view list, std::vector<std::string>& out) {
     while (!list.empty()) {
         const size_t comma = list.find(',');
@@ -252,6 +242,15 @@ constexpr float kComments = 0.35F;
 constexpr float kBuiltIn = 0.4F;
 
 }  // namespace
+
+std::string stems_of(std::string_view text) {
+    std::string out;
+    for_each_word(text, [&](std::string_view word) {
+        if (!out.empty()) out += ' ';
+        out += stem_of(word);
+    });
+    return out;
+}
 
 std::string plain_doc(std::string_view comment) {
     std::string out;
@@ -470,6 +469,48 @@ void ProjectDictionary::add_elements(const MasterIndex& index) {
 const Term* ProjectDictionary::term_for(std::string_view word) const {
     const auto it = term_by_stem_.find(stems_of(word));
     return it == term_by_stem_.end() ? nullptr : &terms_[it->second];
+}
+
+std::vector<ReferenceTracker::Snapshot::SymbolHandle>
+ProjectDictionary::named_the_same(std::string_view name) const {
+    const auto letters = [](std::string_view text) {
+        std::string out;
+        for_each_word(text, [&](std::string_view word) { out += word; });
+        return out;
+    };
+    std::vector<WordId> words;
+    bool known = true;
+    for_each_word(name, [&](std::string_view word) {
+        const auto it = word_ids_.find(stem_of(word));
+        known = known && it != word_ids_.end();
+        if (known) words.push_back(it->second);
+    });
+    std::vector<ReferenceTracker::Snapshot::SymbolHandle> out;
+    if (!known || words.size() < 2) return out;
+    std::sort(words.begin(), words.end());
+    const std::string spelled = letters(name);
+    const WordId rarest = *std::min_element(
+        words.begin(), words.end(), [this](WordId a, WordId b) {
+            return postings_[a].size() < postings_[b].size();
+        });
+    std::vector<WordId> others;
+    for (const Posting& p : postings_[rarest]) {
+        if ((p.fields & (1U << kName)) == 0) continue;
+        const Element& e = elements_[p.element];
+        if (e.name_word_count != words.size() ||
+            (!is_callable(*e.symbol) && !is_type(e.symbol->symbol.type))) {
+            continue;
+        }
+        const auto first = name_words_.begin() + e.first_name_word;
+        others.assign(first, first + e.name_word_count);
+        std::sort(others.begin(), others.end());
+        // The same letters are the same name in another case.
+        if (others == words &&
+            letters(last_name(e.symbol->symbol.name)) != spelled) {
+            out.push_back(e.symbol);
+        }
+    }
+    return out;
 }
 
 int ProjectDictionary::named_with(std::string_view word) const {

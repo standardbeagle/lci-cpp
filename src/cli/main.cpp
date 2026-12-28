@@ -875,7 +875,8 @@ int main(int argc, char* argv[]) {
 
     std::vector<std::string> ga_focus;
     ga_cmd->add_option("-f,--focus", ga_focus,
-                       "Focus analysis: duplicates, naming, metrics");
+                       "Focus analysis: duplicates, naming, metrics, words "
+                       "(names against the project's dictionary)");
 
     double ga_threshold = 0.8;
     ga_cmd->add_option("--threshold", ga_threshold,
@@ -1046,6 +1047,38 @@ int main(int argc, char* argv[]) {
         }
         std::exit(run_dict(gflags, question, dict_max, dict_at, dict_levels,
                            dict_json));
+    });
+
+    // -- Name-check subcommand ------------------------------------------------
+    auto* name_cmd = app.add_subcommand(
+        "name-check",
+        "Check a name against the project's own words before you use it; exit "
+        "code 1 means a finding");
+
+    std::string checked_name;
+    name_cmd->add_option("name", checked_name, "The name")->required();
+
+    std::string name_kind;
+    name_cmd->add_option("--kind", name_kind,
+                         "What it is for: function, method, class, ...");
+
+    std::string name_file;
+    name_cmd->add_option("--file", name_file, "The file it is for");
+
+    int name_max = 5;
+    name_cmd->add_option("-n,--max", name_max, "Most elements to name")
+        ->check(CLI::Range(0, 100))
+        ->capture_default_str();
+
+    std::string name_levels;
+    name_cmd->add_option("--levels", name_levels, kLevelsHelp);
+
+    bool name_json = false;
+    name_cmd->add_flag("-j,--json", name_json, "Output as JSON");
+
+    name_cmd->callback([&]() {
+        std::exit(run_name_check(gflags, checked_name, name_kind, name_file,
+                                 name_max, name_levels, name_json));
     });
 
     // -- Changed subcommand ---------------------------------------------------

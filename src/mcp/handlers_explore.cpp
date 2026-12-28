@@ -14,6 +14,7 @@
 #include <lci/core/reference_tracker.h>
 #include <lci/core/symbol_filter.h>
 #include <lci/core/symbol_source.h>
+#include <lci/git/name_check.h>
 #include <lci/idcodec.h>
 #include <lci/pagination.h>
 #include <lci/indexing/master_index.h>
@@ -441,17 +442,26 @@ ToolResult handle_show(const nlohmann::json& params, MasterIndex& indexer) {
 
 ToolResult handle_dict(const nlohmann::json& params, MasterIndex& indexer) {
     const std::string word = params.value("word", "");
-    if (word.empty()) {
-        return make_error_response("dict", "'word' parameter is required");
+    git::SymbolInfo named;
+    named.name = params.value("name", "");
+    if (word.empty() == named.name.empty()) {
+        return make_error_response(
+            "dict", "one of the parameters 'word' and 'name' is required");
     }
     std::string error;
     const auto levels = asked_levels(params.value("levels", ""), "", error);
     if (!levels) return make_error_response("dict", error);
     SearchOptions options;
     options.path_scope = params.value("path", "");
-    return make_json_response(dictionary_answer(
-        indexer, word, options, *levels,
-        clamp_int(params.value("max", kElementsShown), 0, 100)));
+    const int limit = clamp_int(params.value("max", kElementsShown), 0, 100);
+    if (!word.empty()) {
+        return make_json_response(
+            dictionary_answer(indexer, word, options, *levels, limit));
+    }
+    named.type = params.value("kind", "");
+    named.file_path = params.value("file", "");
+    return make_json_response(
+        git::name_answer(indexer, named, *levels, limit));
 }
 
 // -- handle_callers -----------------------------------------------------------
@@ -818,15 +828,20 @@ void register_explore_handlers(McpServer& server, MasterIndex* indexer) {
          "Give a word or a few: answers with the term of the project's "
          "glossary, how many names have the word, the words its names use "
          "where its comments say yours, and the functions and types meant, "
-         "best first.",
-         {{"word", "string", "REQUIRED: one word or several", ""},
+         "best first. Give a name you think of using instead: answers with "
+         "what is wrong with it here and the elements that may do this "
+         "already.",
+         {{"word", "string", "One word or several; this or name", ""},
+          {"name", "string", "A name to check before you use it", ""},
+          {"kind", "string", "What the name is for: function, class, ...", ""},
+          {"file", "string", "The file it is for", ""},
           {"levels", "string",
            "What to say of each element: tags, name, signature, summary, "
            "body, parent, related, meta, all (default: tags,name,signature)",
            ""},
           {"path", "string", "Only elements under this folder", ""},
           {"max", "integer", "Most elements (default: 10, max: 100)", ""}},
-         {"word"}},
+         {}},
         [indexer](const nlohmann::json& p) -> ToolResult {
             if (!indexer) {
                 return make_unavailable_response(

@@ -113,6 +113,14 @@ class Client {
     std::optional<nlohmann::json> browse_file(const BrowseFileRequest& req,
                                               std::string& error);
 
+    /// A name against the project's words; `kind` and `file` may be empty.
+    std::optional<nlohmann::json> name_check(const std::string& name,
+                                             const std::string& kind,
+                                             const std::string& file,
+                                             int max_elements,
+                                             const std::string& levels,
+                                             std::string& error);
+
     /// What the project calls something, and the elements meant by it; see
     /// dictionary_answer.
     std::optional<nlohmann::json> dict(const std::string& question,

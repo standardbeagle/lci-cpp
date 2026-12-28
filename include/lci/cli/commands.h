@@ -357,6 +357,12 @@ int run_dict(const GlobalFlags& flags, const std::string& question,
              int max_elements, const std::string& at, const std::string& levels,
              bool json_output);
 
+/// name-check subcommand. Returns 0 without a finding, 1 with one, 2 on error.
+int run_name_check(const GlobalFlags& flags, const std::string& name,
+                   const std::string& kind, const std::string& file,
+                   int max_elements, const std::string& levels,
+                   bool json_output);
+
 /// show subcommand. Returns 0 when every target named something.
 int run_show(const GlobalFlags& flags, const std::vector<std::string>& targets,
              int max_lines, const std::string& at, const std::string& levels,

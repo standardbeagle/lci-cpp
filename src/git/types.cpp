@@ -390,7 +390,10 @@ FindingSeverity determine_naming_severity(NamingIssueType issue_type) {
         case NamingIssueType::CaseMismatch:
         case NamingIssueType::SynonymSplit:
         case NamingIssueType::AmbiguousName:
+        case NamingIssueType::MixedTerms:
             return FindingSeverity::Warning;
+        case NamingIssueType::SameWords:
+        case NamingIssueType::HardToFind:
         case NamingIssueType::VagueName:
         case NamingIssueType::VocabularyOutlier:
             return FindingSeverity::Info;

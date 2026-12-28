@@ -25,6 +25,22 @@ bool is_callable(const EnhancedSymbol& sym) {
            sym.symbol.type == SymbolType::Constructor;
 }
 
+bool is_type(SymbolType type) {
+    switch (type) {
+        case SymbolType::Class:
+        case SymbolType::Interface:
+        case SymbolType::Type:
+        case SymbolType::Struct:
+        case SymbolType::Enum:
+        case SymbolType::Record:
+        case SymbolType::Trait:
+        case SymbolType::Delegate:
+            return true;
+        default:
+            return false;
+    }
+}
+
 std::string_view to_string(Level level) {
     switch (level) {
         case Level::Tags: return "tags";
@@ -338,20 +354,7 @@ void ElementLevels::types_in_signature(nlohmann::json& out,
         if (!seen.insert(word).second) continue;
         std::vector<ReferenceTracker::Snapshot::SymbolHandle> found;
         for (const auto& s : snap_.find_symbols_by_name(std::string(word))) {
-            switch (s->symbol.type) {
-                case SymbolType::Class:
-                case SymbolType::Interface:
-                case SymbolType::Type:
-                case SymbolType::Struct:
-                case SymbolType::Enum:
-                case SymbolType::Record:
-                case SymbolType::Trait:
-                case SymbolType::Delegate:
-                    found.push_back(s);
-                    break;
-                default:
-                    break;
-            }
+            if (is_type(s->symbol.type)) found.push_back(s);
         }
         if (found.size() > kMostPlaces) continue;
         for (const auto& s : found) {
@@ -439,15 +442,7 @@ void ElementLevels::related(nlohmann::json& out, const EnhancedSymbol& sym) {
     for (const SymbolID target :
          index_.ref_tracker().get_outgoing_target_symbols(sym.id)) {
         const auto s = snap_.get_enhanced_symbol(target);
-        if (s && !is_callable(*s) &&
-            (s->symbol.type == SymbolType::Class ||
-             s->symbol.type == SymbolType::Struct ||
-             s->symbol.type == SymbolType::Interface ||
-             s->symbol.type == SymbolType::Enum ||
-             s->symbol.type == SymbolType::Record ||
-             s->symbol.type == SymbolType::Type)) {
-            types.push_back(s->symbol.name);
-        }
+        if (s && is_type(s->symbol.type)) types.push_back(s->symbol.name);
     }
     const auto add = [&](const char* field, std::vector<std::string>& names) {
         std::sort(names.begin(), names.end());

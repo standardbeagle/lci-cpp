@@ -706,6 +706,46 @@ int run_dict(const GlobalFlags& flags, const std::string& question,
     return known ? 0 : 1;
 }
 
+int run_name_check(const GlobalFlags& flags, const std::string& name,
+                   const std::string& kind, const std::string& file,
+                   int max_elements, const std::string& levels,
+                   bool json_output) {
+    Config cfg;
+    if (std::string err = load_config_with_overrides(flags, cfg); !err.empty()) {
+        std::cerr << "Error: " << err << "\n";
+        return 2;
+    }
+    std::string error;
+    auto client = ensure_server_running(cfg, flags, error);
+    const auto answer = client ? client->name_check(name, kind, file,
+                                                    max_elements, levels, error)
+                               : std::nullopt;
+    if (!answer) {
+        std::cerr << "Error: name-check failed: " << error << "\n";
+        return 2;
+    }
+    const auto& findings = answer->at("findings");
+    if (json_output) {
+        std::cout << answer->dump(2) << "\n";
+        return findings.empty() ? 0 : 1;
+    }
+    for (const auto& finding : findings) {
+        std::cout << finding.value("issue_type", "") << ": "
+                  << finding.value("issue", "") << "\n  -> "
+                  << finding.value("suggestion", "") << "\n";
+    }
+    if (findings.empty()) {
+        std::cout << "Nothing here speaks against '" << name << "'.\n";
+    }
+    const auto& elements = answer->at("elements");
+    if (!elements.empty()) {
+        std::cout << "What a search for its words finds:\n" << std::flush;
+        for (const auto& element : elements) print_element(element);
+        print_costs(*answer);
+    }
+    return findings.empty() ? 0 : 1;
+}
+
 int run_show(const GlobalFlags& flags, const std::vector<std::string>& targets,
              int max_lines, const std::string& at, const std::string& levels,
              bool json_output) {

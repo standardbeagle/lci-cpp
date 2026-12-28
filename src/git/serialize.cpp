@@ -63,6 +63,26 @@ bool is_rooted_rel(const std::string& p) {
 
 }  // namespace
 
+nlohmann::json naming_to_json(const NamingFinding& finding,
+                              const std::string& project_root) {
+    nlohmann::json out;
+    out["severity"] = std::string(to_string(finding.severity));
+    out["description"] = finding.description;
+    out["new_symbol"] = symbol_to_json(finding.new_symbol, project_root);
+    out["issue_type"] = std::string(to_string(finding.issue_type));
+    out["issue"] = finding.issue;
+    out["suggestion"] = finding.suggestion;
+    if (finding.similar_names.empty()) {
+        out["similar_names"] = nullptr;
+    } else {
+        out["similar_names"] = nlohmann::json::array();
+        for (const auto& sym : finding.similar_names) {
+            out["similar_names"].push_back(symbol_to_json(sym, project_root));
+        }
+    }
+    return out;
+}
+
 RepoPathMapper::RepoPathMapper(std::string project_root,
                                std::string repo_root)
     : project_root_(std::move(project_root)),
@@ -131,26 +151,6 @@ nlohmann::json metrics_to_json(const MetricsFinding& finding,
             {"lines_of_code", finding.symbol.lines_of_code},
             {"nesting_depth", finding.symbol.nesting_depth},
         };
-    }
-    return out;
-}
-
-nlohmann::json naming_to_json(const NamingFinding& finding,
-                              const std::string& project_root) {
-    nlohmann::json out;
-    out["severity"] = std::string(to_string(finding.severity));
-    out["description"] = finding.description;
-    out["new_symbol"] = symbol_to_json(finding.new_symbol, project_root);
-    out["issue_type"] = std::string(to_string(finding.issue_type));
-    out["issue"] = finding.issue;
-    out["suggestion"] = finding.suggestion;
-    if (finding.similar_names.empty()) {
-        out["similar_names"] = nullptr;
-    } else {
-        out["similar_names"] = nlohmann::json::array();
-        for (const auto& sym : finding.similar_names) {
-            out["similar_names"].push_back(symbol_to_json(sym, project_root));
-        }
     }
     return out;
 }
