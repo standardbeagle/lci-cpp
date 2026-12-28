@@ -223,18 +223,21 @@ TEST_F(WorktreeIndexTest, ContentsThatAreNotOnTheDiskGiveTheSameIndex) {
     config.project.root = tree("main").string();
     MasterIndex got(config);
     std::string error;
+    ScanResult listed;
+    for (const auto& file : fs::recursive_directory_iterator(tree("b"))) {
+        if (!file.is_regular_file()) continue;
+        FileTask task;
+        task.path = file.path().lexically_relative(tree("b")).generic_string();
+        task.size = static_cast<int64_t>(file.file_size());
+        listed.tasks.push_back(std::move(task));
+    }
     ASSERT_TRUE(got.index_contents(
-        *live,
-        [&](const auto& wants, const auto& take) {
-            for (const auto& file : fs::recursive_directory_iterator(tree("b"))) {
-                if (!file.is_regular_file()) continue;
-                const std::string path =
-                    file.path().lexically_relative(tree("b")).generic_string();
-                std::ifstream in(file.path(), std::ios::binary);
+        *live, listed,
+        [&](const auto& admitted, const auto& take) {
+            for (const auto& task : admitted) {
+                std::ifstream in(tree("b") / task.path, std::ios::binary);
                 const std::string text{std::istreambuf_iterator<char>(in), {}};
-                if (wants(path, static_cast<int64_t>(text.size()))) {
-                    take(path, text);
-                }
+                if (!take(task.path, text)) return false;
             }
             return true;
         },

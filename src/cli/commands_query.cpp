@@ -744,6 +744,7 @@ int run_show(const GlobalFlags& flags, const std::vector<std::string>& targets,
     }
     std::string error;
     auto client = ensure_server_running(cfg, flags, error);
+    if (client && !at.empty()) client->set_timeout(Client::kCommitTimeout);
     auto shown = client ? client->show(targets, max_lines, at, error)
                         : std::nullopt;
     if (!shown) {
@@ -769,6 +770,7 @@ int run_changed(const GlobalFlags& flags, const std::string& range,
     }
     std::string error;
     auto client = ensure_server_running(cfg, flags, error);
+    if (client) client->set_timeout(Client::kCommitTimeout);
     const auto found = client ? client->changed(range, error) : std::nullopt;
     if (!found) {
         std::cerr << "Error: changed failed: " << error << "\n";
@@ -800,12 +802,20 @@ int run_changed(const GlobalFlags& flags, const std::string& range,
     }
     const auto& others = found->at("other_files");
     if (!others.empty()) {
-        std::cout << "Changed outside of functions:\n";
+        std::cout << "Changed outside of the functions lci knows:\n";
         for (const auto& path : others) {
             std::cout << "  " << path.get<std::string>() << "\n";
         }
     }
-    if (others.empty() && found->at("functions").empty()) {
+    const auto& unknown = found->at("not_compared");
+    if (!unknown.empty()) {
+        std::cout << "Not compared:\n";
+        for (const auto& path : unknown) {
+            std::cout << "  " << path.at("file").get<std::string>() << " ("
+                      << path.at("reason").get<std::string>() << ")\n";
+        }
+    }
+    if (others.empty() && unknown.empty() && found->at("functions").empty()) {
         std::cout << "No indexed file changed.\n";
     }
     return 0;
@@ -864,6 +874,8 @@ int run_browse(const GlobalFlags& flags, const std::string& file_path,
         std::cerr << "Error: " << conn_err << "\n";
         return 1;
     }
+
+    if (!at.empty()) client->set_timeout(Client::kCommitTimeout);
 
     BrowseFileRequest req;
     req.file = file_path;

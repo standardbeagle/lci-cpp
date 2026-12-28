@@ -618,6 +618,7 @@ bool IndexServer::start() {
         std::lock_guard lock(watch_mu_);
         watch_closed_ = false;
     }
+    commits_->open();
 
     auto sock = socket_path();
 
@@ -935,6 +936,8 @@ bool IndexServer::start() {
     return true;
 }
 
+void IndexServer::forget_commits() { commits_->forget(); }
+
 void IndexServer::wait() {
     std::unique_lock lock(shutdown_mu_);
     shutdown_cv_.wait(lock, [this] { return shutdown_requested_; });
@@ -948,6 +951,7 @@ bool IndexServer::shutdown() {
         std::lock_guard lock(watch_mu_);
         watch_closed_ = true;
     }
+    commits_->close();
     return shutdown_locked();
 }
 
@@ -1517,6 +1521,7 @@ void IndexServer::reaper_loop() {
         if (config_.server.max_rss_mb > 0 && !shares_process_) {
             const long rss_mb = read_own_rss_mb();
             if (rss_mb > config_.server.max_rss_mb) {
+                commits_->forget();
 #if defined(__GLIBC__)
                 malloc_trim(0);  // freed arena back to the OS first
 #endif

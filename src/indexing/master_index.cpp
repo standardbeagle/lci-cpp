@@ -1,6 +1,7 @@
 #include <lci/indexing/master_index.h>
 
 #include <lci/analysis/side_effect_analyzer.h>
+#include <lci/core/line_endings.h>
 #include <lci/language_map.h>
 
 #include <absl/container/flat_hash_set.h>
@@ -1161,22 +1162,32 @@ bool MasterIndex::index_from(MasterIndex& sibling, const MakeTrue& make_true) {
 }
 
 bool MasterIndex::index_contents(
-    MasterIndex& live,
-    const std::function<bool(const WantsFile&, const TakesFile&)>& read,
+    MasterIndex& live, ScanResult listed,
+    const std::function<bool(const std::vector<FileTask>& admitted,
+                             const TakesFile&)>& read,
     std::string& error) {
     std::lock_guard<std::mutex> bulk_lock(bulk_mu_);
     of_the_disk_ = false;
-    error = "the index of the files on the disk is not complete";
-    const FileScanner scanner(config_);
+    FileScanner(config_).admit(listed);
+    if (!listed.error.empty()) {
+        error = listed.error;
+        return false;
+    }
+    // The disk cannot give back what the store lets go of. Until the end it
+    // holds the replaced contents too, so the limit applies to what is left.
+    file_content_store_->keep_everything();
+    int64_t bytes = 0;
+    for (const FileTask& task : listed.tasks) bytes += task.size;
+    const int64_t limit = config_.performance.max_memory_mb;  // 0: none
+    if (limit > 0 && bytes / (1024 * 1024) >= limit) {
+        error = "the files of the commit take more than "
+                "performance.max_memory_mb";
+        return false;
+    }
+
+    error = "the index of the files on the disk is empty or not complete";
     const std::filesystem::path root(config_.project.root);
-    const auto path_here = [&](const std::string& path) {
-        return (root / path).generic_string();
-    };
-    const auto wanted = [&](const std::string& path, int64_t size) {
-        return size > 0 && size <= config_.index.max_file_size &&
-               scanner.file_admitted(root / path, path);
-    };
-    return index_from(
+    const bool done = index_from(
         live,
         [&](std::shared_ptr<FileSnapshot>& work) -> std::optional<size_t> {
             size_t changed = 0;
@@ -1185,18 +1196,22 @@ bool MasterIndex::index_contents(
             absl::flat_hash_set<std::string> here;
             const auto take = [&](const std::string& path,
                                   std::string_view content) {
-                if (binary_detector_.is_binary_by_magic_number(content)) return;
-                std::string full = path_here(path);
+                if (stop_requested()) return false;
+                if (binary_detector_.is_binary_by_magic_number(content)) {
+                    return true;
+                }
+                std::string full = (root / path).generic_string();
                 const FileID id = draft_lookup(work, full);
                 const auto held =
                     id == FileID{0} ? nullptr : file_content_store_->get_file(id);
-                if (!held || held->view() != content) {
+                if (!held || !same_lines(held->view(), content)) {
                     written &= write_content_locked(full, content, work, parsed);
                     ++changed;
                 }
                 here.insert(std::move(full));
+                return true;
             };
-            if (!read(wanted, take)) {
+            if (!read(listed.tasks, take) || !written) {
                 error = "git did not give the files of the commit";
                 return std::nullopt;
             }
@@ -1208,16 +1223,10 @@ bool MasterIndex::index_contents(
             for (const auto& path : gone) {
                 if (remove_file_locked(path, work)) ++changed;
             }
-            // The disk cannot give back what the store let go of.
-            for (const auto& [path, id] : work->file_map) {
-                written &= file_content_store_->get_file(id) != nullptr;
-            }
-            if (!written) {
-                error = "the files of the commit do not fit the index's memory";
-                return std::nullopt;
-            }
             return changed;
         });
+    if (!done && stop_requested()) error = "the server is shutting down";
+    return done;
 }
 
 // -- Lifecycle ----------------------------------------------------------------

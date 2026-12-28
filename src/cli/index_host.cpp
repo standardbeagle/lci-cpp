@@ -232,6 +232,8 @@ std::shared_ptr<IndexHost::ServedRoot> IndexHost::too_much_for_memory() {
         cap = std::max(cap, own);
     }
     if (own_memory_mb(cap) <= cap) return nullptr;
+    for (const auto& root : served_) root->server().forget_commits();
+    if (own_memory_mb(cap) <= cap) return nullptr;
     const auto idlest = *std::min_element(
         served_.begin(), served_.end(), [](const auto& a, const auto& b) {
             return a->server().last_activity() < b->server().last_activity();

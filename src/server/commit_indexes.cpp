@@ -4,6 +4,9 @@
 #include <utility>
 #include <vector>
 
+#include <absl/cleanup/cleanup.h>
+#include <absl/container/flat_hash_map.h>
+
 #include <lci/git/commit_files.h>
 #include <lci/git/provider.h>
 #include <lci/git/worktree.h>
@@ -25,51 +28,107 @@ std::shared_ptr<CommitIndex> CommitIndexes::at(const std::string& ref,
         return nullptr;
     }
 
-    std::lock_guard<std::mutex> lock(mu_);
-    const auto known = std::find_if(
-        recent_.begin(), recent_.end(),
-        [&](const auto& kept) { return kept->commit == commit; });
-    if (known != recent_.end()) {
-        recent_.splice(recent_.begin(), recent_, known);
-        return recent_.front();
+    std::unique_lock<std::mutex> lock(mu_);
+    for (;;) {
+        if (closed_) {
+            error = "the server is shutting down";
+            return nullptr;
+        }
+        const auto known = std::find_if(
+            recent_.begin(), recent_.end(),
+            [&](const auto& kept) { return kept->commit == commit; });
+        if (known != recent_.end()) {
+            recent_.splice(recent_.begin(), recent_, known);
+            return recent_.front();
+        }
+        if (making_ == nullptr) break;
+        if (waiting_ == kMayWait) {
+            error = "the server is busy with other commits; try again";
+            return nullptr;
+        }
+        ++waiting_;
+        changed_.wait(lock, [&] { return closed_ || making_ == nullptr; });
+        --waiting_;
     }
+    const auto made = std::make_shared<CommitIndex>(live_.config());
+    made->commit = commit;
+    making_ = made;
+    lock.unlock();
 
-    const std::string directory =
-        place->directory == "." ? std::string() : place->directory;
-    std::vector<git::CommitFile> files;
-    if (!git::list_commit_files(git, commit, directory, files)) {
-        error = "git cannot list the files of " + ref +
-                (directory.empty() ? "" : " in " + directory);
+    bool done = false;
+    const absl::Cleanup end = [&] {
+        lock.lock();
+        making_ = nullptr;
+        if (done && !closed_) {
+            recent_.push_front(made);
+            if (recent_.size() > kKept) recent_.pop_back();
+        }
+        lock.unlock();
+        changed_.notify_all();
+    };
+    if (making_hook_) making_hook_();
+
+    git::CommitFiles there;
+    if (!git::list_commit_files(
+            git, commit, place->directory == "." ? "" : place->directory, there,
+            error)) {
         return nullptr;
     }
-    auto made = std::make_shared<CommitIndex>(live_.config());
-    made->commit = commit;
-    const auto read = [&](const MasterIndex::WantsFile& wanted,
+    made->submodules = std::move(there.submodules);
+    ScanResult listed;
+    absl::flat_hash_map<std::string, git::CommitFile> by_path;
+    for (auto& file : there.files) {
+        FileTask task;
+        task.path = file.path;
+        task.size = file.size;
+        listed.tasks.push_back(std::move(task));
+        by_path.emplace(file.path, std::move(file));
+    }
+    const auto read = [&](const std::vector<FileTask>& admitted,
                           const MasterIndex::TakesFile& take) {
-        std::erase_if(files, [&](const git::CommitFile& file) {
-            return !wanted(file.path, file.size);
-        });
+        std::vector<git::CommitFile> files;
+        files.reserve(admitted.size());
+        for (const FileTask& task : admitted) {
+            files.push_back(by_path.at(task.path));
+        }
         return git::read_commit_files(
             git, files, [&](const git::CommitFile& file, std::string_view text) {
-                take(file.path, text);
+                return take(file.path, text);
             });
     };
-    if (!made->index.index_contents(live_, read, error)) return nullptr;
-    recent_.push_front(made);
-    if (recent_.size() > kKept) recent_.pop_back();
-    return made;
+    done = made->index.index_contents(live_, std::move(listed), read, error);
+    return done ? made : nullptr;
+}
+
+void CommitIndexes::close() {
+    {
+        std::lock_guard<std::mutex> lock(mu_);
+        closed_ = true;
+        if (making_ != nullptr) making_->index.request_stop();
+    }
+    changed_.notify_all();
+}
+
+void CommitIndexes::open() {
+    std::lock_guard<std::mutex> lock(mu_);
+    closed_ = false;
+}
+
+void CommitIndexes::forget() {
+    std::list<std::shared_ptr<CommitIndex>> old;
+    std::lock_guard<std::mutex> lock(mu_);
+    old.swap(recent_);
 }
 
 std::shared_ptr<CommitIndex> CommitIndexes::at_fork(const std::string& base,
                                                     const std::string& head,
                                                     std::string& error) {
-    const std::string other = head.empty() ? "HEAD" : head;
     git::Provider git;
     std::string commit;
-    if (!git::is_safe_ref(base) || !git::is_safe_ref(other) ||
+    if (!git::is_safe_ref(base) || !git::is_safe_ref(head) ||
         !git::Provider::create(live_.config().project.root, git) ||
-        !git.run_git({"merge-base", base, other}, commit)) {
-        error = "git knows no common ancestor of " + base + " and " + other;
+        !git.run_git({"merge-base", base, head}, commit)) {
+        error = "git knows no common ancestor of " + base + " and " + head;
         return nullptr;
     }
     return at(commit.substr(0, commit.find('\n')), error);

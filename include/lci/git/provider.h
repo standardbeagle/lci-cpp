@@ -5,6 +5,7 @@
 #include <vector>
 
 #include <lci/analysis/scope_set.h>
+#include <lci/core/subprocess.h>
 #include <lci/git/types.h>
 
 namespace lci {
@@ -83,7 +84,8 @@ class Provider {
     /// Runs `git <args...>` in the repo root and captures stdout. Each arg is
     /// shell-quoted, so format strings / refs containing shell metacharacters
     /// (`|`, spaces, `$`, …) are passed literally. Returns true on success.
-    bool run_git(const std::vector<std::string>& args, std::string& out) const;
+    bool run_git(const std::vector<std::string>& args, std::string& out,
+                 const subprocess::CaptureLimits& limits = {}) const;
 
   private:
     std::string repo_root_;

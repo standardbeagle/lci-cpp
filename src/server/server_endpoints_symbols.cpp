@@ -569,6 +569,7 @@ void IndexServer::handle_changed(const httplib::Request& req,
     if (dots != std::string::npos) {
         since_fork = range.compare(dots, 3, "...") == 0;
         head = range.substr(dots + (since_fork ? 3 : 2));
+        if (head.empty()) head = "HEAD";  // as git reads it
     }
     if (base.empty()) {
         error_response(res, 400,
@@ -589,7 +590,9 @@ void IndexServer::handle_changed(const httplib::Request& req,
 
     const MasterIndex& now = after ? after->index : *indexer_;
     const ChangedFunctions found = now.read_one_generation(
-        [&] { return changed_functions(before->index, now); });
+        [&] {
+            return changed_functions(before->index, now, before->submodules);
+        });
     auto functions = nlohmann::json::array();
     for (const ChangedFunction& f : found.functions) {
         const bool added = f.kind == ChangedFunction::Kind::Added;
@@ -603,8 +606,13 @@ void IndexServer::handle_changed(const httplib::Request& req,
         if (!removed) row["lines_after"] = f.lines_after;
         functions.push_back(std::move(row));
     }
+    auto not_compared = nlohmann::json::array();
+    for (const auto& [file, reason] : found.not_compared) {
+        not_compared.push_back({{"file", file}, {"reason", reason}});
+    }
     json_response(res, {{"functions", std::move(functions)},
-                        {"other_files", found.other_files}});
+                        {"other_files", found.other_files},
+                        {"not_compared", std::move(not_compared)}});
 }
 
 // -- Endpoint: /browse-file ---------------------------------------------------

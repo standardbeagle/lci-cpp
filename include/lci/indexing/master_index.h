@@ -297,15 +297,17 @@ class MasterIndex {
 
     /// Fills an empty index with file contents that are not on the disk, such
     /// as those of a commit, starting from what `live`, of the same root,
-    /// holds. `read` asks the first function about each file and hands the
-    /// wanted ones to the second; paths are relative to the root. False with
-    /// the reason, and still empty, when that fails.
-    using WantsFile = std::function<bool(const std::string& path, int64_t size)>;
+    /// holds. `listed` has every file there is, by paths relative to the root
+    /// and sizes. `read` hands over the content of those the index admits, and
+    /// stops when told false. A file that differs from the live one only in
+    /// its line ends counts as the same. False with the reason, and still
+    /// empty, when that fails or request_stop() was called.
     using TakesFile =
-        std::function<void(const std::string& path, std::string_view content)>;
+        std::function<bool(const std::string& path, std::string_view content)>;
     bool index_contents(
-        MasterIndex& live,
-        const std::function<bool(const WantsFile&, const TakesFile&)>& read,
+        MasterIndex& live, ScanResult listed,
+        const std::function<bool(const std::vector<FileTask>& admitted,
+                                 const TakesFile&)>& read,
         std::string& error);
     /// False for an index of contents: the files on the disk are others.
     bool is_of_the_disk() const { return of_the_disk_; }

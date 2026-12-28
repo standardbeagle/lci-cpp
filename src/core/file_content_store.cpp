@@ -623,6 +623,11 @@ void FileContentStore::invalidate_file_by_id(FileID file_id) {
     snapshot_.store(std::move(snap), std::memory_order_release);
 }
 
+void FileContentStore::keep_everything() {
+    std::lock_guard<std::mutex> write_lock(write_mu_);
+    max_memory_bytes_ = 0;
+}
+
 void FileContentStore::retain_only(const absl::flat_hash_set<FileID>& keep) {
     std::lock_guard<std::mutex> write_lock(write_mu_);
 

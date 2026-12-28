@@ -138,6 +138,10 @@ class Client {
     /// Sets the connection and read timeout.
     void set_timeout(std::chrono::milliseconds timeout);
 
+    /// For requests that read a commit: the first one about it waits until
+    /// the server has read its files.
+    static constexpr std::chrono::minutes kCommitTimeout{5};
+
   private:
     /// Posts JSON to the given path and returns the parsed response.
     /// On failure, sets error and returns nullopt.

@@ -4,21 +4,27 @@
 
 #include <gtest/gtest.h>
 
+#include <atomic>
+#include <chrono>
 #include <filesystem>
 #include <fstream>
+#include <future>
 #include <memory>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include <nlohmann/json.hpp>
 
 #include <lci/config.h>
+#include <lci/core/line_endings.h>
 #include <lci/core/subprocess.h>
 #include <lci/indexing/master_index.h>
 #include <lci/search/search_engine.h>
 #include <lci/server/client.h>
 #include <lci/server/server.h>
 
+#include "../src/server/commit_indexes.h"
 #include "test_socket.h"
 #include "unique_temp.h"
 
@@ -139,7 +145,7 @@ class CommitIndexTest : public ::testing::Test {
 constexpr auto npos = std::string::npos;
 
 TEST_F(CommitIndexTest, ShowsTheCodeOfTheCommit) {
-    serve("app");
+    ASSERT_NO_FATAL_FAILURE(serve("app"));
     EXPECT_NE(show("Move", "one").find("old_way"), npos);
     EXPECT_NE(show("Move", "two").find("new_way"), npos);
     EXPECT_NE(show("Move", "HEAD~1").find("old_way"), npos);
@@ -152,7 +158,7 @@ TEST_F(CommitIndexTest, ShowsTheCodeOfTheCommit) {
 }
 
 TEST_F(CommitIndexTest, CommandsInTheAnswerNameTheCommit) {
-    serve("app");
+    ASSERT_NO_FATAL_FAILURE(serve("app"));
     EXPECT_NE(show("nothing_here", "one").find("lci search --at 'one'"), npos);
     EXPECT_NE(show("gone.go:Nope", "one").find("lci browse --at 'one'"), npos);
     const std::string missing = show("new.go:New", "one");
@@ -160,7 +166,7 @@ TEST_F(CommitIndexTest, CommandsInTheAnswerNameTheCommit) {
 }
 
 TEST_F(CommitIndexTest, OutlineAndSearchReadTheCommit) {
-    serve("app");
+    ASSERT_NO_FATAL_FAILURE(serve("app"));
     EXPECT_EQ(outline("move.go", "one"),
               (std::vector<std::string>{"Move", "Stop"}));
     EXPECT_EQ(outline("move.go", "two"),
@@ -173,14 +179,14 @@ TEST_F(CommitIndexTest, OutlineAndSearchReadTheCommit) {
 }
 
 TEST_F(CommitIndexTest, HoldsTheFilesTheIndexWouldHold) {
-    serve("app");
+    ASSERT_NO_FATAL_FAILURE(serve("app"));
     // Another directory of the repository, and one that is ignored.
     EXPECT_NE(show("Far", "one").find("no symbol named"), npos);
     EXPECT_NE(show("LeftOut", "one").find("no symbol named"), npos);
 }
 
 TEST_F(CommitIndexTest, ARefThatIsNoCommitIsAnError) {
-    serve("app");
+    ASSERT_NO_FATAL_FAILURE(serve("app"));
     EXPECT_NE(show("Move", "no_such_ref").find("git knows no commit"), npos);
     EXPECT_NE(show("Move", "--output=x").find("git knows no commit"), npos);
     EXPECT_FALSE(fs::exists(repo_ / "x^{commit}"));
@@ -188,7 +194,7 @@ TEST_F(CommitIndexTest, ARefThatIsNoCommitIsAnError) {
 }
 
 TEST_F(CommitIndexTest, AMovedBranchIsReadAnew) {
-    serve("app");
+    ASSERT_NO_FATAL_FAILURE(serve("app"));
     EXPECT_NE(show("Move", "trunk").find("new_way"), npos);
     git({"add", "-A", "."});
     commit("third");
@@ -196,7 +202,7 @@ TEST_F(CommitIndexTest, AMovedBranchIsReadAnew) {
 }
 
 TEST_F(CommitIndexTest, ListsTheChangedFunctions) {
-    serve("app");
+    ASSERT_NO_FATAL_FAILURE(serve("app"));
     const json expected = json::array(
         {{{"change", "removed"},
           {"file", "gone.go"},
@@ -231,7 +237,7 @@ TEST_F(CommitIndexTest, ListsTheChangedFunctions) {
 TEST_F(CommitIndexTest, NamesAFileThatChangedOutsideOfFunctions) {
     write("app/same.go", "package app\n\n// new\nfunc Same() {\n\tMove()\n}\n");
     git({"checkout", "-q", "app/move.go"});
-    serve("app");
+    ASSERT_NO_FATAL_FAILURE(serve("app"));
     const json found = changed("two");
     EXPECT_EQ(found.value("functions", json()), json::array());
     EXPECT_EQ(found.value("other_files", json()), json::array({"same.go"}));
@@ -239,8 +245,249 @@ TEST_F(CommitIndexTest, NamesAFileThatChangedOutsideOfFunctions) {
 
 TEST_F(CommitIndexTest, OutsideARepositoryIsAnError) {
     fs::remove_all(repo_ / ".git");
-    serve("app");
+    ASSERT_NO_FATAL_FAILURE(serve("app"));
     EXPECT_NE(show("Move", "one").find("in no git repository"), npos);
+}
+
+
+TEST_F(CommitIndexTest, ARangeWithoutAHeadGoesToTheLastCommit) {
+    ASSERT_NO_FATAL_FAILURE(serve("app"));
+    // Not to the files on the disk, where Move is another one.
+    EXPECT_EQ(changed("one.."), changed("one..two"));
+    EXPECT_EQ(changed("one..."), changed("one..two"));
+    EXPECT_NE(changed("one"), changed("one..two"));
+}
+
+TEST_F(CommitIndexTest, OtherLineEndsAreNoChange) {
+    write("app/move.go",
+          "package app\r\n\r\nfunc Stop() {\r\n}\r\n\r\n"
+          "func Move() int {\r\n\tx := 1\r\n\treturn new_way(x)\r\n}\r\n");
+    ASSERT_NO_FATAL_FAILURE(serve("app"));
+    json found = changed("two");
+    EXPECT_EQ(found.value("functions", json()), json::array()) << found;
+    EXPECT_EQ(found.value("other_files", json()), json::array()) << found;
+
+    ASSERT_TRUE(index_->update_file(
+        (repo_ / "app/move.go").string(),
+        "package app\r\n\r\nfunc Stop() {\r\n}\r\n\r\n"
+        "func Move() int {\r\n\treturn 7\r\n}\r\n"));
+    found = changed("two");
+    ASSERT_EQ(found.at("functions").size(), 1U) << found;
+    EXPECT_EQ(found["functions"][0].at("name"), "Move");
+    EXPECT_EQ(found.value("other_files", json()), json::array()) << found;
+}
+
+TEST(LineEndings, CountAsTheSameOnlyAtTheEndOfALine) {
+    EXPECT_TRUE(same_lines("a\r\nb\n", "a\nb\r\n"));
+    EXPECT_TRUE(same_lines("", ""));
+    EXPECT_FALSE(same_lines("a\rb", "ab"));
+    EXPECT_FALSE(same_lines("a\r", "a"));
+    EXPECT_FALSE(same_lines("a\n", "a"));
+    EXPECT_FALSE(same_lines("a\r\n", "a"));
+    EXPECT_FALSE(same_lines("a\r\r\n", "a\n"));
+    EXPECT_FALSE(same_lines("a\r\nb", "a\nc"));
+}
+
+TEST_F(CommitIndexTest, AFileThatAlsoChangedOutsideOfFunctionsIsNamed) {
+    write("app/move.go",
+          "package app\n\nimport \"fmt\"\n\nfunc Stop() {\n}\n\n"
+          "func Move() int {\n\treturn 7\n}\n");
+    ASSERT_NO_FATAL_FAILURE(serve("app"));
+    const json found = changed("two");
+    ASSERT_EQ(found.at("functions").size(), 1U) << found;
+    EXPECT_EQ(found.value("other_files", json()), json::array({"move.go"}));
+}
+
+TEST_F(CommitIndexTest, AFileWithUnknownFunctionsIsNotCompared) {
+    config_.index.max_parse_file_size = 1000;
+    write("app/lib.js", "function a() { return 1; }\nfunction b() {}\n");
+    git({"add", "app/lib.js"});
+    commit("lib");
+    git({"tag", "lib"});
+    write("app/lib.js", "function a() { return 2; }\n// " +
+                            std::string(1000, 'x') + "\n");
+    git({"checkout", "-q", "app/move.go"});
+    ASSERT_NO_FATAL_FAILURE(serve("app"));
+    const json found = changed("lib");
+    EXPECT_EQ(found.value("functions", json()), json::array())
+        << found["functions"].size();
+    ASSERT_EQ(found.at("not_compared").size(), 1U);
+    EXPECT_EQ(found["not_compared"][0].at("file"), "lib.js");
+    EXPECT_EQ(found["not_compared"][0].at("reason"), "oversize");
+}
+
+TEST_F(CommitIndexTest, FilesOfASubmoduleAreNotAdded) {
+    const std::string sub = (repo_ / "app/sub").string();
+    write("app/sub/in.go", "package sub\n\nfunc In() {\n}\n");
+    std::string out;
+    ASSERT_TRUE(subprocess::run_capture({"git", "init", "-q", sub}, "", out));
+    ASSERT_TRUE(subprocess::run_capture({"git", "-C", sub, "add", "."}, "", out));
+    ASSERT_TRUE(subprocess::run_capture(
+        {"git", "-C", sub, "-c", "user.name=t", "-c",
+         "user.email=t@example.invalid", "-c", "commit.gpgsign=false", "commit",
+         "-q", "-m", "in"},
+        "", out));
+    git({"checkout", "-q", "app/move.go"});
+    git({"-c", "advice.addEmbeddedRepo=false", "add", "app/sub"});
+    commit("with a submodule");
+    ASSERT_NO_FATAL_FAILURE(serve("app"));
+    const json found = changed("HEAD");
+    EXPECT_EQ(found.value("functions", json()), json::array());
+    EXPECT_EQ(found.value("not_compared", json()),
+              json::array({{{"file", "sub"}, {"reason", "submodule"}}}));
+}
+
+TEST_F(CommitIndexTest, AnOverloadIsComparedWithItself) {
+    write("app/Over.java",
+          "class Over {\n  int go(int a) {\n    return a;\n  }\n"
+          "  int go(String s) {\n    return 1;\n  }\n}\n");
+    git({"add", "app/Over.java"});
+    commit("overloads");
+    git({"tag", "over"});
+    write("app/Over.java",
+          "class Over {\n  int go(long l, long m) {\n    int x = 1;\n"
+          "    int y = 2;\n    return x + y;\n  }\n"
+          "  int go(int a) {\n    return a + 1;\n  }\n"
+          "  int go(String s) {\n    return 2;\n  }\n}\n");
+    git({"checkout", "-q", "app/move.go"});
+    ASSERT_NO_FATAL_FAILURE(serve("app"));
+    const json found = changed("over").value("functions", json());
+    ASSERT_EQ(found.size(), 3U) << found;
+    EXPECT_EQ(found[0].at("change"), "added") << found;
+    EXPECT_EQ(found[0].at("lines_after"), 5) << found;
+    EXPECT_EQ(found[1].at("change"), "changed") << found;
+    EXPECT_EQ(found[2].at("change"), "changed") << found;
+}
+
+TEST_F(CommitIndexTest, TheBudgetOfTheIndexHoldsForACommit) {
+    // move.go, new.go, same.go and .gitignore.
+    config_.index.max_file_count = 4;
+    config_.index.overflow_policy = "reject";
+    ASSERT_NO_FATAL_FAILURE(serve("app"));
+    EXPECT_NE(show("Move", "two").find("new_way"), npos);
+    write("app/more.go", "package app\n\nfunc More() {\n}\n");
+    git({"add", "app/more.go"});
+    commit("one too many");
+    EXPECT_NE(show("More", "HEAD").find("exceeds the indexing budget"), npos);
+}
+
+TEST_F(CommitIndexTest, APartialCloneThatLacksFilesIsAnError) {
+    git({"config", "uploadpack.allowFilter", "true"});
+    const fs::path whole = repo_;
+    const fs::path part = test::unique_temp_dir("lci_partial_");
+    std::string out;
+    std::string url = whole.generic_string();
+    url = (url.starts_with('/') ? "file://" : "file:///") + url;
+    ASSERT_TRUE(subprocess::run_capture(
+        {"git", "clone", "-q", "--filter=blob:none", url, part.string()}, "",
+        out));
+    repo_ = part;
+    ASSERT_NO_FATAL_FAILURE(serve("app"));
+    EXPECT_NE(show("Move", "one").find("partial clone"), npos);
+    EXPECT_NE(show("Move", "two").find("new_way"), npos);
+    std::error_code ec;
+    fs::remove_all(whole, ec);
+}
+
+TEST_F(CommitIndexTest, AServerThatStopsDoesNotFinishACommitFirst) {
+    ASSERT_NO_FATAL_FAILURE(serve("app"));
+    std::promise<void> making;
+    std::promise<void> go_on;
+    server_->commits().set_making_hook([&] {
+        making.set_value();
+        go_on.get_future().wait_for(std::chrono::seconds(20));
+    });
+    auto shown = std::async(std::launch::async, [&] { return show("Move", "one"); });
+    making.get_future().wait();
+    auto stopped = std::async(std::launch::async, [&] { server_->shutdown(); });
+    while (server_->is_running()) std::this_thread::yield();
+    go_on.set_value();
+    EXPECT_NE(shown.get().find("shutting down"), npos);
+    stopped.get();
+}
+
+TEST_F(CommitIndexTest, OneCommitIsMadeAtATimeAndKeptOnesDoNotWait) {
+    ASSERT_NO_FATAL_FAILURE(serve("app"));
+    CommitIndexes commits(*index_);
+    std::string error;
+    const auto one = commits.at("one", error);
+    ASSERT_TRUE(one) << error;
+
+    std::atomic<int> made{0};
+    std::promise<void> making;
+    std::promise<void> go_on;
+    commits.set_making_hook([&] {
+        if (made++ == 0) making.set_value();
+        go_on.get_future().wait_for(std::chrono::seconds(20));
+    });
+    const auto ask = [&commits](const std::string& ref) {
+        return std::async(std::launch::async, [&commits, ref] {
+            std::string why;
+            const auto found = commits.at(ref, why);
+            return found ? found->commit : why;
+        });
+    };
+    auto first = ask("two");
+    making.get_future().wait();
+    EXPECT_EQ(commits.at("one", error), one);  // while the other is made
+    auto second = ask("two");
+    EXPECT_EQ(second.wait_for(std::chrono::milliseconds(200)),
+              std::future_status::timeout);
+    go_on.set_value();
+    EXPECT_EQ(first.get(), second.get());
+    EXPECT_EQ(made, 1);
+
+    commits.set_making_hook({});
+    commits.forget();
+    EXPECT_NE(commits.at("one", error), one);
+    commits.close();
+    EXPECT_FALSE(commits.at("one", error));
+    EXPECT_NE(error.find("shutting down"), npos);
+    commits.open();
+    EXPECT_TRUE(commits.at("one", error));
+}
+
+TEST_F(CommitIndexTest, ClosingEndsTheOneBeingMadeAndThoseThatWait) {
+    ASSERT_NO_FATAL_FAILURE(serve("app"));
+    CommitIndexes commits(*index_);
+    std::promise<void> making;
+    std::promise<void> go_on;
+    commits.set_making_hook([&] {
+        making.set_value();
+        go_on.get_future().wait_for(std::chrono::seconds(20));
+    });
+    const auto ask = [&] {
+        return std::async(std::launch::async, [&] {
+            std::string why;
+            return commits.at("one", why) ? std::string("made") : why;
+        });
+    };
+    auto first = ask();
+    making.get_future().wait();
+    std::vector<std::future<std::string>> waiting;
+    for (int i = 0; i < 9; ++i) waiting.push_back(ask());
+    // Eight may wait; the ninth is refused at once.
+    int refused = 0;
+    const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(20);
+    while (refused == 0 && std::chrono::steady_clock::now() < until) {
+        for (auto& w : waiting) {
+            refused += w.wait_for(std::chrono::milliseconds(5)) ==
+                       std::future_status::ready;
+        }
+    }
+    EXPECT_EQ(refused, 1);
+    commits.close();
+    int ended = 0;
+    int busy = 0;
+    for (auto& w : waiting) {
+        const std::string why = w.get();  // before the first one is done
+        ended += why.find("shutting down") != npos;
+        busy += why.find("busy") != npos;
+    }
+    EXPECT_EQ(ended, 8);
+    EXPECT_EQ(busy, 1);
+    go_on.set_value();
+    EXPECT_NE(first.get().find("shutting down"), npos);
 }
 
 }  // namespace

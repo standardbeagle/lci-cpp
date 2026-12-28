@@ -44,7 +44,8 @@ bool is_safe_ref(std::string_view ref) {
 }
 
 bool Provider::run_git(const std::vector<std::string>& args,
-                       std::string& out) const {
+                       std::string& out,
+                       const subprocess::CaptureLimits& limits) const {
     // No shell: args go to git verbatim (subprocess::run_capture), so
     // `--format=%H|%an|%at` needs no quoting and cannot be injected. Values
     // that came from the caller still have to be screened with is_safe_ref
@@ -54,7 +55,7 @@ bool Provider::run_git(const std::vector<std::string>& args,
     argv.reserve(args.size() + 1);
     argv.emplace_back("git");
     argv.insert(argv.end(), args.begin(), args.end());
-    return subprocess::run_capture(argv, repo_root_, out);
+    return subprocess::run_capture(argv, repo_root_, out, limits);
 }
 
 bool Provider::create(std::string_view repo_root, Provider& out) {

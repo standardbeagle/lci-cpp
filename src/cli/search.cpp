@@ -295,6 +295,8 @@ int run_search(const GlobalFlags& flags, const SearchCommandOptions& options) {
         return 1;
     }
 
+    if (!options.at.empty()) client->set_timeout(Client::kCommitTimeout);
+
     if (light) {
         std::cerr
             << "WARNING: --light flag is deprecated. Use 'lci grep' instead.\n\n";

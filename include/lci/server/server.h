@@ -448,6 +448,10 @@ class IndexServer {
         sibling_index_ = std::move(s);
     }
 
+    /// Gives up the memory of the commits that were asked for.
+    void forget_commits();
+    CommitIndexes& commits() { return *commits_; }
+
     /// When a request other than /ping last came in.
     std::chrono::steady_clock::time_point last_activity() const {
         return std::chrono::steady_clock::time_point(
