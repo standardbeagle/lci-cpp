@@ -14,7 +14,7 @@
     "list_symbols": "Enumerate and filter symbols in the index - the 'ls' for code - by kind, file, complexity, parameters and exported status. Example invocation: {\"kind\": \"function\", \"min_complexity\": 10, \"exported\": true, \"max\": 50}",
     "search": "Sub-millisecond in-memory semantic code search, grouped per file with per-hit line numbers; symbol hits carry an id that feeds get_context. Example invocation: {\"pattern\": \"NewRouter\", \"path\": \"internal\", \"max\": 20}",
     "semantic_annotations": "Query symbols by semantic label or category, including labels propagated through call graphs. Example invocation: {\"label\": \"auth\", \"include_propagated\": true, \"max_results\": 50}",
-    "show": "Read functions by name instead of reading files: whole code as plain text with line numbers, doc comment included. Example invocation: {\"targets\": \"IndexDirectory,src/server/server.cpp:120-180\", \"max_lines\": 200}",
+    "show": "Read functions by name instead of reading files: whole code as plain text under its file and lines, doc comment included. Example invocation: {\"targets\": \"IndexDirectory,src/server/server.cpp:120-180\", \"max_lines\": 200}",
     "side_effects": "Query function purity and side effects: writes to parameters, globals and closures, I/O and exception handling, optionally transitive. Example invocation: {\"symbol_name\": \"IndexDirectory\", \"include_transitive\": true, \"include_reasons\": true}"
   },
   "na": {},

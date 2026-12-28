@@ -1,5 +1,5 @@
 // `lci show` stands in for reading a file. These tests hold what it prints
-// against the file: whole bodies, true line numbers, and whatever is left out
+// against the file: whole bodies, the true lines in the headers, and whatever is left out
 // named with a command that shows it.
 
 #include <gtest/gtest.h>
@@ -53,12 +53,12 @@ class ShowSourceTest : public ::testing::Test {
     }
 
     /// Lines `first` to `last` of a text as show prints them.
-    static std::string numbered(const std::string& text, int first, int last) {
+    static std::string lines_of(const std::string& text, int first, int last) {
         std::istringstream in(text);
         std::string line, out;
         for (int n = 1; std::getline(in, line); ++n) {
             if (n >= first && n <= last)
-                out += std::to_string(n) + "\t" + line + "\n";
+                out += line + "\n";
         }
         return out;
     }
@@ -95,7 +95,7 @@ TEST_F(ShowSourceTest, WholeBodyWithItsCommentAndAttributes) {
     write("src/Mover.cs", kMover);
     index();
     EXPECT_EQ(show("Move"), "src/Mover.cs:6-12 method Mover.Move\n" +
-                                numbered(kMover, 6, 12));
+                                lines_of(kMover, 6, 12));
 }
 
 TEST_F(ShowSourceTest, EveryWayToNameAFunctionGivesTheSameAnswer) {
@@ -133,12 +133,12 @@ TEST_F(ShowSourceTest, RangeAnswersWithTheWholeFunctionsItTouches) {
     write("src/Mover.cs", kMover);
     index();
     EXPECT_EQ(show("src/Mover.cs:10-11"),
-              "src/Mover.cs:6-12 method Mover.Move\n" + numbered(kMover, 6, 12));
+              "src/Mover.cs:6-12 method Mover.Move\n" + lines_of(kMover, 6, 12));
     EXPECT_EQ(show("src/Mover.cs:11-15"),
               "src/Mover.cs:6-16 method Mover.Move, method Mover.Stop\n" +
-                  numbered(kMover, 6, 16));
+                  lines_of(kMover, 6, 16));
     EXPECT_EQ(show("src/Mover.cs:4"),
-              "src/Mover.cs:4-4\n" + numbered(kMover, 4, 4));
+              "src/Mover.cs:4-4\n" + lines_of(kMover, 4, 4));
 }
 
 TEST_F(ShowSourceTest, RangeInAFunctionThatIsTooLongStaysTheRange) {
@@ -148,7 +148,7 @@ TEST_F(ShowSourceTest, RangeInAFunctionThatIsTooLongStaysTheRange) {
     write("long.go", src);
     index();
     const std::string text = show("long.go:100-110");
-    EXPECT_TRUE(has(text, "long.go:100-110\n" + numbered(src, 100, 110)))
+    EXPECT_TRUE(has(text, "long.go:100-110\n" + lines_of(src, 100, 110)))
         << text;
     EXPECT_TRUE(has(text, "part of function Long, lines 3-304: lci show "
                           "'long.go:3-304' --max-lines 302"))
@@ -165,7 +165,7 @@ TEST_F(ShowSourceTest, LongFunctionGivesHeadOutlineAndTheCommandForTheRest) {
     index();
     const std::string text = show("Long");
     EXPECT_TRUE(has(text, "long.go:3-304 function Long\n" +
-                              numbered(src, 3, 52) +
+                              lines_of(src, 3, 52) +
                               "... lines 53-304 not shown. In them:\n"))
         << text;
     EXPECT_TRUE(has(text, "55\tif n > 17 {\n")) << text;
@@ -174,11 +174,11 @@ TEST_F(ShowSourceTest, LongFunctionGivesHeadOutlineAndTheCommandForTheRest) {
                           "'long.go:3-304' --max-lines 302"))
         << text;
     // The commands it names do what they say.
-    EXPECT_TRUE(has(show("long.go:53-252"), numbered(src, 53, 252)));
+    EXPECT_TRUE(has(show("long.go:53-252"), lines_of(src, 53, 252)));
     EXPECT_EQ(show("long.go:3-304", 302),
-              "long.go:3-304 function Long\n" + numbered(src, 3, 304));
+              "long.go:3-304 function Long\n" + lines_of(src, 3, 304));
     EXPECT_EQ(show("Long", 302),
-              "long.go:3-304 function Long\n" + numbered(src, 3, 304));
+              "long.go:3-304 function Long\n" + lines_of(src, 3, 304));
 }
 
 TEST_F(ShowSourceTest, LongTypeOutlinesTheMembersThatAreNotShown) {
@@ -202,8 +202,8 @@ TEST_F(ShowSourceTest, MoreDefinitionsThanFitAreListedNotDropped) {
     }
     index();
     const std::string text = show("Same");
-    EXPECT_TRUE(has(text, "f0.go:3-64 function Same\n3\t")) << text;
-    EXPECT_TRUE(has(text, "f2.go:3-64 function Same\n3\t")) << text;
+    EXPECT_TRUE(has(text, "f0.go:3-64 function Same\nfunc")) << text;
+    EXPECT_TRUE(has(text, "f2.go:3-64 function Same\nfunc")) << text;
     EXPECT_TRUE(has(text, "2 more named Same, not shown")) << text;
     EXPECT_TRUE(has(text, "  f3.go:3-64 function Same\n")) << text;
     EXPECT_TRUE(has(text, "  f4.go:3-64 function Same\n")) << text;
@@ -220,7 +220,7 @@ TEST_F(ShowSourceTest, SaysWhyATargetNamedNothing) {
                                         "gone.cs:Move", "src/Mover.cs:90-95",
                                         "src/Mover.cs"}));
     const std::string& text = missing.text;
-    EXPECT_TRUE(has(text, "9\t    public int Move(int by) {")) << text;
+    EXPECT_TRUE(has(text, "\n    public int Move(int by) {")) << text;
     EXPECT_TRUE(has(text, "no symbol named Nope in the index")) << text;
     EXPECT_TRUE(has(text, "no symbol named Nope in src/Mover.cs")) << text;
     EXPECT_TRUE(has(text, "file not found: gone.cs")) << text;
@@ -249,9 +249,9 @@ TEST_F(ShowSourceTest, CommentBehindCodeAndBlankLineAreNotTheFunctions) {
         "T second(T v) { return v; }\n";
     write("a.cpp", src);
     index();
-    EXPECT_EQ(show("first"), "a.cpp:2-2 function first\n" + numbered(src, 2, 2));
+    EXPECT_EQ(show("first"), "a.cpp:2-2 function first\n" + lines_of(src, 2, 2));
     EXPECT_EQ(show("second"),
-              "a.cpp:6-9 function second\n" + numbered(src, 6, 9));
+              "a.cpp:6-9 function second\n" + lines_of(src, 6, 9));
 }
 
 TEST_F(ShowSourceTest, CommentThatOnlyEndsLikeABlockCommentTakesNoCodeAlong) {
@@ -268,11 +268,11 @@ TEST_F(ShowSourceTest, CommentThatOnlyEndsLikeABlockCommentTakesNoCodeAlong) {
     write("a.cpp", src);
     index();
     EXPECT_EQ(show("line_comment"),
-              "a.cpp:3-4 function line_comment\n" + numbered(src, 3, 4));
+              "a.cpp:3-4 function line_comment\n" + lines_of(src, 3, 4));
     EXPECT_EQ(show("two_comments"),
-              "a.cpp:6-6 function two_comments\n" + numbered(src, 6, 6));
+              "a.cpp:6-6 function two_comments\n" + lines_of(src, 6, 6));
     EXPECT_EQ(show("code_before"),
-              "a.cpp:9-9 function code_before\n" + numbered(src, 9, 9));
+              "a.cpp:9-9 function code_before\n" + lines_of(src, 9, 9));
 }
 
 TEST_F(ShowSourceTest, RangeOverTheLimitNamesOnlyWhatItPrints) {
@@ -280,7 +280,7 @@ TEST_F(ShowSourceTest, RangeOverTheLimitNamesOnlyWhatItPrints) {
     index();
     const std::string text = show("src/Mover.cs:6-16", 8);
     EXPECT_TRUE(text.starts_with("src/Mover.cs:6-13 method Mover.Move\n" +
-                                 numbered(kMover, 6, 13)))
+                                 lines_of(kMover, 6, 13)))
         << text;
     EXPECT_TRUE(has(text, "lines 14-16 not shown")) << text;
     EXPECT_FALSE(has(text, "Mover.Stop")) << text;

@@ -283,7 +283,7 @@
         {
           "id": "current",
           "production_faithful": true,
-          "text": "pocketbase.go:164-172 method PocketBase.Start\n164\t// Start starts the application, aka. registers the default system\n165\t// commands (serve, superuser, version) and executes pb.RootCmd.\n166\tfunc (pb *PocketBase) Start() error {\n167\t\t// register system commands\n168\t\tpb.RootCmd.AddCommand(cmd.NewSuperuserCommand(pb))\n169\t\tpb.RootCmd.AddCommand(cmd.NewServeCommand(pb, !pb.hideStartBanner))\n170\t\n171\t\treturn pb.Execute()\n172\t}"
+          "text": "pocketbase.go:164-172 method PocketBase.Start\n// Start starts the application, aka. registers the default system\n// commands (serve, superuser, version) and executes pb.RootCmd.\nfunc (pb *PocketBase) Start() error {\n\t// register system commands\n\tpb.RootCmd.AddCommand(cmd.NewSuperuserCommand(pb))\n\tpb.RootCmd.AddCommand(cmd.NewServeCommand(pb, !pb.hideStartBanner))\n\n\treturn pb.Execute()\n}"
         },
         {
           "id": "annotated",

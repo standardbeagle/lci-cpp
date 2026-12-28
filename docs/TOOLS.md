@@ -374,7 +374,7 @@ unavailable.
 ## show
 
 The code behind names, in place of reading the file: each target's doc comment,
-attributes and whole body, as plain text with the line numbers of the file.
+attributes and whole body, as plain text.
 `lci show` and `POST /show` give the same text.
 
 | Param | Type | Default | Description |
@@ -389,8 +389,9 @@ A target is one of:
 - `path/File.cs:120-180`: these lines, widened to the functions they touch
 
 **Output**: per piece of code a header `path:first-last kind name`, then its
-lines, each as `number<tab>text`. Lines that start with `...` are notes, not
-code. Nothing is cut without one:
+lines as they are in the file, each ended by LF. After the lines that the
+header names, a line that starts with `...` is a note, not code. Nothing is cut
+without one:
 
 - A definition over `max_lines` answers with its first quarter of `max_lines`,
   an outline of the rest and the targets that show the next part and all of it.

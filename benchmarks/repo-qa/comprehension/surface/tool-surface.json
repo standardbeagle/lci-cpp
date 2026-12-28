@@ -745,7 +745,7 @@
         "pb.RootCmd.AddCommand(cmd.NewSuperuserCommand(pb))",
         "return pb.Execute()"
       ],
-      "description": "Read functions by name instead of reading files: the whole code of each target as plain text with line numbers, doc comment included. Use it in place of sed, cat or a file read when you know a name or a line. A target over max_lines answers with its head, an outline of the rest and the target that shows it.",
+      "description": "Read functions by name instead of reading files: the whole code of each target as plain text under its file and lines, doc comment included. Use it in place of sed, cat or a file read when you know a name or a line. A target over max_lines answers with its head, an outline of the rest and the target that shows it.",
       "input_schema": {
         "properties": {
           "max_lines": {
