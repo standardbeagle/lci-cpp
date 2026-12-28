@@ -287,6 +287,29 @@ TEST_F(IndexHostTest, RootComesBackBeforeItsOldServerIsGone) {
     EXPECT_TRUE(registered);
 }
 
+TEST_F(IndexHostTest, StoppingDoesNotWaitForARequestThatWaitsForIt) {
+    cli::IndexHost host;
+    ASSERT_EQ(host.add(config("main")), "");
+    ASSERT_TRUE(ready("main"));
+    ASSERT_EQ(join("linked"), "");
+    ASSERT_TRUE(ready("linked"));
+
+    // Main waits for the old server of linked to go, which tend() clears away
+    // after main itself.
+    std::string error;
+    client("linked").shutdown(false, error);
+    ASSERT_TRUE(eventually([&] { return !answers("linked"); }));
+    auto asked = std::async(std::launch::async, [&] { return join("linked"); });
+    ASSERT_EQ(asked.wait_for(300ms), std::future_status::timeout);
+    client("main").shutdown(false, error);
+    ASSERT_TRUE(eventually([&] { return !answers("main"); }));
+
+    const auto start = std::chrono::steady_clock::now();
+    EXPECT_FALSE(host.tend());
+    EXPECT_LT(std::chrono::steady_clock::now() - start, 2500ms);
+    EXPECT_NE(asked.get(), "");
+}
+
 TEST_F(IndexHostTest, PlaceIsTheSameInEveryWorktree) {
     fs::create_directories(tree("main") / "sub");
     fs::create_directories(tree("linked") / "sub");

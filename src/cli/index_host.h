@@ -28,7 +28,7 @@ class IndexHost {
     /// Starts to serve cfg.project.root. The first one decides the
     /// repository; only other worktrees of it can follow. Returns why not, or
     /// nothing when the server listens.
-    std::string add(const Config& cfg);
+    std::string add(const Config& cfg) { return add(cfg, nullptr); }
 
     /// Clears away the servers that have stopped, and stops the one used
     /// least recently while the process holds more memory than it may. False
@@ -41,8 +41,11 @@ class IndexHost {
   private:
     class ServedRoot;
 
-    /// POST /worktree: `add` for the root and flags in `request`.
-    std::string add_requested(const std::string& request);
+    /// POST /worktree to `asked`: `add` for the root and flags in `request`.
+    std::string add_requested(const std::string& request,
+                              const ServedRoot* asked);
+    /// `asked` is the one whose request this answers, if any.
+    std::string add(const Config& cfg, const ServedRoot* asked);
     /// The root to give up for the process to keep within its memory.
     std::shared_ptr<ServedRoot> too_much_for_memory();
     /// Without mu_: a server ends when its workers do, and one of them can be
