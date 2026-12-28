@@ -37,13 +37,24 @@ inline TSNode field(TSNode node, const char* name) {
 }
 
 /// The declarator inside a C/C++ one, or the null node. The grammar gives that
-/// of a reference (`T& f()`) no field name.
+/// of `T& f()`, `(*f)(int)` and `f [[nodiscard]]` no field name, and comments
+/// or `__stdcall` can stand before it.
 inline TSNode inner_declarator(TSNode decl) {
-    TSNode inner = field(decl, "declarator");
-    if (ts_node_is_null(inner) &&
-        std::string_view(ts_node_type(decl)) == "reference_declarator" &&
-        ts_node_named_child_count(decl) > 0) {
-        inner = ts_node_named_child(decl, 0);
+    const TSNode inner = field(decl, "declarator");
+    const std::string_view type(ts_node_type(decl));
+    if (!ts_node_is_null(inner) ||
+        (type != "reference_declarator" && type != "parenthesized_declarator" &&
+         type != "attributed_declarator")) {
+        return inner;
+    }
+    const uint32_t count = ts_node_named_child_count(decl);
+    for (uint32_t i = 0; i < count; ++i) {
+        const TSNode child = ts_node_named_child(decl, i);
+        const std::string_view ct(ts_node_type(child));
+        if (ct.ends_with("declarator") || ct.ends_with("identifier") ||
+            ct == "primitive_type") {
+            return child;
+        }
     }
     return inner;
 }

@@ -377,6 +377,53 @@ TEST_F(AnswerCompletenessTest, TypeScriptAndSvelteAreOneFamily) {
     EXPECT_TRUE(callees("start").count("store.ts:load"));
 }
 
+TEST_F(AnswerCompletenessTest, ACallWithoutReceiverReachesNoMember) {
+    write("timer.ts",
+          "export class Timer {\n  clearTimeout() { return 1; }\n"
+          "  restart() { this.clearTimeout(); clearTimeout(3); }\n}\n");
+    write("pin.ts",
+          "export class Pin {\n  onpaste = () => {\n"
+          "    const newValue = () => 1;\n    newValue();\n  };\n}\n");
+    write("agent.ts",
+          "export function stopAgent() { clearTimeout(1); blink(); }\n");
+    write("lamp.ts", "export class Lamp {\n  blink = () => 1;\n}\n");
+    write("delay.ts", "export function delay(ms: number) { return ms; }\n");
+    write("runtime.ts",
+          "import {setTimeout  as  delay} from 'node:timers/promises';\n"
+          "export function withinTwoSeconds() { return delay(2000); }\n"
+          "export function ofAnother(o: any) { o.delay(); o.setTimeout(); }\n");
+    write("late.ts", "export class Late {\n  setTimeout() { return 1; }\n}\n");
+    write("own.ts",
+          "import {delay} from './delay';\n"
+          "export function withinOne() { return delay(1000); }\n");
+    write("box.py",
+          "class Box:\n    def shrink(self):\n        def once():\n"
+          "            return 1\n        return once()\n");
+    write("rules.py",
+          "class Rules:\n    def make():\n        return []\n\n"
+          "    ALL = make()\n\n    def parse(self, rules=make()):\n"
+          "        return rules\n\n    def again(self):\n"
+          "        return make()\n");
+    write("use.py", "def squeeze():\n    return shrink()\n");
+    write("a/box.go",
+          "package a\n\ntype Box struct{}\n\nfunc (b *Box) Drain() {}\n");
+    write("a/use.go", "package a\n\nfunc Empty() { Drain() }\n");
+    index();
+    EXPECT_EQ(callees("stopAgent"), Names{});
+    EXPECT_EQ(callers("newValue")["total_call_sites"], 1);
+    EXPECT_EQ(callees("restart"), Names{"timer.ts:clearTimeout"});
+    // The function `delay` of the project is not the one of the runtime.
+    EXPECT_EQ(callees("withinTwoSeconds"), Names{});
+    EXPECT_EQ(callees("withinOne"), Names{"delay.ts:delay"});
+    EXPECT_EQ(callees("ofAnother"), Names{});
+    EXPECT_EQ(callees("squeeze"), Names{});
+    // In the body of a class its functions have bare names, in a method not.
+    EXPECT_EQ(callers("make")["total_call_sites"], 2);
+    EXPECT_EQ(callees("again"), Names{});
+    EXPECT_EQ(callees("shrink"), Names{"box.py:once"});
+    EXPECT_EQ(callees("Empty"), Names{});
+}
+
 TEST_F(AnswerCompletenessTest, ACallInALocalsInitializerBelongsToItsFunction) {
     // The variable is the smallest symbol around the call, but it calls
     // nothing: crediting it drops the call from the function's tree.
@@ -707,6 +754,7 @@ TEST_F(AnswerCompletenessTest, CppReferencesHaveNamesAndTypes) {
 TEST_F(AnswerCompletenessTest, BrowseParsesNoFileTheIndexerRefused) {
     write("small.h", "int Find(int);\n");
     write("big.h", "int Find(int);\n" + std::string(4096, '\n'));
+    write("big.json", "{}\n" + std::string(4096, '\n'));
     config_.index.max_parse_file_size = 1024;
     index();
     EXPECT_EQ(browse({{"file", "small.h"}}).value("declarations_without_body", 0),
@@ -716,6 +764,80 @@ TEST_F(AnswerCompletenessTest, BrowseParsesNoFileTheIndexerRefused) {
     // No symbols listed is not "no symbols".
     EXPECT_EQ(big.value("symbols_unknown", ""), "oversize");
     EXPECT_FALSE(browse({{"file", "small.h"}}).contains("symbols_unknown"));
+    EXPECT_EQ(browse({{"file", "big.json"}}).value("symbols_unknown", ""),
+              "unsupported_grammar");
+}
+
+TEST_F(AnswerCompletenessTest, BrowseTakesTheWholePathAtItsWord) {
+    write("examples/tests/conftest.py", "def example():\n    pass\n");
+    write("tests/conftest.py", "def app():\n    pass\n");
+    write("obj/left_out.py", "def gone():\n    pass\n");
+    config_.exclude.push_back("**/obj/**");
+    index();
+    const auto own = browse({{"file", "tests/conftest.py"}});
+    EXPECT_EQ(names(own), std::set<std::string>{"app"});
+    EXPECT_FALSE(own.contains("ambiguous"));
+    EXPECT_EQ(browse({{"file", "conftest.py"}}).value("ambiguous_total", 0), 2);
+
+    const std::string left_out =
+        browse({{"file", "obj/left_out.py"}}).value("reason", "");
+    EXPECT_NE(left_out.find("leaves it out"), std::string::npos) << left_out;
+    const std::string missing =
+        browse({{"file", "obj/none.py"}}).value("reason", "");
+    EXPECT_NE(missing.find("file not found"), std::string::npos) << missing;
+
+    EXPECT_EQ(names(browse({{"file", ".\\tests\\conftest.py"}})),
+              std::set<std::string>{"app"});
+    // Whether a file outside the project exists is not told.
+    const auto outside = root_.parent_path() / (root_.filename().string() + ".x");
+    std::ofstream(outside) << "x";
+    // Where the platform refuses the link, "link" is a file that is not there.
+    std::error_code no_link;
+    std::filesystem::create_symlink(outside, root_ / "link", no_link);
+    for (const std::string& asked :
+         {outside.generic_string(), "../" + outside.filename().string(),
+          std::string("link")}) {
+        const std::string said = browse({{"file", asked}}).value("reason", "");
+        EXPECT_NE(said.find("file not found"), std::string::npos) << said;
+    }
+    std::filesystem::remove(outside);
+}
+
+TEST_F(AnswerCompletenessTest, BrowseSaysWhatTheParserCouldNotRead) {
+    write("a.cs",
+          "class Map\n{\n    public void Find(\n#if SPAN\n"
+          "        ReadOnlySpan<char> name,\n#else\n        string name,\n"
+          "#endif\n        int level)\n    {\n    }\n}\n");
+    write("b.cs", "class Map\n{\n    public void Find(int level) { }\n}\n");
+    write("c.svelte", "<script>\nfunction run( {\n</script>\n<p>a < b</p>\n");
+    write("d.svelte", "<script>\nfunction run() {}\n</script>\n<p>a < b</p>\n");
+    index();
+    const auto cut = browse({{"file", "a.cs"}});
+    EXPECT_GT(cut.value("unread_parts", 0), 0);
+    EXPECT_GE(cut.value("first_unread_line", 0), 1);
+    EXPECT_TRUE(browse({{"file", "c.svelte"}}).contains("unread_parts"));
+    EXPECT_FALSE(browse({{"file", "b.cs"}}).contains("unread_parts"));
+    EXPECT_FALSE(browse({{"file", "d.svelte"}}).contains("unread_parts"));
+}
+
+TEST_F(AnswerCompletenessTest, ATypeOfAnotherHasItsOwnName) {
+    write("a.go", "package a\n\ntype Key string\n\ntype Keys []Key\n");
+    write("a.h",
+          "struct Edge { int id; };\ntypedef Edge* EdgePtr;\n"
+          "typedef const char* const_iterator;\n"
+          "typedef int (*Compare)(Edge* a, Edge* b);\n"
+          "typedef struct { int x; } Point, *PointPtr;\n"
+          "typedef unsigned long long uint64_t;\n"
+          "typedef int (/* how */ *Order)(Edge* a);\n"
+          "typedef int (__stdcall *Callback)(int);\n"
+          "typedef int OldInt [[deprecated]];\n");
+    index();
+    EXPECT_EQ(names(browse({{"file", "a.go"}})),
+              (std::set<std::string>{"Key", "Keys"}));
+    EXPECT_EQ(names(browse({{"file", "a.h"}, {"kind", "type"}})),
+              (std::set<std::string>{"Edge", "EdgePtr", "const_iterator", "Compare",
+                                     "Point", "PointPtr", "uint64_t", "Order",
+                                     "Callback", "OldInt"}));
 }
 
 TEST_F(AnswerCompletenessTest, AMemberDoesNotStandBeforeTheNameItself) {

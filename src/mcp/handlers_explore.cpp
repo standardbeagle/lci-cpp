@@ -499,19 +499,24 @@ void sort_symbols(std::vector<SymbolWithFile>& symbols,
 
 void attach_what_has_no_symbol(nlohmann::json& response,
                                const MasterIndex& indexer, FileID file_id) {
-    if (const auto reason = symbols_unknown_because(indexer, file_id);
-        !reason.empty()) {
-        response["symbols_unknown"] = reason;
+    const FileGaps gaps = find_file_gaps(indexer, file_id);
+    add_file_gaps(response, gaps);
+    if (!gaps.symbols_unknown.empty()) {
         response["symbols_unknown_hint"] =
             "this file was indexed as text only, so its symbols are not "
             "known; search it or read it.";
     }
-    const int bodiless = count_declarations_without_body(indexer, file_id);
-    if (bodiless == 0) return;
-    response["declarations_without_body"] = bodiless;
-    response["declarations_hint"] =
-        "declarations without a body have no symbol and are not listed; "
-        "read the file for them.";
+    if (gaps.declarations_without_body > 0) {
+        response["declarations_hint"] =
+            "declarations without a body have no symbol and are not listed; "
+            "read the file for them.";
+    }
+    if (gaps.unread_parts > 0) {
+        response["unread_parts_hint"] =
+            "the parser could not read these parts of the file (often a "
+            "declaration cut by #if); symbols in or around them can be "
+            "missing. Read the file from first_unread_line.";
+    }
 }
 
 }  // namespace
@@ -785,6 +790,8 @@ ToolResult handle_browse_file(const nlohmann::json& params,
     }
 
     if (!found && !file_pattern.empty()) {
+        // The index holds every path with '/', on Windows too.
+        std::replace(file_pattern.begin(), file_pattern.end(), '\\', '/');
         const std::string& proj_root = indexer.config().project.root;
         auto file_ids = indexer.get_all_file_ids();
         // Collect EVERY match: get_all_file_ids() has no stable order, so the
@@ -793,6 +800,11 @@ ToolResult handle_browse_file(const nlohmann::json& params,
         for (auto fid : file_ids) {
             auto fp = indexer.get_file_path(fid);
             if (fp.empty()) continue;
+            if (is_the_path(fp, proj_root, file_pattern)) {
+                candidates.assign(
+                    1, {std::string(relative_to_root(fp, proj_root)), fid});
+                break;
+            }
             // Search results emit root-relative paths — accept both forms.
             if (path_matches_glob(fp, file_pattern) ||
                 path_matches_glob(relative_to_root(fp, proj_root),
@@ -816,7 +828,8 @@ ToolResult handle_browse_file(const nlohmann::json& params,
         nlohmann::json miss;
         miss["operation"] = "browse_file";
         miss["found"] = false;
-        miss["reason"] = "file not found: " + file_pattern;
+        miss["reason"] =
+            why_not_indexed(indexer.config().project.root, file_pattern);
         miss["hint"] =
             "Use find_files to locate the correct path, or provide "
             "file_id from search results";

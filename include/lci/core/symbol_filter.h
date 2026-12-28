@@ -53,6 +53,15 @@ struct FileCandidate {
     FileID id{};
 };
 
+/// True when `asked` is the whole path of the file, absolute or from the root.
+/// Such a file is meant, whatever other paths end in the same words.
+bool is_the_path(std::string_view path, std::string_view root,
+                 std::string_view asked);
+
+/// The error for a file that the index does not have. One that is on disk was
+/// left out, which is not the same as not being there.
+std::string why_not_indexed(const std::string& root, const std::string& asked);
+
 /// Nothing when there is no candidate.
 std::optional<FileChoice> choose_file(std::vector<FileCandidate> candidates);
 

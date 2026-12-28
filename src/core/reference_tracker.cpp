@@ -90,6 +90,7 @@ Reference ReferenceTracker::Snapshot::materialize_ref(
     out.strength = r.strength;
     out.ambiguous = r.ambiguous;
     out.foreign_receiver = r.foreign_receiver;
+    out.never_member = r.never_member;
     out.type_position = r.type_position;
     out.call_arg_count = r.stored_arg_count();
     if (r.name_id < ref_names.size()) {
@@ -707,6 +708,7 @@ std::vector<EnhancedSymbol> ReferenceTracker::process_file(
                 r.strength = ref.strength;
                 r.ambiguous = ref.ambiguous;
                 r.foreign_receiver = ref.foreign_receiver;
+                r.never_member = ref.never_member;
                 r.type_position = ref.type_position;
                 r.arg_count_p1 = StoredRef::encode_arg_count(
                     ref.call_arg_count) & 0xF;
@@ -1375,6 +1377,12 @@ bool symbol_matches_receiver_type(const EnhancedSymbol& sym,
     return false;
 }
 
+// Whether only a receiver leads to a symbol of this type.
+bool is_member(SymbolType type) {
+    return type == SymbolType::Method || type == SymbolType::Field ||
+           type == SymbolType::Property;
+}
+
 // See LangFamily in the header for why families rather than exact languages.
 // Delegates to the centralized extension table (language_map.h): the single
 // source of truth for extension -> family, shared with every other site.
@@ -1464,6 +1472,7 @@ SymbolID ReferenceTracker::resolve_reference_target(
     // Arity-preferring resolution: a known call-site argument count changes
     // the answer among same-name overloads, so it gets its own cache slot.
     const uint8_t call_args = ref.stored_arg_count();
+    if (ref.never_member) name_hash ^= 0x8ebc6af09c88c6e3ULL;
     if (call_args != 255) {
         name_hash ^= 0xa0761d6478bd642fULL * (static_cast<uint64_t>(call_args) + 1);
     }
@@ -1646,7 +1655,9 @@ SymbolID ReferenceTracker::resolve_reference_target(
 
     // `Reset()` is the function, not the `Reset` of an enum beside it.
     const auto is_uncallable = [&ref](SymbolType type) {
-        return ref.type == ReferenceType::Call && type == SymbolType::EnumMember;
+        return (ref.type == ReferenceType::Call &&
+                type == SymbolType::EnumMember) ||
+               (ref.never_member && is_member(type));
     };
 
     bool exclude_source = false;
@@ -1705,6 +1716,11 @@ SymbolID ReferenceTracker::resolve_reference_target(
             return first_match;
         }
         if (rust_method_self_shadow) exclude_source = true;
+    }
+
+    if (ref.never_member && import_resolver_.is_from_runtime(owner_fid, name)) {
+        reference_cache_[cache_key] = 0;
+        return 0;
     }
 
     // Cross-file: gate candidates by language family first — a call in a

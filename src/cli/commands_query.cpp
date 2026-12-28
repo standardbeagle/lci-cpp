@@ -408,6 +408,12 @@ void print_what_has_no_symbol(const nlohmann::json& result) {
                     "only; search it or read it\n",
                     reason.c_str());
     }
+    if (const int unread = result.value("unread_parts", 0); unread > 0) {
+        std::printf("  ... %d part%s of the file could not be parsed, from line "
+                    "%d on; symbols there can be missing: read the file\n",
+                    unread, unread == 1 ? "" : "s",
+                    result.value("first_unread_line", 0));
+    }
     const int bodiless = result.value("declarations_without_body", 0);
     if (bodiless == 0) return;
     std::printf("  ... %d declaration%s without a body not listed; read the "
@@ -812,6 +818,18 @@ int run_browse(const GlobalFlags& flags, const std::string& file_path,
             std::printf(" (%s)", lang.c_str());
         }
         std::printf("\n");
+    }
+    if (result->contains("ambiguous")) {
+        const auto& paths = (*result)["ambiguous"];
+        const int total = result->value("ambiguous_total", 0);
+        std::printf("%d files end in this path; this is the first. Give "
+                    "more of the path for another:\n",
+                    total);
+        for (const auto& path : paths)
+            std::printf("  %s\n", path.get<std::string>().c_str());
+        if (const int more = total - static_cast<int>(paths.size()); more > 0)
+            std::printf("  ... and %d more (lci list names every file)\n",
+                        more);
     }
 
     if (result->contains("stats") && !(*result)["stats"].is_null()) {

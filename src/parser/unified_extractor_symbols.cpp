@@ -546,7 +546,10 @@ void UnifiedExtractor::extract_type_declaration(TSNode node) {
         TSNode spec = ts_node_child(node, i);
         if (get_node_type(spec) != "type_spec") continue;
 
-        std::string name;
+        // By field: in `type Key string` the type is a type_identifier too.
+        const TSNode name_node = field(spec, "name");
+        if (ts_node_is_null(name_node)) continue;
+        std::string name(node_text(name_node));
         SymbolType sym_type = SymbolType::Type;
         BlockType blk_type = BlockType::Other;
         TSNode iface_node{};
@@ -555,9 +558,7 @@ void UnifiedExtractor::extract_type_declaration(TSNode node) {
         for (uint32_t j = 0; j < spec_count; ++j) {
             TSNode sc = ts_node_child(spec, j);
             std::string_view sct = get_node_type(sc);
-            if (sct == "type_identifier") {
-                name = std::string(node_text(sc));
-            } else if (sct == "struct_type") {
+            if (sct == "struct_type") {
                 sym_type = SymbolType::Struct;
                 blk_type = BlockType::Struct;
                 struct_node = sc;
@@ -697,36 +698,38 @@ void UnifiedExtractor::extract_type_alias(TSNode node) {
     symbols_.push_back(std::move(sym));
 }
 
-// C-family `typedef ... Name;`. The declared alias is the trailing
-// type_identifier (the definition body's own name, if any, precedes it).
-// `typedef struct X {...} X;` therefore yields BOTH X:struct (the specifier)
-// and X:type (this alias); `typedef int myint;` yields only myint:type; and
-// an anonymous `typedef struct {...} Anon;` yields only Anon:type.
+// C-family `typedef ... Name;`. `typedef struct X {...} X;` yields BOTH
+// X:struct (the specifier) and X:type (this alias); an anonymous
+// `typedef struct {...} Anon, *AnonPtr;` yields Anon:type and AnonPtr:type.
 void UnifiedExtractor::extract_c_typedef(TSNode node) {
-    TSNode name_node{};
+    const TSPoint start = declaration_start(node);
+    const TSPoint end = ts_node_end_point(node);
     const uint32_t count = ts_node_child_count(node);
     for (uint32_t i = 0; i < count; ++i) {
-        TSNode child = ts_node_child(node, i);
-        if (get_node_type(child) == "type_identifier") {
-            name_node = child;  // last one wins: the alias name
+        const char* of = ts_node_field_name_for_child(node, i);
+        if (of == nullptr || std::string_view(of) != "declarator") continue;
+        // The name of `typedef Edge* const* Edges;` and of
+        // `typedef int (*Compare)(Edge*);` is below other declarators.
+        TSNode name_node = ts_node_child(node, i);
+        for (TSNode inner = name_node; !ts_node_is_null(inner);
+             inner = inner_declarator(inner)) {
+            name_node = inner;
         }
+        const std::string_view type = get_node_type(name_node);
+        if (!type.ends_with("identifier") && type != "primitive_type") continue;
+        const std::string_view name = node_text(name_node);
+        if (name.empty()) continue;
+
+        Symbol sym;
+        sym.name = std::string(name);
+        sym.type = SymbolType::Type;
+        sym.file_id = file_id_;
+        sym.line = static_cast<int>(start.row) + 1;
+        sym.column = static_cast<int>(start.column) + 1;
+        sym.end_line = static_cast<int>(end.row) + 1;
+        sym.end_column = static_cast<int>(end.column) + 1;
+        symbols_.push_back(std::move(sym));
     }
-    if (ts_node_is_null(name_node)) return;
-    std::string_view name = node_text(name_node);
-    if (name.empty()) return;
-
-    TSPoint start = declaration_start(node);
-    TSPoint end = ts_node_end_point(node);
-
-    Symbol sym;
-    sym.name = std::string(name);
-    sym.type = SymbolType::Type;
-    sym.file_id = file_id_;
-    sym.line = static_cast<int>(start.row) + 1;
-    sym.column = static_cast<int>(start.column) + 1;
-    sym.end_line = static_cast<int>(end.row) + 1;
-    sym.end_column = static_cast<int>(end.column) + 1;
-    symbols_.push_back(std::move(sym));
 }
 
 void UnifiedExtractor::extract_rust_type_item(TSNode node) {

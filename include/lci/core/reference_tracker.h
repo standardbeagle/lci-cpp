@@ -139,6 +139,10 @@ class ImportResolver {
         std::function<const EnhancedSymbol*(SymbolID)> symbol_lookup,
         bool foreign_receiver = false) const;
 
+    /// Whether the file imports `name` from a module of the runtime itself
+    /// (`node:timers/promises`), which no index holds.
+    bool is_from_runtime(FileID file_id, std::string_view name) const;
+
     void remove_file(FileID file_id);
     void clear();
 
@@ -410,6 +414,7 @@ struct StoredRef {
     // Call-site argument count + 1, 4 bits: 0 = unknown/not-a-call,
     // 1..15 = min(count, 14) + 1. Decode via stored_arg_count().
     uint8_t arg_count_p1 : 4 {};
+    bool never_member{};  // see Reference::never_member
 
     static uint8_t encode_arg_count(uint8_t raw) {
         if (raw == 255) return 0;

@@ -250,13 +250,7 @@ void IndexServer::handle_list_symbols(const httplib::Request& req,
     j["has_more"] =
         page_has_more(total, offset, static_cast<int>(entries.size()));
     if (only_file != FileID{0}) {
-        const int bodiless =
-            count_declarations_without_body(*indexer_, only_file);
-        if (bodiless > 0) j["declarations_without_body"] = bodiless;
-        if (const auto reason = symbols_unknown_because(*indexer_, only_file);
-            !reason.empty()) {
-            j["symbols_unknown"] = reason;
-        }
+        add_file_gaps(j, find_file_gaps(*indexer_, only_file));
     }
     json_response(res, j);
 }
@@ -557,11 +551,14 @@ void IndexServer::handle_browse_file(const httplib::Request& req,
     std::vector<std::string> ambiguous_paths;
     size_t ambiguous_total = 0;
     if (!found && !file_str.empty()) {
+        // The index holds every path with '/', on Windows too.
+        std::replace(file_str.begin(), file_str.end(), '\\', '/');
+        const std::string& root = indexer_->config().project.root;
         std::vector<FileCandidate> candidates;
         for (auto fid : indexer_->get_all_file_ids()) {
             auto fp = indexer_->get_file_path(fid);
             if (fp.empty()) continue;
-            if (fp == file_str) {
+            if (is_the_path(fp, root, file_str)) {
                 candidates.assign(1, FileCandidate{std::string(fp), fid});
                 break;
             }
@@ -584,7 +581,8 @@ void IndexServer::handle_browse_file(const httplib::Request& req,
 
     if (!found) {
         nlohmann::json j;
-        j["error"] = "file not found: " + file_str;
+        j["error"] =
+            why_not_indexed(indexer_->config().project.root, file_str);
         json_response(res, j);
         return;
     }
@@ -648,15 +646,7 @@ void IndexServer::handle_browse_file(const httplib::Request& req,
     j["total"] = total;
     j["showing"] = static_cast<int>(entries.size());
     j["has_more"] = static_cast<int>(entries.size()) < total;
-    if (const int bodiless =
-            count_declarations_without_body(*indexer_, target_fid);
-        bodiless > 0) {
-        j["declarations_without_body"] = bodiless;
-    }
-    if (const auto reason = symbols_unknown_because(*indexer_, target_fid);
-        !reason.empty()) {
-        j["symbols_unknown"] = reason;
-    }
+    add_file_gaps(j, find_file_gaps(*indexer_, target_fid));
     if (outline.locals_left_out > 0) {
         j["locals_left_out"] = outline.locals_left_out;
     }

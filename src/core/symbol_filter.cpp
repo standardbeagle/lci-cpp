@@ -1,10 +1,13 @@
 #include <lci/core/symbol_filter.h>
 
 #include <algorithm>
+#include <filesystem>
 #include <iterator>
+#include <system_error>
 #include <tuple>
 
 #include <lci/core/text.h>
+#include <lci/search/search_engine.h>
 
 namespace lci {
 
@@ -95,6 +98,32 @@ bool SymbolFilter::matches(const EnhancedSymbol& sym) const {
     if (min_params && params < *min_params) return false;
     if (max_params && params > *max_params) return false;
     return true;
+}
+
+bool is_the_path(std::string_view path, std::string_view root,
+                 std::string_view asked) {
+    if (path == asked) return true;
+    if (asked.starts_with("./")) asked.remove_prefix(2);
+    return relative_to_root(path, root) == asked;
+}
+
+std::string why_not_indexed(const std::string& root, const std::string& asked) {
+    namespace fs = std::filesystem;
+    // Nothing is said about files outside the project, also not of those that
+    // a link in it leads to.
+    std::error_code ec;
+    // `//host/share` would ask another computer on Windows.
+    if (asked.starts_with("//")) return "file not found: " + asked;
+    const fs::path base = fs::canonical(root, ec);
+    const fs::path full = ec ? fs::path{} : fs::canonical(base / asked, ec);
+    const fs::path inside = ec ? fs::path{} : full.lexically_relative(base);
+    if (!inside.empty() && *inside.begin() != ".." &&
+        fs::is_regular_file(full, ec)) {
+        return "file not in the index: " + asked +
+               " exists, but the index leaves it out (`lci list --left-out` "
+               "says why); read the file itself";
+    }
+    return "file not found: " + asked;
 }
 
 std::optional<FileChoice> choose_file(std::vector<FileCandidate> candidates) {
