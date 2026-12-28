@@ -53,6 +53,16 @@ std::optional<httplib::Client> open_connection(
     httplib::Client cli(address);
     cli.set_address_family(AF_UNIX);
 #endif
+#ifdef SO_NOSIGPIPE
+    // macOS has no send flag for this (Linux: CPPHTTPLIB_SEND_FLAGS in
+    // CMakeLists.txt). A server that closes during a send is a failed request,
+    // not a SIGPIPE that ends this process. Only this socket: `lci search |
+    // head` relies on the signal.
+    cli.set_socket_options([](socket_t sock) {
+        httplib::default_socket_options(sock);
+        httplib::set_socket_opt(sock, SOL_SOCKET, SO_NOSIGPIPE, 1);
+    });
+#endif
     cli.set_connection_timeout(connect_timeout);
     cli.set_read_timeout(read_timeout);
     // Local IPC: never negotiate compression. httplib advertises "br, gzip"
