@@ -101,8 +101,9 @@ inline constexpr int kHttpApiVersion = 1;
 /// Every POST route the index server registers (GET aliases exist for
 /// /ping, /status and /stats). /status echoes it as `routes`;
 /// ServerTest.StatusRoutesAreAllRegistered holds it to register_handlers.
-inline constexpr std::array<std::string_view, 22> kHttpRoutes = {
-    "/browse-file",    "/callers",      "/changed", "/definition", "/fileinfo",
+inline constexpr std::array<std::string_view, 23> kHttpRoutes = {
+    "/browse-file",    "/callers",      "/changed", "/definition", "/dict",
+    "/fileinfo",
     "/git-analyze",    "/inspect-symbol", "/list-symbols", "/mcp", "/modules",
     "/ping",           "/references",   "/reindex", "/search",     "/show",
     "/shutdown",       "/stats",        "/status",  "/summary",    "/symbol",

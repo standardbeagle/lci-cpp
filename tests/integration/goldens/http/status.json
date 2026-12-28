@@ -14,6 +14,7 @@
     "/callers",
     "/changed",
     "/definition",
+    "/dict",
     "/fileinfo",
     "/git-analyze",
     "/inspect-symbol",
