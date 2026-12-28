@@ -1,3 +1,4 @@
+#include <lci/search/file_scope.h>
 #include <lci/search/search_engine.h>
 #include <lci/semantic/name_splitter.h>
 #include <lci/search/symbol_type_alias.h>
@@ -109,48 +110,6 @@ bool looks_like_regex_impl(std::string_view p) {
         }
     }
     return false;
-}
-
-/// Build a path-filter RE2 from include_pattern + exclude_pattern. nullptr
-/// when both empty. Returned regexes are pre-compiled once per call.
-/// A pattern that fails to compile sets `error` — the caller MUST surface
-/// it instead of searching unfiltered (karpathy rule 6: a broken filter is
-/// an error, never a silent superset).
-struct PathFilter {
-    std::unique_ptr<RE2> include;
-    std::unique_ptr<RE2> exclude;
-    std::string error;
-
-    bool matches(std::string_view path) const {
-        if (include && !RE2::PartialMatch(path, *include)) return false;
-        if (exclude && RE2::PartialMatch(path, *exclude)) return false;
-        return true;
-    }
-};
-
-PathFilter make_path_filter(const SearchOptions& opts) {
-    PathFilter pf;
-    RE2::Options ro(RE2::Quiet);
-    ro.set_log_errors(false);
-    if (!opts.include_pattern.empty()) {
-        pf.include = std::make_unique<RE2>(opts.include_pattern, ro);
-        if (!pf.include->ok()) {
-            pf.error = "invalid include_pattern regex '" +
-                       opts.include_pattern + "': " + pf.include->error();
-            pf.include.reset();
-            return pf;
-        }
-    }
-    if (!opts.exclude_pattern.empty()) {
-        pf.exclude = std::make_unique<RE2>(opts.exclude_pattern, ro);
-        if (!pf.exclude->ok()) {
-            pf.error = "invalid exclude_pattern regex '" +
-                       opts.exclude_pattern + "': " + pf.exclude->error();
-            pf.exclude.reset();
-            return pf;
-        }
-    }
-    return pf;
 }
 
 /// Returns true if `actual` symbol-type matches any user-requested type.
@@ -466,16 +425,6 @@ std::string_view relative_to_root(std::string_view abs, std::string_view root) {
 
 namespace {
 
-/// True when the root-relative path falls inside the requested scope.
-/// Non-glob scope = directory prefix; glob scope = FileScanner::match_glob.
-bool path_in_scope(std::string_view rel, std::string_view scope,
-                   bool scope_is_glob) {
-    if (scope_is_glob) return FileScanner::match_glob(scope, rel);
-    if (rel.size() == scope.size()) return rel == scope;
-    return rel.size() > scope.size() &&
-           rel.substr(0, scope.size()) == scope && rel[scope.size()] == '/';
-}
-
 /// Top-level directory of a root-relative path ("." for root files).
 std::string_view top_level_dir(std::string_view rel) {
     auto slash = rel.find('/');
@@ -639,16 +588,14 @@ std::vector<SearchResult> SearchEngine::search_one_generation(
     }
 
     // Karpathy rule 2: build path-filter regexes once per call, not per file.
-    auto path_filter = make_path_filter(options);
-    if (!path_filter.error.empty()) {
+    const FileScope scope(options, index_.config().project.root);
+    if (!scope.error().empty()) {
         // A filter that cannot compile must not degrade into "no filter" —
         // that silently searches a superset of what the caller asked for.
-        if (stats != nullptr) stats->error = path_filter.error;
+        if (stats != nullptr) stats->error = scope.error();
         return {};
     }
     const std::string& proj_root = index_.config().project.root;
-    const bool scope_is_glob =
-        options.path_scope.find_first_of("*?") != std::string::npos;
 
     // Trigram candidate set is meaningful only for literal patterns. For
     // regex queries we must scan all indexed files because the literal
@@ -748,66 +695,13 @@ std::vector<SearchResult> SearchEngine::search_one_generation(
         type_filter_snap = index_.ref_tracker().pin();
     }
 
-    // Normalize the multi-path CLI scopes ONCE (strip leading "./", trailing
-    // "/") so the per-candidate scan compares string_views with no allocation
-    // (Karpathy rule 2). Views point into options, which outlives the search.
-    std::vector<std::string_view> normalized_scopes;
-    normalized_scopes.reserve(options.path_scopes.size());
-    for (const auto& sc : options.path_scopes) {
-        std::string_view norm = sc;
-        if (norm.size() >= 2 && norm[0] == '.' && norm[1] == '/') {
-            norm.remove_prefix(2);
-        }
-        while (norm.size() > 1 && norm.back() == '/') norm.remove_suffix(1);
-        normalized_scopes.push_back(norm);
-    }
-
     int total_matches = 0;
     DirHistogram dir_hist;
 
     std::vector<CandidateRow> file_rows;
     for (FileID fid : candidates) {
-        // Path scope (`path` param): root-relative prefix or glob.
-        if (!options.path_scope.empty() || !options.filter_globs.empty() ||
-            !options.path_scopes.empty()) {
-            auto rel = relative_to_root(index_.id_to_path(*file_snap, fid),
-                                        proj_root);
-            if (!options.path_scope.empty() &&
-                !path_in_scope(rel, options.path_scope, scope_is_glob)) {
-                continue;
-            }
-            // Multi-path CLI positional (`lci search pattern <path>...`):
-            // root-relative exact file or directory prefix, OR across entries.
-            // Same semantics MasterIndex::execute_search applies so routing
-            // the server /search handler through the engine does not drop
-            // scope filtering. `normalized_scopes` is precomputed before the
-            // scan loop, so this stays allocation-free.
-            if (!normalized_scopes.empty()) {
-                bool any = false;
-                for (std::string_view norm : normalized_scopes) {
-                    if (path_in_scope(rel, norm, false)) {
-                        any = true;
-                        break;
-                    }
-                }
-                if (!any) continue;
-            }
-            // Include filter (`filter` param): any-glob match survives.
-            if (!options.filter_globs.empty()) {
-                bool any = false;
-                for (const auto& g : options.filter_globs) {
-                    if (FileScanner::match_glob(g, rel)) { any = true; break; }
-                }
-                if (!any) continue;
-            }
-        }
-        // Path filter (languages/filter). Cheap per-file string scan.
-        if (path_filter.include || path_filter.exclude) {
-            if (!path_filter.matches(index_.id_to_path(*file_snap, fid))) {
-                continue;
-            }
-        }
         std::string_view path = index_.id_to_path(*file_snap, fid);
+        if (!scope.has(path)) continue;
         file_rows.clear();
         int file_matches =
             process_file(fid, path, pattern, options, retain, file_rows,

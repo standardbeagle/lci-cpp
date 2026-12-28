@@ -46,6 +46,7 @@ add_library(lci_lib STATIC
     search/engine.cpp
     search/search_coordinator.cpp
     search/engine_context.cpp
+    search/file_scope.cpp
     search/word_search.cpp
     semantic/name_splitter.cpp
     semantic/stemmer.cpp
