@@ -238,11 +238,17 @@ directives) that hydrate back into full source + call graph + purity.
 
 **Manifest** (compact Go-shape keys): `t` task, `c` created (RFC3339Nano),
 `v` version, `p` project_root, `r` refs[], `s` stats {`rc`,`tl`,`fc`,`rb`}.
+A saved ref also carries `h`, a hash of its code at that moment.
 Files written atomically (temp + rename). Verbose key aliases accepted on load
 only (warn once on stderr).
 
 **save output**: `{saved | manifest, stats{ref_count,file_count,total_lines}, ref_count, file_count}`.
 **load output**: `{task, refs[] (with source, symbol_type, signature, is_exported, is_external), stats{refs_loaded,symbols_hydrated,tokens_approx,expansions_applied,truncated}, warnings[]}`.
+
+A loaded ref has `"changed": true` when its code is another than when it was
+saved; its `source` is the code of now. After a compaction, `load` thus gives
+back the saved functions alone and says which of them to read again. Code that
+only moved to other lines is not changed. Manifests without `h` load as before.
 
 Expansion directives in `x`: `callers[:N]`, `callees[:N]`, `implementations`,
 `interface`, `siblings`, `tests`, `doc`, `signature` — applied within the

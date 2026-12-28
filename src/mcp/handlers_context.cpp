@@ -90,6 +90,7 @@ nlohmann::json manifest_to_json(const ContextManifest& m) {
         if (!r.role.empty()) rj["role"] = r.role;
         if (!r.note.empty()) rj["n"] = r.note;
         if (!r.expansions.empty()) rj["x"] = r.expansions;
+        if (!r.body_hash.empty()) rj["h"] = r.body_hash;
         refs.push_back(std::move(rj));
     }
 
@@ -188,6 +189,7 @@ std::string manifest_from_json(const nlohmann::json& j, ContextManifest& out,
         const bool f_bad = rj.contains("f") && !rj["f"].is_string();
         const bool s_bad = rj.contains("s") && !rj["s"].is_string();
         const bool role_bad = rj.contains("role") && !rj["role"].is_string();
+        const bool hash_bad = rj.contains("h") && !rj["h"].is_string();
         // note: compact `n` or verbose `note` must both be strings if present.
         const bool note_bad =
             (rj.contains("n") && !rj["n"].is_string()) ||
@@ -221,7 +223,7 @@ std::string manifest_from_json(const nlohmann::json& j, ContextManifest& out,
             }
         }
 
-        if (f_bad || s_bad || role_bad || note_bad || lines_bad) {
+        if (f_bad || s_bad || role_bad || hash_bad || note_bad || lines_bad) {
             UnresolvedRef bad;
             bad.reason = RefResolution::InvalidRef;
             if (auto fv = opt_string("f")) bad.file = std::move(*fv);
@@ -258,6 +260,7 @@ std::string manifest_from_json(const nlohmann::json& j, ContextManifest& out,
         if (rj.contains("role") && rj["role"].is_string()) {
             r.role = rj["role"].get<std::string>();
         }
+        if (auto hash = opt_string("h")) r.body_hash = std::move(*hash);
         // note: Go uses `n`; accept verbose `note` as load-only fallback.
         read_string_keyed(rj, "n", "note", r.note);
         if (rj.contains("x") && rj["x"].is_array()) {
@@ -353,6 +356,7 @@ nlohmann::json hydrated_ref_to_json(const HydratedRef& r) {
     if (r.is_exported) rj["is_exported"] = true;
     if (r.is_external) rj["is_external"] = true;
     if (r.is_line_range_literal) rj["line_range_literal"] = true;
+    if (r.changed) rj["changed"] = true;
     // Purity/side-effect evidence, when a `side_effects` expansion requested
     // it. `available` is explicit so an absent record is never read as pure:
     // an unavailable ref carries a reason instead of `is_pure`.
@@ -618,6 +622,7 @@ FormatType parse_format(const std::string& fmt) {
 // -- Save handler -------------------------------------------------------------
 
 ToolResult handle_context_save(const nlohmann::json& params,
+                               MasterIndex& indexer,
                                const std::string& project_root) {
     // Extract refs
     if (!params.contains("refs") || !params["refs"].is_array() ||
@@ -723,6 +728,18 @@ ToolResult handle_context_save(const nlohmann::json& params,
     auto val_err = validate_manifest(manifest);
     if (!val_err.empty()) {
         return make_error_response("context", "invalid manifest: " + val_err);
+    }
+
+    // What the code is now, so that a load can tell which of it is still the
+    // same. A ref that names no code yet is saved without.
+    ExpansionEngine engine(indexer);
+    for (ContextRef& ref : manifest.refs) {
+        if (ref.symbol.empty() && !ref.has_line_range) continue;
+        const auto now =
+            engine.hydrate_reference(ref, FormatType::Full, project_root);
+        if (now.error.empty() && now.reason == RefResolution::Resolved) {
+            ref.body_hash = body_hash(now.ref.source);
+        }
     }
 
     std::string save_path;
@@ -972,7 +989,10 @@ ToolResult handle_context_load(const nlohmann::json& params,
         std::string key = engine.identity_key(hr, project_root);
         auto it = key_to_index.find(key);
         if (it != key_to_index.end()) {
-            add_provenance(candidates[it->second].hr, label);
+            HydratedRef& kept = candidates[it->second].hr;
+            add_provenance(kept, label);
+            // Saved twice: it is unchanged only since both.
+            kept.changed = kept.changed || hr.changed;
             return it->second;
         }
         size_t idx = candidates.size();
@@ -1227,7 +1247,7 @@ ToolResult handle_context(const nlohmann::json& params,
     auto operation = params.value("operation", "");
 
     if (operation == "save") {
-        return handle_context_save(params, project_root);
+        return handle_context_save(params, indexer, project_root);
     }
     if (operation == "load") {
         return handle_context_load(params, indexer, project_root, analyzer);
