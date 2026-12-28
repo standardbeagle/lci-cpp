@@ -744,8 +744,12 @@ TEST_F(AnswerCompletenessTest, BrowseTakesTheWholePathAtItsWord) {
     // Whether a file outside the project exists is not told.
     const auto outside = root_.parent_path() / (root_.filename().string() + ".x");
     std::ofstream(outside) << "x";
+    // Where the platform refuses the link, "link" is a file that is not there.
+    std::error_code no_link;
+    std::filesystem::create_symlink(outside, root_ / "link", no_link);
     for (const std::string& asked :
-         {outside.generic_string(), "../" + outside.filename().string()}) {
+         {outside.generic_string(), "../" + outside.filename().string(),
+          std::string("link")}) {
         const std::string said = browse({{"file", asked}}).value("reason", "");
         EXPECT_NE(said.find("file not found"), std::string::npos) << said;
     }
