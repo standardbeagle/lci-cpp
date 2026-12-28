@@ -245,8 +245,8 @@ class UnifiedExtractor {
     void extract_pattern_variables(TSNode pattern);
     /// The names that a pattern, or a list of targets, declares or assigns.
     /// `a.b` and `a[0]` in it use `a` and are left out.
-    static void pattern_names(TSNode pattern, int depth,
-                              std::vector<TSNode>& names);
+    void pattern_names(TSNode pattern, int depth,
+                       std::vector<TSNode>& names);
     void add_symbol(std::string_view name, SymbolType type, TSNode span);
     /// Python `name = value` at module or class-body level -> Variable.
     /// Function-local assignments are deliberately not indexed.
