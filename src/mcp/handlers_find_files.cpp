@@ -21,6 +21,7 @@
 #include <lci/analysis/side_effect_analyzer.h>
 #include <lci/core/context_lookup.h>
 #include <lci/core/reference_tracker.h>
+#include <lci/core/symbol_filter.h>
 #include <lci/idcodec.h>
 #include <lci/indexing/master_index.h>
 #include <lci/mcp/schemas/search.h>  // generated: kSEARCH_SCHEMA
@@ -32,28 +33,6 @@
 
 namespace lci {
 namespace mcp {
-
-
-bool wildcard_match(std::string_view str, std::string_view pat) {
-    size_t s = 0, p = 0, star = std::string_view::npos, s_after_star = 0;
-    while (s < str.size()) {
-        if (p < pat.size() && (pat[p] == '?' || pat[p] == str[s])) {
-            ++s;
-            ++p;
-        } else if (p < pat.size() && pat[p] == '*') {
-            star = p++;
-            s_after_star = s;
-        } else if (star != std::string_view::npos) {
-            p = star + 1;
-            s = ++s_after_star;
-        } else {
-            return false;
-        }
-    }
-    while (p < pat.size() && pat[p] == '*') ++p;
-    return p == pat.size();
-}
-
 
 // -- handle_find_files --------------------------------------------------------
 

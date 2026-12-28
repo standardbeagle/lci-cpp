@@ -10,12 +10,13 @@
 #include <lci/core/file_outline.h>
 #include <lci/core/reference_tracker.h>
 #include <lci/core/symbol_filter.h>
+#include <lci/core/symbol_source.h>
 #include <lci/idcodec.h>
 #include <lci/pagination.h>
 #include <lci/indexing/master_index.h>
 #include <lci/language_map.h>
 #include <lci/mcp/handlers_core.h>  // similar_symbol_suggestions
-#include <lci/mcp/handlers_core_shared.h>  // wildcard_match
+#include <lci/mcp/handlers_core_shared.h>
 #include <lci/mcp/validation.h>
 #include <lci/search/search_engine.h>  // relative_to_root
 #include <lci/symbol.h>
@@ -121,34 +122,6 @@ std::vector<std::string> decode_variable_flags(uint8_t flags) {
     return result;
 }
 
-/// `file` filter match: a pattern carrying a wildcard is delegated to the
-/// shared wildcard_match (the same matcher find_files ships), so
-/// `file="src/*.ts"` selects every matching file instead of silently
-/// selecting none. A plain name keeps the historical equality / basename /
-/// path-suffix resolution that browse_file's ambiguity handling relies on.
-/// string_view throughout: this runs per file on the list_symbols read path.
-bool path_matches_glob(std::string_view path, std::string_view pattern) {
-    if (pattern.empty()) return true;
-    if (pattern.find_first_of("*?") != std::string_view::npos) {
-        return wildcard_match(path, pattern);
-    }
-    // Exact match
-    if (path == pattern) return true;
-    // Basename match
-    auto slash = path.rfind('/');
-    auto basename =
-        (slash == std::string_view::npos) ? path : path.substr(slash + 1);
-    if (basename == pattern) return true;
-    // Suffix match (e.g., "server.go" matches "internal/mcp/server.go")
-    if (path.size() > pattern.size() &&
-        path.substr(path.size() - pattern.size()) == pattern &&
-        (path[path.size() - pattern.size() - 1] == '/' ||
-         path[path.size() - pattern.size() - 1] == '\\')) {
-        return true;
-    }
-    return false;
-}
-
 /// Emits the refs section shared by explore and inspect responses:
 /// ref counts plus the dynamic-dispatch honesty fields (the no-guess
 /// policy builds no edge for interface/trait-mediated calls, so
@@ -196,41 +169,6 @@ struct SymbolWithFile {
     // symbol per list_symbols call — see handle_list_symbols).
     std::string_view file_path;
 };
-
-void attach_source_excerpt(nlohmann::json& j, const EnhancedSymbol& sym,
-                           MasterIndex& indexer) {
-    static constexpr int kMaxExcerptLines = 12;
-
-    const int start_line = std::max(1, sym.symbol.line);
-    int end_line = sym.symbol.end_line > 0 ? sym.symbol.end_line : start_line;
-    if (end_line < start_line) end_line = start_line;
-    const int capped_end =
-        std::min(end_line, start_line + kMaxExcerptLines - 1);
-
-    auto fc = indexer.file_content_store().get_file(sym.symbol.file_id);
-    if (!fc) return;
-
-    nlohmann::json lines = nlohmann::json::array();
-    lines.get_ref<nlohmann::json::array_t&>().reserve(
-        static_cast<size_t>(capped_end - start_line + 1));
-    for (int line = start_line; line <= capped_end; ++line) {
-        auto ref = indexer.file_content_store().get_line(sym.symbol.file_id,
-                                                         line - 1);
-        auto text = indexer.file_content_store().get_string(ref);
-        lines.push_back({{"line", line}, {"text", std::string(text)}});
-    }
-    if (lines.empty()) return;
-
-    j["source_excerpt"] =
-        nlohmann::json{{"start_line", start_line},
-                       {"end_line", capped_end},
-                       {"truncated", capped_end < end_line},
-                       {"lines", std::move(lines)}};
-    j["source_hint"] =
-        "source_excerpt is extracted from the indexed source. Use it for "
-        "nearby code, initializer, and short body questions; read the file "
-        "only if you need lines outside this excerpt.";
-}
 
 /// Builds a JSON object for a symbol in explore responses.
 nlohmann::json build_explore_symbol(const EnhancedSymbol& sym,
@@ -792,33 +730,16 @@ ToolResult handle_browse_file(const nlohmann::json& params,
     if (!found && !file_pattern.empty()) {
         // The index holds every path with '/', on Windows too.
         std::replace(file_pattern.begin(), file_pattern.end(), '\\', '/');
-        const std::string& proj_root = indexer.config().project.root;
-        auto file_ids = indexer.get_all_file_ids();
-        // Collect EVERY match: get_all_file_ids() has no stable order, so the
-        // first hit would name a different file per process (karpathy #4).
-        std::vector<FileCandidate> candidates;
-        for (auto fid : file_ids) {
-            auto fp = indexer.get_file_path(fid);
-            if (fp.empty()) continue;
-            if (is_the_path(fp, proj_root, file_pattern)) {
-                candidates.assign(
-                    1, {std::string(relative_to_root(fp, proj_root)), fid});
-                break;
-            }
-            // Search results emit root-relative paths — accept both forms.
-            if (path_matches_glob(fp, file_pattern) ||
-                path_matches_glob(relative_to_root(fp, proj_root),
-                                  file_pattern)) {
-                candidates.push_back(
-                    {std::string(relative_to_root(fp, proj_root)), fid});
-            }
-        }
-        if (auto choice = choose_file(std::move(candidates))) {
+        if (auto choice = find_indexed_file(indexer, file_pattern,
+                                            /*wildcards=*/true)) {
             target_fid = choice->id;
-            target_path = indexer.get_file_path(target_fid);
+            target_path = std::move(choice->path);
             found = true;
-            ambiguous_paths = std::move(choice->ambiguous);
             ambiguous_total = choice->ambiguous_total;
+            for (const std::string& path : choice->ambiguous) {
+                ambiguous_paths.emplace_back(
+                    relative_to_root(path, indexer.config().project.root));
+            }
         }
     }
 

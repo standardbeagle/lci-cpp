@@ -7,6 +7,7 @@
 #include <tuple>
 
 #include <lci/core/text.h>
+#include <lci/indexing/master_index.h>
 #include <lci/search/search_engine.h>
 
 namespace lci {
@@ -107,6 +108,48 @@ bool is_the_path(std::string_view path, std::string_view root,
     return relative_to_root(path, root) == asked;
 }
 
+bool wildcard_match(std::string_view str, std::string_view pat) {
+    size_t s = 0, p = 0, star = std::string_view::npos, s_after_star = 0;
+    while (s < str.size()) {
+        if (p < pat.size() && (pat[p] == '?' || pat[p] == str[s])) {
+            ++s;
+            ++p;
+        } else if (p < pat.size() && pat[p] == '*') {
+            star = p++;
+            s_after_star = s;
+        } else if (star != std::string_view::npos) {
+            p = star + 1;
+            s = ++s_after_star;
+        } else {
+            return false;
+        }
+    }
+    while (p < pat.size() && pat[p] == '*') ++p;
+    return p == pat.size();
+}
+
+bool path_matches_glob(std::string_view path, std::string_view pattern) {
+    if (pattern.empty()) return true;
+    if (pattern.find_first_of("*?") != std::string_view::npos) {
+        return wildcard_match(path, pattern);
+    }
+    // Exact match
+    if (path == pattern) return true;
+    // Basename match
+    auto slash = path.rfind('/');
+    auto basename =
+        (slash == std::string_view::npos) ? path : path.substr(slash + 1);
+    if (basename == pattern) return true;
+    // Suffix match (e.g., "server.go" matches "internal/mcp/server.go")
+    if (path.size() > pattern.size() &&
+        path.substr(path.size() - pattern.size()) == pattern &&
+        (path[path.size() - pattern.size() - 1] == '/' ||
+         path[path.size() - pattern.size() - 1] == '\\')) {
+        return true;
+    }
+    return false;
+}
+
 std::string why_not_indexed(const std::string& root, const std::string& asked) {
     namespace fs = std::filesystem;
     // Nothing is said about files outside the project, also not of those that
@@ -142,6 +185,27 @@ std::optional<FileChoice> choose_file(std::vector<FileCandidate> candidates) {
     for (size_t i = 0; i < shown; ++i)
         out.ambiguous.push_back(std::move(candidates[i].path));
     return out;
+}
+
+std::optional<FileChoice> find_indexed_file(const MasterIndex& index,
+                                            std::string_view asked,
+                                            bool wildcards) {
+    const std::string& root = index.config().project.root;
+    const auto files = index.load_snapshot();
+    const bool is_pattern = asked.find_first_of("*?") != std::string_view::npos;
+    std::vector<FileCandidate> candidates;
+    for (const auto& [path, id] : files->file_map) {
+        if (is_the_path(path, root, asked)) {
+            candidates.assign(1, {path, id});
+            break;
+        }
+        if (is_pattern && !wildcards) continue;
+        if (path_matches_glob(path, asked) ||
+            path_matches_glob(relative_to_root(path, root), asked)) {
+            candidates.push_back({path, id});
+        }
+    }
+    return choose_file(std::move(candidates));
 }
 
 }  // namespace lci
