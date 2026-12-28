@@ -48,6 +48,9 @@ struct ContextRef {
     std::vector<std::string> expansions;
     std::string role;
     std::string note;
+    /// Of the code that the ref named when it was saved, as 16 hex digits.
+    /// Empty for a ref without code (a whole file) and in older manifests.
+    std::string body_hash;
 };
 
 /// Statistics about a context manifest.
@@ -104,6 +107,8 @@ struct HydratedRef {
     // the line numbers are current-index positions and carry no semantic
     // stability guarantee across edits.
     bool is_line_range_literal{};
+    // The code is another than when the ref was saved.
+    bool changed{};
     // Roles / expansion relationships that resolved to this same canonical
     // identity. When several requested refs or an expansion target collapse
     // onto one hydrated source, the source is emitted once and every

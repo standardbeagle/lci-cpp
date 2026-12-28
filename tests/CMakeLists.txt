@@ -75,6 +75,7 @@ add_executable(lci_tests
     analysis_test.cpp
     call_graph_test.cpp
     server_test.cpp
+    worker_pool_test.cpp
     client_test.cpp
     mcp_server_test.cpp
     mcp_validation_pagination_test.cpp

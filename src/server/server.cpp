@@ -35,6 +35,8 @@
 #include <lci/server/request_decode.h>
 #include <lci/version.h>
 
+#include "worker_pool.h"
+
 
 #ifdef _WIN32
 #include <windows.h>
@@ -1101,6 +1103,7 @@ void IndexServer::swap_indexing_thread(std::function<void()> body) {
         indexing_thread_.join();
     }
     if (!body || !running_.load(std::memory_order_acquire)) return;
+    if (indexer_ != nullptr) indexer_->forget_stop();
     // The prior run may have reported its failure after the caller said that a
     // build runs: that is not the new one's.
     {
@@ -1198,7 +1201,7 @@ bool IndexServer::write_registry_file() {
                          {"server", serial_},
                          {"address", socket_path()},
                          {"root", config_.project.root}};
-    if (shares_process_) entry["shares_process"] = true;
+    if (others_running_ != nullptr) entry["shares_process"] = true;
     // Write-then-rename so peers scanning the registry never read a torn
     // entry, through an exclusive temp file so a planted symlink is never
     // written through.
@@ -1226,7 +1229,7 @@ void IndexServer::evict_excess_peers() {
     // process is as recent as the last used of its servers.
     std::vector<std::vector<ServerInstance>> processes;
     for (auto last = live.rbegin(); last != live.rend(); ++last) {
-        if (last->shares_process && shares_process_ &&
+        if (last->shares_process && others_running_ != nullptr &&
             last->pid == current_process_id()) {
             continue;
         }
@@ -1519,7 +1522,7 @@ void IndexServer::reaper_loop() {
         // makes content alone at 50% of cap the whole ceiling, which is
         // arguably too tight for index+transients. Recommend 4096 stand until
         // a real corpus is measured against it.
-        if (config_.server.max_rss_mb > 0 && !shares_process_) {
+        if (config_.server.max_rss_mb > 0 && others_running_ == nullptr) {
             const long rss_mb = read_own_rss_mb();
             if (rss_mb > config_.server.max_rss_mb) {
                 commits_->forget();
@@ -1600,13 +1603,11 @@ void IndexServer::register_handlers() {
     // the whole initial index; the default pool (8 workers, unbounded queue)
     // mutes /ping and /shutdown under >=8 concurrent bridge calls.
     svr_.new_task_queue = [few = few_idle_workers_] {
-        // base == max: a fixed pool. httplib >= 0.4x takes (base, max, queue)
-        // and throws when max < base, so the queue cap must be the third arg.
         const size_t workers = std::max<size_t>(
             std::thread::hardware_concurrency(), kMinServerWorkerThreads);
         constexpr size_t kFewWorkers = 2;
-        return new httplib::ThreadPool(few ? kFewWorkers : workers, workers,
-                                       kMaxQueuedRequests);
+        return new WorkerPool(few ? kFewWorkers : workers, workers,
+                              kMaxQueuedRequests);
     };
 
     // /ping is excluded from activity stamping so liveness probes (client

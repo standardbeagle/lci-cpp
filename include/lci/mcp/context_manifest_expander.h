@@ -33,6 +33,9 @@ struct SymbolInfo {
 /// Returns the directive type and depth (default 1).
 std::pair<std::string, int> parse_expansion_directive(std::string_view directive);
 
+/// The hash that a manifest keeps of a ref's code (ContextRef::body_hash).
+std::string body_hash(std::string_view source);
+
 /// Validates an expansion directive. Returns an empty string when the
 /// directive names a supported expansion (with a well-formed, in-range
 /// optional depth); otherwise a human-readable reason. Unknown types,
