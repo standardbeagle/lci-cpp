@@ -85,15 +85,25 @@ lci changed main...HEAD            # functions this branch added, changed, remov
 lci changed HEAD                   # the same for edits that are not committed
 ```
 
-The first question about a commit reads the files that differ from yours out of
-git; the server keeps the last four commits. Which files belong to the index
-is decided by the configuration and `.gitignore` files on the disk. With `--at`,
+The first question about a commit reads its files out of git and parses those
+that differ from yours; the server keeps the last four commits. Which files
+belong to the index is decided by the configuration and `.gitignore` files on
+the disk. Symbolic links and submodules are left out, and a file kept in Git LFS
+is the pointer that git stores. A partial clone must have the files of the
+commit: lci does not download them. With `--at`,
 `lci search` refuses `--invert-match`, `--rank-by recency` and a regex without a
 literal of three characters: they read the disk.
 
 `lci changed` lists each function with its line and its length before and after.
-One that only moved within its file is not listed. A file that changed outside
-of functions is named at the end.
+One that only moved within its file is not listed, and other line ends are no
+change. A function in a renamed file is listed as removed and added. After the
+functions come the files that also, or only, changed outside of functions, and
+those that lci could not compare, with the reason: too large to be parsed, or a
+submodule.
+
+`base..head` compares two commits, `base...head` compares `head` with the
+commit where it left `base`, and without `head` both mean `HEAD`, as in git.
+`base` alone compares with the files on the disk.
 
 ## Git analysis
 
