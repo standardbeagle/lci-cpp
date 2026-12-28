@@ -597,6 +597,38 @@ TEST(MasterIndexTest, UpdateFile) {
     EXPECT_NE(std::string::npos, content.find("var y = 3"));
 }
 
+TEST(MasterIndexTest, SavedCallBelongsToTheFunctionAroundItNow) {
+    TempDir dir;
+    dir.write_file("a.go",
+                   "package p\n\nfunc target() {}\n\n"
+                   "func first() {\n\ttarget()\n}\n");
+    Config config;
+    config.project.root = dir.path().string();
+    MasterIndex mi(config);
+    ASSERT_TRUE(mi.index_directory(config.project.root));
+
+    // The call moves to where nothing was before, into a new function.
+    dir.write_file("a.go",
+                   "package p\n\nfunc target() {}\n\n"
+                   "func first() {\n}\n\n\n\n"
+                   "func second() {\n\ttarget()\n}\n");
+    FileChangeBatch batch;
+    batch.indexed.push_back((dir.path() / "a.go").generic_string());
+    ASSERT_EQ(mi.apply_file_changes(batch), 1u);
+
+    const auto symbols = mi.ref_tracker().pin();
+    std::vector<std::string> callers;
+    for (const auto& s : symbols->get_file_enhanced_symbols(
+             mi.path_to_id((dir.path() / "a.go").generic_string()))) {
+        if (s->symbol.name != "target") continue;
+        for (SymbolID id : mi.ref_tracker().get_caller_symbols(s->id)) {
+            const auto* caller = symbols->symbols.get(id);
+            callers.push_back(caller ? caller->symbol.name : "a dead id");
+        }
+    }
+    EXPECT_EQ(callers, std::vector<std::string>{"second"});
+}
+
 TEST(MasterIndexTest, UpdateFileEmptyContent) {
     TempDir dir;
     dir.write_file("f.go", "package main\n");

@@ -380,7 +380,9 @@ std::optional<Symbol> SymbolLocationIndex::find_symbol_at_position(
 SymbolID SymbolLocationIndex::find_symbol_id_at_position(
     FileID file_id, int line, int column) const {
 
-    auto snap = load_snapshot();
+    std::lock_guard<std::mutex> lk(write_mu_);
+    const std::shared_ptr<const Snapshot> snap =
+        staging_ ? staging_ : load_snapshot();
     auto it = snap->locations.find(file_id);
     if (it == snap->locations.end()) return 0;
 

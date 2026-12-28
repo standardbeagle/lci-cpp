@@ -184,6 +184,8 @@ class SymbolLocationIndex {
     /// Finds the ID of the symbol that code at a line/column belongs to. A
     /// function-local variable never is: a call in its initializer is made by
     /// the function around it.
+    /// For the writer that binds references: in an open staging window it reads
+    /// what the window holds, not the generation published before it.
     /// Returns 0 if no symbol contains the position.
     SymbolID find_symbol_id_at_position(FileID file_id,
                                         int line, int column) const;
