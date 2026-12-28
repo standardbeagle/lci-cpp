@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <filesystem>
 #include <fstream>
+#include <map>
 #include <memory>
 #include <set>
 #include <string>
@@ -16,6 +17,7 @@
 
 #include <lci/config.h>
 #include <lci/core/reference_tracker.h>
+#include <lci/core/symbol_filter.h>
 #include <lci/indexing/master_index.h>
 #include <lci/mcp/handlers_explore.h>
 
@@ -258,6 +260,83 @@ TEST_F(AnswerCompletenessTest, BrowseLeavesLocalsOutAndCountsThem) {
         EXPECT_EQ(outline["locals_left_out"].get<int>(),
                   full["total"].get<int>() - outline["total"].get<int>());
         EXPECT_FALSE(full.contains("locals_left_out"));
+    }
+}
+
+TEST_F(AnswerCompletenessTest, ADestructuringListsEachNameItDeclares) {
+    const std::string script =
+        "let {\n"
+        "  file,\n"
+        "  onSave: save = () => {},\n"
+        "  size: { width, height = 2 },\n"
+        "  [computed]: value,\n"
+        "  theme = fallback,\n"
+        "  ...rest\n"
+        "} = $props();\n"
+        "const [first, , [second], ...others] = list;\n"
+        "const {} = nothing;\n";
+    write("Editor.svelte", "<script lang=\"ts\">\n" + script + "</script>\n");
+    write("editor.ts", script);
+    write("editor.js", script);
+    index();
+    const std::map<std::string, int> lines = {
+        {"file", 2},  {"save", 3},   {"width", 4}, {"height", 4},
+        {"value", 5}, {"theme", 6},  {"rest", 7},  {"first", 9},
+        {"second", 9}, {"others", 9}};
+    for (const auto& [name, offset] :
+         std::map<std::string, int>{
+             {"Editor.svelte", 1}, {"editor.ts", 0}, {"editor.js", 0}}) {
+        SCOPED_TRACE(name);
+        std::map<std::string, int> got;
+        const auto answer = browse({{"file", name}, {"kind", "variable"}});
+        for (const auto& s : answer["symbols"])
+            got[s["name"]] = s["line"].get<int>() - offset;
+        EXPECT_EQ(got, lines);
+    }
+}
+
+TEST_F(AnswerCompletenessTest, ATupleInCSharpListsEachNameItDeclares) {
+    write("a.cs",
+          "class A\n{\n    void Run()\n    {\n"
+          "        var (left, (right, _)) = Pair();\n    }\n}\n");
+    index();
+    std::set<std::string> got;
+    const auto answer =
+        browse({{"file", "a.cs"}, {"kind", "variable"}, {"locals", true}});
+    for (const auto& s : answer["symbols"]) got.insert(s["name"]);
+    EXPECT_TRUE(got.contains("left")) << answer.dump();
+    EXPECT_TRUE(got.contains("right")) << answer.dump();
+}
+
+TEST_F(AnswerCompletenessTest, AnUnknownKindIsAnErrorNotEveryKind) {
+    write("a.cs", "public class A\n{\n    public int Size { get; set; }\n}\n");
+    index();
+    for (const char* kind : {"propperty", "func,propperty"}) {
+        SCOPED_TRACE(kind);
+        const std::vector<mcp::ToolResult> results = {
+            mcp::handle_browse_file({{"file", "a.cs"}, {"kind", kind}},
+                                    *index_),
+            mcp::handle_list_symbols({{"kind", kind}}, *index_),
+            mcp::handle_inspect_symbol({{"name", "A"}, {"type", kind}},
+                                       *index_)};
+        for (const auto& r : results) {
+            EXPECT_TRUE(r.is_error) << r.text;
+            EXPECT_NE(r.text.find("propperty"), std::string::npos) << r.text;
+            EXPECT_NE(r.text.find("property"), std::string::npos) << r.text;
+        }
+    }
+    EXPECT_EQ(names(browse({{"file", "a.cs"}, {"kind", "property"}})),
+              Names{"Size"});
+}
+
+TEST_F(AnswerCompletenessTest, EveryKindInAnAnswerCanBeAskedFor) {
+    for (int i = 0; i < kSymbolTypeCount; ++i) {
+        const auto type = static_cast<SymbolType>(i);
+        const std::string name(to_string(type));
+        std::string error;
+        const auto kinds = parse_symbol_kinds(name, error);
+        EXPECT_EQ(error, "") << name;
+        EXPECT_TRUE(!kinds.empty() && kind_matches(type, kinds)) << name;
     }
 }
 

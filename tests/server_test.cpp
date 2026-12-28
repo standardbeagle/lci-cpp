@@ -1326,6 +1326,24 @@ TEST_F(ServerTest, ListSymbolsEndpoint) {
     }
 }
 
+TEST_F(ServerTest, AnUnknownKindIsAnErrorNotEveryKind) {
+    const std::vector<std::pair<std::string, nlohmann::json>> requests = {
+        {"/list-symbols", {{"kind", "propperty"}}},
+        {"/browse-file", {{"file", "main.go"}, {"kind", "propperty"}}},
+        {"/inspect-symbol", {{"name", "Add"}, {"type", "propperty"}}}};
+    for (const auto& [path, body] : requests) {
+        const auto j = post(path, body);
+        EXPECT_FALSE(j.contains("symbols")) << path;
+        EXPECT_NE(j.value("error", "").find("propperty"), std::string::npos)
+            << path << j.dump();
+    }
+    const auto properties = post("/list-symbols", {{"kind", "property"}});
+    ASSERT_TRUE(properties.contains("symbols")) << properties.dump();
+    for (const auto& s : properties["symbols"]) {
+        EXPECT_EQ(s["type"], "property");
+    }
+}
+
 TEST_F(ServerTest, ListSymbolsWithFilters) {
     auto j = post("/list-symbols", {
         {"kind", "function"},

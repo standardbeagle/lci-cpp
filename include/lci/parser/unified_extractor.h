@@ -231,6 +231,9 @@ class UnifiedExtractor {
     void extract_module(TSNode node);
     void extract_namespace(TSNode node);
     void extract_variable(TSNode node);
+    /// Adds one variable per name that a destructuring pattern declares.
+    void extract_pattern_variables(TSNode pattern, int depth);
+    void add_variable(std::string_view name, TSNode span);
     /// Python `name = value` at module or class-body level -> Variable.
     /// Function-local assignments are deliberately not indexed.
     void extract_python_assignment(TSNode node);

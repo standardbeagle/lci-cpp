@@ -1200,6 +1200,20 @@ TEST(UnifiedExtractorTest, DeepExpressionDoesNotOverflowStack) {
     EXPECT_TRUE(r.depth_limit_hit);
 }
 
+TEST(UnifiedExtractorTest, ADeepDestructuringPatternStopsAtTheDepthLimit) {
+    constexpr int kDepth = 100000;
+    const std::string source = "const " + std::string(kDepth, '[') + "x" +
+                               std::string(kDepth, ']') + " = y;\n";
+    auto tree = parse(Language::JavaScript, source);
+    ASSERT_NE(tree.get(), nullptr);
+
+    UnifiedExtractor ue;
+    ue.init(std::string_view(source), 1, ".js", "deep.js");
+    ue.extract(tree.get());
+    auto r = ue.get_results();
+    EXPECT_TRUE(r.depth_limit_hit);
+}
+
 TEST(UnifiedExtractorTest, ShallowCodeDoesNotTripDepthGuard) {
     constexpr std::string_view src = "def f():\n    return 1 + 2 + 3\n";
     auto tree = parse(Language::Python, src);
