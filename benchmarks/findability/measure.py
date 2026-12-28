@@ -7,8 +7,12 @@ Each question of questions.json is asked twice: of the command line
 (`lci search`) and of the MCP tool (`search`). A row names an answer when it is
 in the answer's file and either starts at the answer's line or says that the
 line is inside the answer. The rank counts the places shown up to the first
-such row, in the order in which they are printed. Repositories are fetched at their fixed commit into
---work and indexed there.
+such row, in the order in which they are printed. Repositories are fetched at
+their fixed commit into --work and indexed there.
+
+With --control each question is the name of its first answer instead of its
+words. That has to succeed nearly always: where it does not, a low rate says
+something about this script and nothing about the search.
 """
 import argparse
 import collections
@@ -164,10 +168,15 @@ def main():
     parser.add_argument("--lci", required=True)
     parser.add_argument("--work", default="benchmarks/findability/.work")
     parser.add_argument("--out", required=True)
+    parser.add_argument("--control", action="store_true")
     args = parser.parse_args()
     lci = str(pathlib.Path(args.lci).resolve())
     work = pathlib.Path(args.work).resolve()
     bank = json.loads((HERE / "questions.json").read_text())
+
+    if args.control:
+        for q in bank["questions"]:
+            q["query"] = q["answers"][0]["name"]
 
     asked = collections.defaultdict(list)
     for q in bank["questions"]:
