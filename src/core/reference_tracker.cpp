@@ -1725,6 +1725,11 @@ SymbolID ReferenceTracker::resolve_reference_target(
             if (ref.type_position && !is_type_like_symbol(sym->symbol.type))
                 continue;
             if (is_uncallable(sym->symbol.type)) continue;
+            // `copy(a, b)` in another file is not the field `copy` of a type.
+            if (ref.type == ReferenceType::Call &&
+                sym->symbol.type == SymbolType::Field) {
+                continue;
+            }
             LangFamily family = LangFamily::kUnknown;
             bool low_quality = false;
             uint64_t dir_hash = 0;

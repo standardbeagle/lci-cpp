@@ -659,6 +659,8 @@ TEST_F(AnswerCompletenessTest, AMemberDoesNotTakeTheUsesOfItsNamesake) {
     write("c/act.cc",
           "enum Action { Reset, Stop };\nvoid Reset() {}\n"
           "void run() { Reset(); }\n");
+    write("reader.go", "package p\n\ntype Reader struct{ copy int }\n");
+    write("args.go", "package p\n\nfunc Args(a, b []int) { copy(a, b) }\n");
     index();
     auto snap = index_->ref_tracker().pin();
     const auto uses = [&](const std::string& name, SymbolType type) {
@@ -672,6 +674,7 @@ TEST_F(AnswerCompletenessTest, AMemberDoesNotTakeTheUsesOfItsNamesake) {
     EXPECT_EQ(uses("Base", SymbolType::Field), 0);
     EXPECT_EQ(uses("Reset", SymbolType::Function), 1);
     EXPECT_EQ(uses("Reset", SymbolType::EnumMember), 0);
+    EXPECT_EQ(uses("copy", SymbolType::Field), 0);
 }
 
 TEST_F(AnswerCompletenessTest, APatternThatDeclaresIsNoUse) {
@@ -685,7 +688,7 @@ TEST_F(AnswerCompletenessTest, APatternThatDeclaresIsNoUse) {
                              "rest", "third", "fourth", "fifth"}) {
         const auto found = snap->find_symbols_by_name(name);
         ASSERT_EQ(found.size(), 1u) << name;
-        EXPECT_EQ(found[0]->incoming_ref_count, 0u) << name;
+        EXPECT_EQ(found[0]->incoming_ref_count, 0) << name;
     }
 }
 
