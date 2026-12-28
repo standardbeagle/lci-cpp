@@ -7,8 +7,19 @@ cmake_minimum_required(VERSION 3.27)
 if(NOT DEFINED CMAKE_CXX_COMPILER_LAUNCHER)
     find_program(CCACHE_PROGRAM ccache)
     if(CCACHE_PROGRAM)
-        set(CMAKE_C_COMPILER_LAUNCHER "${CCACHE_PROGRAM}")
-        set(CMAKE_CXX_COMPILER_LAUNCHER "${CCACHE_PROGRAM}")
+        # Another worktree of this repo compiles the same files at another path.
+        # BASEDIR hashes paths below this tree as relative ones and NOHASHDIR
+        # leaves the build directory out, so its results are found again. ccache
+        # caches users of a precompiled header only with this sloppiness, and
+        # with -fpch-preprocess (below). They are set here and not in each
+        # developer's ccache.conf, so that every worktree has the same keys.
+        set(LCI_CCACHE_LAUNCHER "${CMAKE_COMMAND}" -E env
+            CCACHE_SLOPPINESS=pch_defines,time_macros
+            CCACHE_NOHASHDIR=1
+            "CCACHE_BASEDIR=${CMAKE_SOURCE_DIR}"
+            "${CCACHE_PROGRAM}")
+        set(CMAKE_C_COMPILER_LAUNCHER ${LCI_CCACHE_LAUNCHER})
+        set(CMAKE_CXX_COMPILER_LAUNCHER ${LCI_CCACHE_LAUNCHER})
         message(STATUS "lci: using ccache compiler launcher (${CCACHE_PROGRAM})")
     endif()
 endif()
@@ -40,6 +51,13 @@ project(lci
     DESCRIPTION "Lightning Code Index - fast semantic code search"
     LANGUAGES C CXX
 )
+
+# The compiler's half of the shared cache keys above. A cached object may come
+# from another worktree, so none may hold its own tree's path.
+if(LCI_CCACHE_LAUNCHER AND CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+    add_compile_options("-ffile-prefix-map=${CMAKE_SOURCE_DIR}=."
+                        "$<$<COMPILE_LANGUAGE:CXX>:-fpch-preprocess>")
+endif()
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
