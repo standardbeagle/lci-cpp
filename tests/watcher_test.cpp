@@ -370,6 +370,27 @@ TEST(DebouncedRebuilderTest, SchedulingGoesOnWhileAFlushWaitsForACallback) {
         << "schedule_rebuild waited for the running callback";
 }
 
+// The worktrees of one process start to watch together. The thread checker
+// sees whether what the library shares between watchers is guarded.
+TEST(FileWatcherTest, TwoStartAtTheSameMoment) {
+    TempDir dir;
+    Config cfg;
+    cfg.project.root = dir.path().string();
+    cfg.index.watch_mode = true;
+    std::promise<void> go;
+    const auto gate = go.get_future().share();
+    const auto start = [&] {
+        FileWatcher watcher(cfg);
+        gate.wait();
+        return watcher.start(cfg.project.root);
+    };
+    auto one = std::async(std::launch::async, start);
+    auto other = std::async(std::launch::async, start);
+    go.set_value();
+    EXPECT_TRUE(one.get());
+    EXPECT_TRUE(other.get());
+}
+
 TEST(FileWatcherTest, DisabledWatchModeReturnsFalse) {
     Config cfg = make_default_config();
     cfg.index.watch_mode = false;
