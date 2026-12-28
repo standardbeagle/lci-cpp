@@ -161,15 +161,16 @@ std::string IndexHost::add(const Config& cfg, const ServedRoot* asked) {
             std::find_if(served_.begin(), served_.end(), [&](const auto& root) {
                 return root->server().socket_path() == address;
             });
-        if (same == served_.end()) break;
         const auto lives_on = [](const ServedRoot& root) {
             return !root.leaving() && root.server().is_running();
         };
-        if (lives_on(**same)) return {};
-        // Its own end waits for this very request.
+        if (same != served_.end() && lives_on(**same)) return {};
+        // Its own end waits for this very request, and a root taken in now
+        // would keep a process alive that was told to stop.
         if (asked != nullptr && !lives_on(*asked)) {
             return "the server that was asked is stopping";
         }
+        if (same == served_.end()) break;
         // It holds the claim to its socket until tend() has torn it down. Not
         // here: this can be a request that it still answers itself.
         if (std::chrono::steady_clock::now() > patience) {
