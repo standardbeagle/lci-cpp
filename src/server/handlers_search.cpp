@@ -179,6 +179,7 @@ void IndexServer::handle_definition(const httplib::Request& req,
     // RCU read: no shared_lock on mu_ (see /callers).
     std::vector<SearchResult> results =
         indexer_->search_definitions(request->pattern);
+    const size_t total = results.size();
 
     if (static_cast<int>(results.size()) > request->max_results) {
         results.resize(static_cast<size_t>(request->max_results));
@@ -247,6 +248,7 @@ void IndexServer::handle_definition(const httplib::Request& req,
 
     nlohmann::json j;
     j["definitions"] = defs;
+    j["total"] = total;
     json_response(res, j);
 }
 

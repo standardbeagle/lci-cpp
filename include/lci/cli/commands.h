@@ -235,7 +235,8 @@ struct McpOptions {
 int run_mcp(const GlobalFlags& flags, const McpOptions& options);
 
 /// def subcommand: find symbol definition. Returns 0 on success, non-zero on error.
-int run_def(const GlobalFlags& flags, const std::string& symbol);
+int run_def(const GlobalFlags& flags, const std::string& symbol,
+            int max_results);
 
 /// refs subcommand: find symbol references. Returns 0 on success, non-zero on error.
 /// `show_all` prints the lexical-only (string/comment/docstring) matches in a

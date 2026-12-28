@@ -716,6 +716,8 @@ TEST_F(AnswerCompletenessTest, AMemberDoesNotTakeTheUsesOfItsNamesake) {
           "void run() { Reset(); }\n");
     write("reader.go", "package p\n\ntype Reader struct{ copy int }\n");
     write("args.go", "package p\n\nfunc Args(a, b []int) { copy(a, b) }\n");
+    write("replace.cc", "int Replace(int find) { return find; }\n");
+    write("split.cc", "int Split(int a) { return find(a); }\n");
     index();
     auto snap = index_->ref_tracker().pin();
     const auto uses = [&](const std::string& name, SymbolType type) {
@@ -730,6 +732,7 @@ TEST_F(AnswerCompletenessTest, AMemberDoesNotTakeTheUsesOfItsNamesake) {
     EXPECT_EQ(uses("Reset", SymbolType::Function), 1);
     EXPECT_EQ(uses("Reset", SymbolType::EnumMember), 0);
     EXPECT_EQ(uses("copy", SymbolType::Field), 0);
+    EXPECT_EQ(uses("find", SymbolType::Variable), 1);
 }
 
 TEST_F(AnswerCompletenessTest, APatternThatDeclaresIsNoUse) {

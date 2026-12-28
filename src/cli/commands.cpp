@@ -216,7 +216,8 @@ namespace {
 
 // -- def command --------------------------------------------------------------
 
-int run_def(const GlobalFlags& flags, const std::string& symbol) {
+int run_def(const GlobalFlags& flags, const std::string& symbol,
+            int max_results) {
     Config cfg;
     if (std::string err = load_config_with_overrides(flags, cfg); !err.empty()) {
         std::cerr << "Error: " << err << "\n";
@@ -231,14 +232,14 @@ int run_def(const GlobalFlags& flags, const std::string& symbol) {
     }
 
     std::string def_err;
-    auto results = client->get_definition(symbol, 100, def_err);
+    auto results = client->get_definition(symbol, max_results, def_err);
     if (!results) {
         std::cerr << "Error: definition search failed: " << def_err << "\n";
         return 1;
     }
 
-    if (!results->empty()) {
-        for (const auto& r : *results) {
+    if (!results->definitions.empty()) {
+        for (const auto& r : results->definitions) {
             if (!r.signature.empty()) {
                 // Real symbol kind in brackets + the verbatim declaration line,
                 // e.g. `path:1455 [function] def check_random_state(seed)`. The
@@ -254,6 +255,14 @@ int run_def(const GlobalFlags& flags, const std::string& symbol) {
                 std::printf("%s:%d: %s %s\n", r.file_path.c_str(), r.line,
                             r.type.c_str(), r.name.c_str());
             }
+        }
+        const int left_out =
+            results->total - static_cast<int>(results->definitions.size());
+        if (left_out > 0) {
+            std::printf("... %d of %d definitions not shown; all of them: "
+                        "lci def %s --max %d\n",
+                        left_out, results->total, symbol.c_str(),
+                        results->total);
         }
         return 0;
     }

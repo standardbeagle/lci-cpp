@@ -558,7 +558,14 @@ int main(int argc, char* argv[]) {
     std::string def_symbol;
     def_cmd->add_option("symbol", def_symbol, "Symbol name")->required();
 
-    def_cmd->callback([&]() { std::exit(run_def(gflags, def_symbol)); });
+    int def_max = 100;
+    def_cmd->add_option("-m,--max", def_max,
+                        "Maximum definitions to list (default 100; the output "
+                        "says how many more there are)")
+        ->check(CLI::PositiveNumber);
+
+    def_cmd->callback(
+        [&]() { std::exit(run_def(gflags, def_symbol, def_max)); });
 
     // -- Refs subcommand ------------------------------------------------------
     auto* refs_cmd =

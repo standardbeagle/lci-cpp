@@ -1749,6 +1749,11 @@ SymbolID ReferenceTracker::resolve_reference_target(
             if (ref.type_position && !is_type_like_symbol(sym->symbol.type))
                 continue;
             if (is_uncallable(sym->symbol.type)) continue;
+            // C++ `find(...)` is not the parameter `find` of a function in
+            // another file.
+            if (sym->symbol.is_local && sym->symbol.file_id != owner_fid) {
+                continue;
+            }
             // `copy(a, b)` in another file is not the field `copy` of a type.
             if (ref.type == ReferenceType::Call &&
                 sym->symbol.type == SymbolType::Field) {

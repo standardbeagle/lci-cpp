@@ -278,6 +278,8 @@ class UnifiedExtractor {
     // --- Language-specific extraction (in parse_methods.cpp) ---
     // Java
     void extract_java_constructor(TSNode node);
+    /// Name of the C# type that `node` is declared in; empty outside one.
+    std::string_view enclosing_type_name(TSNode node);
     void extract_annotation_type(TSNode node);
     void extract_java_import(TSNode node);
     void extract_package_declaration(TSNode node);

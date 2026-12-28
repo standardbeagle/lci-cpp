@@ -693,7 +693,10 @@ TSNode UnifiedExtractor::first_declaring_child(TSNode node) {
             after_attribute = true;
             continue;
         }
-        if (after_attribute && type.ends_with("comment")) continue;
+        if (after_attribute &&
+            (type.ends_with("comment") || type.starts_with("preproc_"))) {
+            continue;
+        }
         if (type == "modifiers") {
             TSNode keyword = first_declaring_child(child);
             if (ts_node_is_null(keyword)) {
