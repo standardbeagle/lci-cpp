@@ -841,7 +841,7 @@ TEST(TransitivePropagation, ALiteralsCallsBelongToTheFunctionsAroundIt) {
              "func logs() func() {\n"
              "\tone()\n"
              "\treturn func() {\n"
-             "\t\tfunc() { one() }()\n"
+             "\t\t(func() { one() })()\n"
              "\t\tdefer func() { fIO() }()\n"
              "\t}\n"
              "}\n"
@@ -869,6 +869,8 @@ TEST(TransitivePropagation, ALiteralsCallsBelongToTheFunctionsAroundIt) {
         {3, false}, {4, true},   {5, false}, {7, false}, {8, true},
         {9, false}, {12, true}, {13, true}, {14, true}};
     EXPECT_EQ(pure, expected);
+    // Running a literal where it stands calls no name.
+    EXPECT_TRUE(unknown[8].empty());
     for (int line : {12, 13, 14}) {
         EXPECT_EQ(unknown[line], std::vector<std::string>{"Reverse"}) << line;
     }

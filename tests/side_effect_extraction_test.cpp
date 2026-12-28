@@ -2922,9 +2922,7 @@ TEST_F(SideEffectExtraction, ACallbackThatIsNoSymbolHasNoRecord) {
     analyze(Language::JavaScript, ".js",
             "function listen(on) { on(() => { throw new Error(); }); }\n",
             "listen");
-    int records = 0;
-    for (const auto& [key, info] : analyzer_->results()) ++records;
-    EXPECT_EQ(records, 1);
+    EXPECT_EQ(analyzer_->results().size(), 1u);
 }
 
 TEST_F(SideEffectExtraction, NestedFunctionCountsItsCatches) {
