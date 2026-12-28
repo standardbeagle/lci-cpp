@@ -119,6 +119,9 @@ analysis.
 Full per-tool reference — parameters, modes, output shapes, errors — is in
 [`docs/TOOLS.md`](docs/TOOLS.md).
 
+How many of the answers are right, checked against language servers on six
+repositories, is in [`docs/ANSWERS.md`](docs/ANSWERS.md).
+
 ### Server lifecycle
 
 Any command that needs an index auto-starts a background server for that root
