@@ -79,12 +79,14 @@ class ElementLevels {
 
     /// The id of the element and the levels asked for, nothing else. `Row` is
     /// for one of many: it leaves out what costs a search of the index or a
-    /// call of git for each.
-    enum class Detail { Row, Full };
+    /// call of git for each. `Estimate` is for a level nobody asked for, of
+    /// which only the size counts: it leaves out all that looks through the
+    /// references of the project.
+    enum class Detail { Estimate, Row, Full };
     void write(nlohmann::json& out, const EnhancedSymbol& sym,
                std::string_view path, LevelSet levels, Detail detail);
     /// `costs`: how many characters each level not asked for would add for all
-    /// elements written so far.
+    /// elements written so far. Of `meta` that is the part known at once.
     void write_costs(nlohmann::json& answer) const;
 
     /// `name`, `type` and `line`; `file` unless `path` is empty, for answers

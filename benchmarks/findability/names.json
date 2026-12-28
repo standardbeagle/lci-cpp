@@ -1,0 +1,318 @@
+{
+ "commits": [
+  {
+   "repository": "beagle-term",
+   "commit": "e0d9ec0968743e68383ad17a5b35a736bad7c58d",
+   "findings": 0,
+   "symbols": 5
+  },
+  {
+   "repository": "beagle-term",
+   "commit": "f3f7e2faa8a4abd8a59682de3c69b0999ecb8e7d",
+   "findings": 0,
+   "symbols": 0
+  },
+  {
+   "repository": "beagle-term",
+   "commit": "baca66411307d1efcbde436db9a35189e57e8410",
+   "findings": 0,
+   "symbols": 0
+  },
+  {
+   "repository": "beagle-term",
+   "commit": "7c53aa26232e6dca1008b1a857b93dc0615fe204",
+   "findings": 0,
+   "symbols": 1
+  },
+  {
+   "repository": "beagle-term",
+   "commit": "b74565de77aea6ad459631554387ed05b87ebe47",
+   "findings": 0,
+   "symbols": 4
+  },
+  {
+   "repository": "beagle-term",
+   "commit": "70550f55b79eb35a06d6bfc1e8aaac3c59911daa",
+   "findings": 0,
+   "symbols": 1
+  },
+  {
+   "repository": "beagle-term",
+   "commit": "38bd10fb327a65d99d3695d24e709ef9a9d72768",
+   "findings": 0,
+   "symbols": 0
+  },
+  {
+   "repository": "beagle-term",
+   "commit": "3a5ee4c2e1dde997834495402bbd96805a69d719",
+   "findings": 0,
+   "symbols": 13
+  },
+  {
+   "repository": "beagle-term",
+   "commit": "8a9b25d8b1c7a96603b5b376487f42058f2e24c7",
+   "findings": 0,
+   "symbols": 6
+  },
+  {
+   "repository": "beagle-term",
+   "commit": "abedbb1f16c5f22fa562e2a11e79ff82fda656b9",
+   "findings": 1,
+   "symbols": 9
+  },
+  {
+   "repository": "flask",
+   "commit": "bfc8f983871dcadf0492578d9ab72d951b34c19c",
+   "findings": 0,
+   "symbols": 14
+  },
+  {
+   "repository": "flask",
+   "commit": "f2ef7a553e800989f5e7c4ed4487dfd011c6dd40",
+   "findings": 0,
+   "symbols": 3
+  },
+  {
+   "repository": "flask",
+   "commit": "d086db856be187255b8ec61ef409357393020f32",
+   "findings": 0,
+   "symbols": 0
+  },
+  {
+   "repository": "flask",
+   "commit": "329c32b916938d33fec41f40eb7ed854bf0b3e2b",
+   "findings": 0,
+   "symbols": 4
+  },
+  {
+   "repository": "flask",
+   "commit": "7689f98403e2c0b0bc8d1031e60f8cff2620e86a",
+   "findings": 0,
+   "symbols": 7
+  },
+  {
+   "repository": "flask",
+   "commit": "d73fa1cdcbd8b1465c151db8924ba58b1dd14e35",
+   "findings": 0,
+   "symbols": 2
+  },
+  {
+   "repository": "flask",
+   "commit": "d318b683471101618febed18996405ad26462110",
+   "findings": 0,
+   "symbols": 1
+  },
+  {
+   "repository": "flask",
+   "commit": "2a8a38b051fc248865730bf3511bf2e2ea325e81",
+   "findings": 0,
+   "symbols": 0
+  },
+  {
+   "repository": "flask",
+   "commit": "89992954ec71b594b1b911f98977cdc8ad46a057",
+   "findings": 1,
+   "symbols": 2
+  },
+  {
+   "repository": "flask",
+   "commit": "7203feabf723edae0286ae5dc64fec8ac4c91735",
+   "findings": 0,
+   "symbols": 1
+  },
+  {
+   "repository": "agnt",
+   "commit": "7ed2d883d076515b36154b5878490e45b05d2f05",
+   "findings": 0,
+   "symbols": 8
+  },
+  {
+   "repository": "agnt",
+   "commit": "63af94ae4bb144acdf87611b284e2bcd52a5c1a5",
+   "findings": 0,
+   "symbols": 28
+  },
+  {
+   "repository": "agnt",
+   "commit": "5eaa94e6309f4467741eada2a9a378502675b347",
+   "findings": 0,
+   "symbols": 13
+  },
+  {
+   "repository": "agnt",
+   "commit": "dc153e2843a8c500ce93b034efcb75b519f29b57",
+   "findings": 0,
+   "symbols": 48
+  },
+  {
+   "repository": "agnt",
+   "commit": "85949fdc35f42bbf902dcc61bb7cc1f424328ed2",
+   "findings": 0,
+   "symbols": 13
+  },
+  {
+   "repository": "agnt",
+   "commit": "1e09aee96d33ff90865ac318aa34824723d0c2bc",
+   "findings": 0,
+   "symbols": 5
+  },
+  {
+   "repository": "agnt",
+   "commit": "aa7a4dc118244121e09270188a0b51fa80d6adaa",
+   "findings": 6,
+   "symbols": 395
+  },
+  {
+   "repository": "agnt",
+   "commit": "8dd3e800580e3978bb64840738027b2cfd7b6075",
+   "findings": 0,
+   "symbols": 98
+  },
+  {
+   "repository": "agnt",
+   "commit": "a75f83a989defb2edc334c9a0f93eb10677735a6",
+   "findings": 2,
+   "symbols": 213
+  },
+  {
+   "repository": "agnt",
+   "commit": "b7f8e96fdd80ec2e3c0ff3e21fb67dbd73617cac",
+   "findings": 2,
+   "symbols": 283
+  }
+ ],
+ "findings": [
+  {
+   "repository": "beagle-term",
+   "commit": "abedbb1f16c5f22fa562e2a11e79ff82fda656b9",
+   "name": "droppedItems",
+   "file": "src/BeagleTerm.Frontend/src/lib/utils/dropped-tree.ts",
+   "line": 30,
+   "type": "same_words",
+   "issue": "'dropItem' (src/BeagleTerm.Frontend/src/lib/stores/backlog.svelte.ts:118) has the same words",
+   "suggestion": "Use it, or say what is different",
+   "agree": false
+  },
+  {
+   "repository": "flask",
+   "commit": "89992954ec71b594b1b911f98977cdc8ad46a057",
+   "name": "query",
+   "file": "src/flask/sansio/scaffold.py",
+   "line": 304,
+   "type": "synonym_split",
+   "issue": "7 names have 'find', 0 other 'query'",
+   "suggestion": "Say 'find' if it is the same thing, as in 'find_package' (src/flask/sansio/scaffold.py:762)",
+   "agree": false
+  },
+  {
+   "repository": "agnt",
+   "commit": "aa7a4dc118244121e09270188a0b51fa80d6adaa",
+   "name": "attachChanges",
+   "file": "internal/proxy/scripts/style-editor/attachments.js",
+   "line": 365,
+   "type": "same_words",
+   "issue": "'attachedChange' (internal/proxy/scripts/jstest/inspect-queue.test.js:475) has the same words",
+   "suggestion": "Use it, or say what is different",
+   "agree": false
+  },
+  {
+   "repository": "agnt",
+   "commit": "aa7a4dc118244121e09270188a0b51fa80d6adaa",
+   "name": "tokensFor",
+   "file": "internal/proxy/scripts/style-editor/css-variables.js",
+   "line": 290,
+   "type": "same_words",
+   "issue": "'tokenFor' (internal/proxy/scripts/style-editor/css-variables.js:367) has the same words",
+   "suggestion": "Use it, or say what is different",
+   "agree": false
+  },
+  {
+   "repository": "agnt",
+   "commit": "aa7a4dc118244121e09270188a0b51fa80d6adaa",
+   "name": "tokenFor",
+   "file": "internal/proxy/scripts/style-editor/css-variables.js",
+   "line": 367,
+   "type": "same_words",
+   "issue": "'tokensFor' (internal/proxy/scripts/provenance.js:450) has the same words",
+   "suggestion": "Use it, or say what is different",
+   "agree": false
+  },
+  {
+   "repository": "agnt",
+   "commit": "aa7a4dc118244121e09270188a0b51fa80d6adaa",
+   "name": "authoredSource",
+   "file": "internal/proxy/scripts/style-editor/stylesheets.js",
+   "line": 126,
+   "type": "same_words",
+   "issue": "'authoredSources' (internal/proxy/scripts/transform.js:1179) has the same words",
+   "suggestion": "Use it, or say what is different",
+   "agree": false
+  },
+  {
+   "repository": "agnt",
+   "commit": "aa7a4dc118244121e09270188a0b51fa80d6adaa",
+   "name": "sourceText",
+   "file": "internal/proxy/scripts/style-editor/stylesheets.js",
+   "line": 242,
+   "type": "same_words",
+   "issue": "'textSource' (docs/research/2026-12-19-figma-probe/diff.mjs:30) has the same words",
+   "suggestion": "Use it, or say what is different",
+   "agree": false
+  },
+  {
+   "repository": "agnt",
+   "commit": "aa7a4dc118244121e09270188a0b51fa80d6adaa",
+   "name": "declarationWins",
+   "file": "internal/proxy/scripts/style-editor/stylesheets.js",
+   "line": 574,
+   "type": "same_words",
+   "issue": "'winningDeclaration' (internal/proxy/scripts/indicator.js:4075) has the same words",
+   "suggestion": "Use it, or say what is different",
+   "agree": true
+  },
+  {
+   "repository": "agnt",
+   "commit": "a75f83a989defb2edc334c9a0f93eb10677735a6",
+   "name": "attachChanges",
+   "file": "internal/proxy/scripts/style-editor.js",
+   "line": 7278,
+   "type": "same_words",
+   "issue": "'attachedChange' (internal/proxy/scripts/jstest/inspect-queue.test.js:475) has the same words",
+   "suggestion": "Use it, or say what is different",
+   "agree": false
+  },
+  {
+   "repository": "agnt",
+   "commit": "a75f83a989defb2edc334c9a0f93eb10677735a6",
+   "name": "getSelection",
+   "file": "internal/proxy/scripts/style-editor/change-ledger.js",
+   "line": 139,
+   "type": "same_words",
+   "issue": "'getSelections' (internal/proxy/scripts/audit-report.js:92) has the same words",
+   "suggestion": "Use it, or say what is different",
+   "agree": false
+  },
+  {
+   "repository": "agnt",
+   "commit": "b7f8e96fdd80ec2e3c0ff3e21fb67dbd73617cac",
+   "name": "setSurfacesPassThrough",
+   "file": "internal/proxy/scripts/style-editor.js",
+   "line": 1891,
+   "type": "hard_to_find",
+   "issue": "\"Start element selection mode.\" finds first: startElementMode, startInspectMode, start",
+   "suggestion": "Give the name or its comment the words that tell it apart",
+   "agree": true
+  },
+  {
+   "repository": "agnt",
+   "commit": "b7f8e96fdd80ec2e3c0ff3e21fb67dbd73617cac",
+   "name": "renderOverlay",
+   "file": "internal/proxy/scripts/style-editor/grid-control.js",
+   "line": 791,
+   "type": "same_words",
+   "issue": "'renderOverlays' (internal/proxy/scripts/responsive-mode.js:1891) has the same words",
+   "suggestion": "Use it, or say what is different",
+   "agree": false
+  }
+ ]
+}

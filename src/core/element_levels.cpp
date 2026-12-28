@@ -274,7 +274,7 @@ void ElementLevels::write(nlohmann::json& out, const EnhancedSymbol& sym,
         }
         nlohmann::json rest = nlohmann::json::object();
         write_level(rest, sym, path, level,
-                    level == Level::Meta ? Detail::Row : detail);
+                    level == Level::Meta ? Detail::Estimate : detail);
         // Without the braces: the fields join those of the element.
         const size_t size =
             rest.dump(-1, ' ', false, nlohmann::json::error_handler_t::replace)
@@ -476,7 +476,7 @@ void ElementLevels::meta(nlohmann::json& out, const EnhancedSymbol& sym,
     if (sym.is_channel()) flags.push_back("channel");
     if (sym.is_interface()) flags.push_back("interface");
     if (!flags.empty()) out["variable_flags"] = std::move(flags);
-    if (is_callable(sym)) {
+    if (is_callable(sym) && detail != Detail::Estimate) {
         const UnattributedCalls calls = unattributed_calls(out, sym);
         if (calls.dynamic + calls.unresolved > 0) {
             out["refs_note"] =
@@ -491,7 +491,7 @@ void ElementLevels::meta(nlohmann::json& out, const EnhancedSymbol& sym,
             out["dynamic_calls_out"] = calls_out;
         }
     }
-    if (detail == Detail::Row) return;
+    if (detail != Detail::Full) return;
     lines_with_name(out, sym);
     last_change(out, sym);
 }
