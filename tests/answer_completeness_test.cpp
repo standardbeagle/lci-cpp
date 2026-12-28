@@ -666,23 +666,41 @@ TEST_F(AnswerCompletenessTest, BrowseCountsTheDeclarationsWithoutABody) {
           "#define NORETURN\nNORETURN void Fatal(const char* msg, ...);\n"
           "int size, *Find(int), (*done)(int);\n"
           "struct Plan {\n  bool more() const;\n  int left;\n"
-          "  void stop() { Plan other(left); }\n};\n");
+          "  void stop() { Plan other(left); }\n"
+          "  Plan(int);\n  ~Plan();\n  FRIEND_TEST(Suite, Case);\n};\n");
     write("a.ts",
           "export function size(x: string): number;\n"
           "export function size(x: number): number;\n"
           "export function size(x: any): number { return 1; }\n"
-          "interface Shape { area(): number }\n");
+          "interface Shape { area(): number }\n"
+          "abstract class S { abstract area(): number; }\n"
+          "declare module \"m\" { export function f(x: string): void; }\n");
     write("a.go", "package a\n\nfunc Run() {}\n");
     index();
     EXPECT_EQ(browse({{"file", "util.h"}}).value("declarations_without_body", 0),
-              4);
+              6);
     EXPECT_EQ(browse({{"file", "a.ts"}}).value("declarations_without_body", 0),
-              2);
+              4);
     const auto listed = nlohmann::json::parse(
         mcp::handle_list_symbols({{"file", "util.h"}}, *index_).text);
-    EXPECT_EQ(listed.value("declarations_without_body", 0), 4);
+    EXPECT_EQ(listed.value("declarations_without_body", 0), 6);
     EXPECT_FALSE(
         browse({{"file", "a.go"}}).contains("declarations_without_body"));
+}
+
+// A file too big for the indexer's parser is not parsed per request either.
+TEST_F(AnswerCompletenessTest, BrowseParsesNoFileTheIndexerRefused) {
+    write("small.h", "int Find(int);\n");
+    write("big.h", "int Find(int);\n" + std::string(4096, '\n'));
+    config_.index.max_parse_file_size = 1024;
+    index();
+    EXPECT_EQ(browse({{"file", "small.h"}}).value("declarations_without_body", 0),
+              1);
+    const auto big = browse({{"file", "big.h"}});
+    EXPECT_FALSE(big.contains("declarations_without_body"));
+    // No symbols listed is not "no symbols".
+    EXPECT_EQ(big.value("symbols_unknown", ""), "oversize");
+    EXPECT_FALSE(browse({{"file", "small.h"}}).contains("symbols_unknown"));
 }
 
 TEST_F(AnswerCompletenessTest, AMemberDoesNotStandBeforeTheNameItself) {

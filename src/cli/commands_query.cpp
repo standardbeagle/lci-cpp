@@ -401,7 +401,13 @@ nlohmann::json apply_max_limit(nlohmann::json symbols, int max_results) {
 }  // namespace symbol_filters
 
 namespace {
-void print_declarations_without_body(const nlohmann::json& result) {
+void print_what_has_no_symbol(const nlohmann::json& result) {
+    if (const std::string reason = result.value("symbols_unknown", "");
+        !reason.empty()) {
+        std::printf("  symbols unknown (%s): this file was indexed as text "
+                    "only; search it or read it\n",
+                    reason.c_str());
+    }
     const int bodiless = result.value("declarations_without_body", 0);
     if (bodiless == 0) return;
     std::printf("  ... %d declaration%s without a body not listed; read the "
@@ -535,7 +541,7 @@ int run_symbols(const GlobalFlags& flags, const std::string& kind,
         std::printf("\n(%d of %d shown, use --max to see more)\n", showing,
                     total_after_filter);
     }
-    print_declarations_without_body(result);
+    print_what_has_no_symbol(result);
 
     return 0;
 }
@@ -745,7 +751,7 @@ void print_browse_left_out(const nlohmann::json& result,
                     "--max %d\n",
                     left_out, total, command.c_str(), total);
     }
-    print_declarations_without_body(result);
+    print_what_has_no_symbol(result);
     if (locals > 0) {
         std::printf("  ... %d local variable%s left out; with them: %s "
                     "--locals --max %d\n",

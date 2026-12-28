@@ -253,6 +253,10 @@ void IndexServer::handle_list_symbols(const httplib::Request& req,
         const int bodiless =
             count_declarations_without_body(*indexer_, only_file);
         if (bodiless > 0) j["declarations_without_body"] = bodiless;
+        if (const auto reason = symbols_unknown_because(*indexer_, only_file);
+            !reason.empty()) {
+            j["symbols_unknown"] = reason;
+        }
     }
     json_response(res, j);
 }
@@ -648,6 +652,10 @@ void IndexServer::handle_browse_file(const httplib::Request& req,
             count_declarations_without_body(*indexer_, target_fid);
         bodiless > 0) {
         j["declarations_without_body"] = bodiless;
+    }
+    if (const auto reason = symbols_unknown_because(*indexer_, target_fid);
+        !reason.empty()) {
+        j["symbols_unknown"] = reason;
     }
     if (outline.locals_left_out > 0) {
         j["locals_left_out"] = outline.locals_left_out;

@@ -36,11 +36,16 @@ FileOutline build_file_outline(
 class MasterIndex;
 
 /// What a file only declares: C and C++ prototypes and classes (`class Edge;`),
-/// and the overload signatures of TypeScript. The index has no symbol for them, so an outline
-/// has to say how many there are. 0 for any other language.
+/// and the overload signatures of TypeScript. The index has no symbol for them,
+/// so an outline has to say how many there are. 0 for any other language.
 int count_declarations_without_body(const MasterIndex& index, FileID file_id);
 
-/// The same for a text; `extension` is that of its file, with the dot.
+/// Why the index cannot say which symbols a file has: `oversize`,
+/// `minified_bundle` or `unsupported_grammar`. Empty when it can.
+std::string_view symbols_unknown_because(const MasterIndex& index,
+                                         FileID file_id);
+
+/// The same count for a text; `extension` is that of its file, with the dot.
 int count_declarations_without_body(std::string_view content,
                                     std::string_view extension);
 
