@@ -206,6 +206,41 @@ std::unique_ptr<Client> find_server_for_root(const std::string& root,
     return std::make_unique<Client>(address);
 }
 
+const char* server_transport() {
+#ifdef _WIN32
+    return "tcp";
+#else
+    return "unix";
+#endif
+}
+
+nlohmann::json describe_server_endpoint(Client& client,
+                                        const std::string& fallback_root) {
+    nlohmann::json j;
+    j["running"] = true;
+    j["address"] = client.address();
+    j["transport"] = server_transport();
+    std::string err;
+    auto ping = client.ping(err);
+    j["root"] = ping && !ping->root.empty() ? ping->root : fallback_root;
+    for (const auto& inst : list_server_instances(instance_registry_dir())) {
+        if (inst.address == client.address()) {
+            j["pid"] = inst.pid;
+            break;
+        }
+    }
+    if (ping) {
+        j["version"] = ping->version;
+        j["build_id"] = ping->build_id_value;
+        j["stale"] = !ping->build_id_value.empty() &&
+                     ping->build_id_value != build_id();
+        j["api_version"] = ping->api_version;
+    }
+    auto status = client.get_status(err);
+    j["ready"] = status ? status->ready : false;
+    return j;
+}
+
 std::unique_ptr<Client> ensure_server_running(const Config& cfg,
                                               const GlobalFlags& flags,
                                               std::string& error,
@@ -353,7 +388,8 @@ std::unique_ptr<Client> ensure_server_running(const Config& cfg,
 
 // -- Server start -------------------------------------------------------------
 
-int run_server(const GlobalFlags& flags, bool daemon, bool foreground) {
+int run_server(const GlobalFlags& flags, bool daemon, bool foreground,
+               bool json_output) {
     Config cfg;
     if (std::string err = load_config_with_overrides(flags, cfg); !err.empty()) {
         std::cerr << "Error: " << err << "\n";
@@ -374,11 +410,42 @@ int run_server(const GlobalFlags& flags, bool daemon, bool foreground) {
         daemon = false;
     }
 
+    // `--daemon --json` is the "make sure one is running" call of third-party
+    // clients (docs/INTEGRATION.md): it answers with an endpoint or an error,
+    // both as JSON, and a server that already serves the root is the answer.
+    const bool endpoint_wanted = daemon && json_output;
+    const auto endpoint_error = [&](const std::string& error) {
+        const nlohmann::json j{
+            {"running", false},
+            {"address", get_socket_path_for_root(cfg.project.root)},
+            {"transport", server_transport()},
+            {"root", cfg.project.root},
+            {"error", error}};
+        std::printf("%s\n", j.dump(2).c_str());
+        return 1;
+    };
+    if (endpoint_wanted) {
+        std::string address;
+        std::string neighbour;
+        if (const auto running = find_server_for_root(cfg.project.root,
+                                                      address, neighbour)) {
+            auto j = describe_server_endpoint(*running, cfg.project.root);
+            j["started"] = false;
+            std::printf("%s\n", j.dump(2).c_str());
+            return 0;
+        }
+        if (!neighbour.empty()) {
+            return endpoint_error(
+                "the server on this root's address serves " + neighbour);
+        }
+    }
+
     // One server per root. A second start used to report success (the
     // daemon child's refusal went only to its log) and its failed start
     // removed the live server's socket, orphaning it (models/README.md F5).
-    // Refuse here, where the person can see it.
-    {
+    // Refuse here, where the person can see it. (A server that came up since
+    // the endpoint check above is what that caller waits for below.)
+    if (!endpoint_wanted) {
         const std::string socket_path =
             get_socket_path_for_root(cfg.project.root);
         Client existing(socket_path);
@@ -398,40 +465,70 @@ int run_server(const GlobalFlags& flags, bool daemon, bool foreground) {
         }
     }
 
-    if (daemon && join_index_host(cfg, flags)) {
-        std::printf("Index server of this repository serves this root too\n");
-        return 0;
-    }
     if (daemon) {
-        // Daemonize: spawn a fully detached copy of ourselves running the
-        // server loop in the foreground (--foreground short-circuits any
-        // config default that might re-enable daemon mode), then return so
-        // the launching process exits immediately.
-        std::filesystem::path exe;
-        try {
-            exe = portable::executable_path();
-        } catch (const std::runtime_error& e) {
-            std::cerr << "Error: failed to get executable path: " << e.what()
-                      << "\n";
-            return 1;
+        const std::string address = get_socket_path_for_root(cfg.project.root);
+        const bool joined = join_index_host(cfg, flags);
+        if (joined && !endpoint_wanted) {
+            std::printf(
+                "Index server of this repository serves this root too\n");
+            return 0;
         }
 
-        std::vector<std::string> argv =
-            build_server_spawn_argv(exe.string(), cfg, flags);
-        argv.push_back("--foreground");
+        std::string log_path;
+        if (!joined) {
+            // Daemonize: spawn a fully detached copy of ourselves running the
+            // server loop in the foreground (--foreground short-circuits any
+            // config default that might re-enable daemon mode), then return so
+            // the launching process exits immediately.
+            const auto fail = [&](const std::string& error) {
+                if (endpoint_wanted) return endpoint_error(error);
+                std::cerr << "Error: " << error << "\n";
+                return 1;
+            };
+            std::filesystem::path exe;
+            try {
+                exe = portable::executable_path();
+            } catch (const std::runtime_error& e) {
+                return fail(std::string("failed to get executable path: ") +
+                            e.what());
+            }
 
-        const std::string log_path = daemon_log_path(
-            get_socket_path_for_root(cfg.project.root));
-        if (!subprocess::spawn_detached(argv, log_path)) {
-            std::cerr << "Error: failed to spawn background server process\n";
-            return 1;
+            std::vector<std::string> argv =
+                build_server_spawn_argv(exe.string(), cfg, flags);
+            argv.push_back("--foreground");
+
+            log_path = daemon_log_path(address);
+            if (!subprocess::spawn_detached(argv, log_path)) {
+                return fail("failed to spawn background server process");
+            }
         }
-        if (log_path.empty()) {
-            std::printf("Index server starting in background\n");
-        } else {
-            std::printf("Index server starting in background (log: %s)\n",
-                        log_path.c_str());
+        if (!endpoint_wanted) {
+            std::printf("Index server starting in background at %s",
+                        address.c_str());
+            if (!log_path.empty()) std::printf(" (log: %s)", log_path.c_str());
+            std::printf("\n");
+            return 0;
         }
+
+        // A machine caller wants a usable endpoint, so wait for the socket to
+        // answer (corpus-independent; the index keeps building — poll /status
+        // `ready` for that).
+        Client client(address);
+        const auto deadline =
+            std::chrono::steady_clock::now() + std::chrono::seconds(30);
+        while (!client.is_server_running()) {
+            if (std::chrono::steady_clock::now() >= deadline) {
+                return endpoint_error(
+                    "server process did not start listening within 30s" +
+                    (log_path.empty() ? std::string()
+                                      : " (log: " + log_path + ")"));
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        }
+        auto j = describe_server_endpoint(client, cfg.project.root);
+        j["started"] = true;
+        if (!log_path.empty()) j["log"] = log_path;
+        std::printf("%s\n", j.dump(2).c_str());
         return 0;
     }
 
@@ -522,6 +619,7 @@ int run_servers(bool json_output) {
         for (const auto& inst : live) {
             out.push_back({{"pid", inst.pid},
                            {"address", inst.address},
+                           {"transport", server_transport()},
                            {"root", inst.root},
                            {"root_exists", inst.root_exists},
                            {"idle_seconds", idle_seconds(inst)}});

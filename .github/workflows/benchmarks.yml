@@ -3,10 +3,8 @@ name: Benchmarks
 on:
   push:
     branches: [main]
-    paths-ignore:
-      - "**/*.md"
-      - "docs/**"
-      - ".gitignore"
+    # What can change a time: not the texts, and of .github/ only this file.
+    paths: ["**", "!**/*.md", "!docs/**", "!.gitignore", "!.github/**", ".github/workflows/benchmarks.yml"]
 
 permissions:
   contents: read

@@ -2,6 +2,8 @@
 
 // LCF section rendering for the code_insight report. Deep module: the
 // interface is "render section X from analyzer output Y into the stream";
+// the data those sections share with the JSON routes (census, entry-point
+// ranking, import edges, attribute scope) lives in insight_model.h;
 // everything about LCF layout, ordering, truncation, and labeling lives
 // behind it (insight_sections.cpp, insight_graph.cpp).
 
@@ -21,6 +23,7 @@
 #include <lci/analysis/naming_analyzer.h>
 #include <lci/git/frequency_analyzer.h>
 #include <lci/git/types.h>
+#include <lci/mcp/insight_model.h>
 
 namespace lci {
 
@@ -35,15 +38,6 @@ namespace insight {
 // Fixed-precision number formatting shared by every section.
 std::string fmt2(double v);
 std::string fmt1(double v);
-
-/// Files excluded from analysis under one attribute, with where they live.
-struct ExcludedAttr {
-    int files{};
-    // Top-level directory -> file count, so the summary can name where the
-    // excluded code lives instead of only how much of it there is.
-    absl::flat_hash_map<std::string, int> dirs;
-};
-
 
 struct LoadBearingSym {
     std::string name;
@@ -95,19 +89,6 @@ struct GraphSignals {
     std::vector<LayerViolation> layer_violations;  // upward calls, may be empty
     double modularity{};
     int community_count{};
-};
-
-
-struct ImportDeps {
-    // target package -> distinct importing packages
-    absl::flat_hash_map<std::string, absl::flat_hash_set<std::string>> in;
-    // source package -> distinct imported packages
-    absl::flat_hash_map<std::string, absl::flat_hash_set<std::string>> out;
-    // Circular package dependencies (SCCs of the import graph, size >= 2),
-    // members sorted, largest first. Import cycles are the fallow-class
-    // finding call-graph CYCLES cannot see: mutual imports couple whole
-    // packages even when no call edge closes a loop.
-    std::vector<std::vector<std::string>> cycles;
 };
 
 
@@ -163,9 +144,6 @@ GraphSignals compute_graph_signals(const MasterIndex& indexer,
                                    const std::vector<FileSymbolData>& files,
                                    std::string_view project_root, size_t top_n,
                                    const GraphPropagator* propagator);
-ImportDeps compute_import_dependencies(MasterIndex& indexer,
-                                       const std::vector<FileSymbolData>& files,
-                                       std::string_view project_root);
 void emit_load_bearing(std::ostringstream& out, const GraphSignals& sig);
 void emit_cycles(std::ostringstream& out,
                  const std::vector<CycleGroup>& cycles,
