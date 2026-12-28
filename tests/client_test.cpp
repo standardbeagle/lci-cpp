@@ -18,6 +18,7 @@
 #include <mutex>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <vector>
 
@@ -756,11 +757,23 @@ TEST(McpBridgeLinkTest, ServerThatClosesDuringASendRaisesNoSigpipe) {
     ASSERT_EQ(::listen(listener, 1), 0);
     std::thread server([listener] {
         const int conn = ::accept(listener, nullptr, nullptr);
-        if (conn >= 0) ::close(conn);
+        if (conn < 0) return;
+        // httplib sends a large body only after "100 Continue". Closing before
+        // that would lose the answer, not the send.
+        std::string head;
+        char buf[1024];
+        while (head.find("\r\n\r\n") == std::string::npos) {
+            const ssize_t n = ::read(conn, buf, sizeof(buf));
+            if (n <= 0) break;
+            head.append(buf, static_cast<size_t>(n));
+        }
+        constexpr std::string_view kGoOn = "HTTP/1.1 100 Continue\r\n\r\n";
+        (void)!::write(conn, kGoOn.data(), kGoOn.size());
+        ::close(conn);
     });
 
-    // Far more than a socket buffer holds: with nobody reading, some send has
-    // to meet the closed connection.
+    // Far more than a socket buffer holds: with nobody reading, some send of
+    // the body has to meet the closed connection.
     const std::string frame(16 * 1024 * 1024, ' ');
     SigpipeCounter sigpipes;
     Client client(address);

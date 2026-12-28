@@ -59,7 +59,6 @@ std::optional<httplib::Client> open_connection(
     // not a SIGPIPE that ends this process. Only this socket: `lci search |
     // head` relies on the signal.
     cli.set_socket_options([](socket_t sock) {
-        httplib::default_socket_options(sock);
         httplib::set_socket_opt(sock, SOL_SOCKET, SO_NOSIGPIPE, 1);
     });
 #endif
