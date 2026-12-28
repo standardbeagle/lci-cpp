@@ -76,11 +76,20 @@ int run_status(const GlobalFlags& flags, bool json_output, bool verbose) {
             std::cerr << "The server on this root's address serves "
                       << neighbour << "\n";
         }
-        // Query, not supervisor: report and exit 0 without spawning.
+        // Query, not supervisor: report and exit 0 without spawning. The
+        // JSON names the address a server for this root would bind.
         if (json_output) {
             nlohmann::json report;
             report["status"] = "not running";
+            report["running"] = false;
             report["ready"] = false;
+            report["root"] = root.string();
+            report["address"] = get_socket_path_for_root(root.string());
+            report["transport"] = server_transport();
+            if (!neighbour.empty()) {
+                report["error"] =
+                    "the server on this root's address serves " + neighbour;
+            }
             std::cout << report.dump(2) << "\n";
         } else {
             std::printf("Status: not running\n");
@@ -103,7 +112,8 @@ int run_status(const GlobalFlags& flags, bool json_output, bool verbose) {
     if (!status->ready) {
         const char* state = status->indexing_active ? "indexing" : "not ready";
         if (json_output) {
-            nlohmann::json report;
+            nlohmann::json report =
+                describe_server_endpoint(client, root.string());
             report["status"] = state;
             report["ready"] = false;
             report["indexing"] = status->indexing_active;
@@ -139,7 +149,7 @@ int run_status(const GlobalFlags& flags, bool json_output, bool verbose) {
     }
 
     if (json_output) {
-        nlohmann::json report;
+        nlohmann::json report = describe_server_endpoint(client, root.string());
         report["status"] = "ready";
         report["ready"] = status->ready;
         report["file_count"] = stats->file_count;

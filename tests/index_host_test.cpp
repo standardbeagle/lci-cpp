@@ -286,6 +286,33 @@ TEST_F(IndexHostTest, StopsWhileItWaitsForTheFirstBuild) {
     EXPECT_TRUE(defines("main", "InMain"));
 }
 
+// The endpoint call of third-party clients (docs/INTEGRATION.md) answers with
+// JSON alone, also when no process has to start for the root.
+TEST_F(IndexHostTest, EndpointOfAWorktreeThatJoinsIsJson) {
+    cli::IndexHost host;
+    ASSERT_EQ(host.add(config("main")), "");
+    ASSERT_TRUE(ready("main"));
+
+    cli::GlobalFlags flags;
+    flags.root = tree("linked").string();
+    for (const bool started : {true, false}) {
+        testing::internal::CaptureStdout();
+        const int code = cli::run_server(flags, /*daemon=*/true,
+                                         /*foreground=*/false,
+                                         /*json_output=*/true);
+        const std::string out = testing::internal::GetCapturedStdout();
+        EXPECT_EQ(code, 0) << out;
+        const auto endpoint = nlohmann::json::parse(out, nullptr, false);
+        ASSERT_TRUE(endpoint.is_object()) << out;
+        EXPECT_EQ(endpoint.value("started", !started), started) << out;
+        EXPECT_EQ(endpoint.value("address", ""),
+                  get_socket_path_for_root(tree("linked").string()));
+        EXPECT_EQ(endpoint.value("pid", 0), ::getpid()) << out;
+        EXPECT_FALSE(endpoint.contains("log")) << out;
+    }
+    host.stop();
+}
+
 TEST_F(IndexHostTest, RootThatIsServedNeedsNoSecondServer) {
     cli::IndexHost host;
     ASSERT_EQ(host.add(config("main")), "");

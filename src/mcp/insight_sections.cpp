@@ -705,60 +705,23 @@ void emit_summary(std::ostringstream& out,
                   const std::vector<ExcludedAttr>* excluded,
                   const PathAttrRegistry* registry,
                   const ErrorHandlingAnalyzer::Result* eh) {
-    absl::flat_hash_map<std::string, int> lang_files;
-    absl::flat_hash_set<std::string> dirs;
-    int max_depth = 0;
-    // Language name comes from the centralized extension table
-    // (language_map.h); files with no canonical language are not counted.
-    auto lang_of = [](std::string_view path) -> std::string_view {
-        LangId id = language_info_for_path(path).language;
-        if (id == LangId::Unknown) return {};
-        return to_string(id);
-    };
-    // D4 census parity: dirs/depth walk the FULL indexed path set (not just
-    // symbol-bearing files) and count root + every ancestor directory — the
-    // same census build_structure reports, so SUMMARY dirs= and STRUCTURE
-    // dirs= agree. The old parent-dir-only count over symbol-bearing files
-    // understated (chi: 18 vs 21).
-    for (const auto& path : file_paths) {
-        if (path.empty()) continue;
-        std::string rel = path;
-        if (!project_root.empty() && rel.rfind(project_root, 0) == 0) {
-            rel = rel.substr(project_root.size());
-            while (!rel.empty() && rel.front() == '/') rel.erase(0, 1);
-        }
-        int depth = 0;
-        for (char c : rel) if (c == '/') ++depth;
-        if (depth > max_depth) max_depth = depth;
-        dirs.insert(".");
-        for (size_t pos = rel.find('/'); pos != std::string::npos;
-             pos = rel.find('/', pos + 1)) {
-            dirs.insert(rel.substr(0, pos));
-        }
-    }
-    for (const auto& f : files) {
-        if (std::string_view l = lang_of(f.path); !l.empty())
-            lang_files[std::string(l)]++;
-    }
+    // The numbers come from the shared model (insight_model.h), the same
+    // census the JSON `/summary` route serializes.
+    const SummaryCensus census = compute_summary_census(
+        files, file_paths, project_root, file_count, symbol_count);
     // Two populations meet on this line and the reader has to be able to tell
     // them apart: files/dirs/depth describe the whole indexed corpus, while
     // analyzed/symbols/langs describe only what the current attribute set
     // covers. Printing "files=208 ... langs: javascript=6" with no denominator
     // reads as 202 missing files (express, verified).
     out << "== SUMMARY ==\n"
-        << "files=" << file_count << " analyzed=" << static_cast<int>(files.size())
-        << " symbols=" << symbol_count
-        << " dirs=" << dirs.size() << " depth=" << max_depth << "\n";
-    if (!lang_files.empty()) {
-        std::vector<std::pair<std::string, int>> langs(lang_files.begin(),
-                                                       lang_files.end());
-        std::sort(langs.begin(), langs.end(),
-                  [](const auto& a, const auto& b) {
-                      if (a.second != b.second) return a.second > b.second;
-                      return a.first < b.first;
-                  });
+        << "files=" << census.file_count << " analyzed=" << census.analyzed
+        << " symbols=" << census.symbol_count
+        << " dirs=" << census.dirs << " depth=" << census.depth << "\n";
+    if (!census.languages.empty()) {
         out << "langs:";
-        for (const auto& [l, n] : langs) out << " " << l << "=" << n;
+        for (const auto& l : census.languages)
+            out << " " << l.name << "=" << l.files;
         out << "\n";
     }
     // Files whose attribute does not activate Analysis sat out every section
@@ -835,49 +798,10 @@ void emit_entry_points(std::ostringstream& out, const EntryPointsList* ep,
         }
         return loc;
     };
-    // The public surface (exported api, library-aware ranked) leads; main()
-    // binaries move to a trailing `binaries:` sub-line so demo/example mains
-    // stop eating the api slots (a library's front door is its exports).
-    std::vector<const EntryPointDef*> apis, mains;
-    for (const auto& e : ep->main_functions) {
-        // Certification-round exclusions: a Go internal/ package can never
-        // be an external entry point, and a bodiless declaration (an
-        // abstract method / interface stub, location line == end) is a
-        // duplicate of its concrete implementation.
-        if (e.type != "main" &&
-            (e.location.find("/internal/") != std::string::npos ||
-             e.location.rfind("internal/", 0) == 0))
-            continue;
-        (e.type == "main" ? mains : apis).push_back(&e);
-    }
-    // Trivially-named exports (a bare `Add`, `Get`, `Run` — C# minimal-API
-    // lambdas and interface boilerplate) tell an agent nothing about the
-    // codebase's front door; keep them but seat distinctive names first.
-    auto is_trivial_name = [](const std::string& n) {
-        static const absl::flat_hash_set<std::string> kTrivial = {
-            "add",    "get",   "set",    "run",   "new",    "do",
-            "open",   "close", "read",   "write", "init",   "start",
-            "stop",   "create", "delete", "update", "list",  "find",
-            "save",   "load",  "send",   "call",  "next",   "parse",
-            "check",  "make",  "map",    "ok",    "handle", "exec",
-            "apply",  "index", "count",  "main",  "equals", "tostring",
-            "gethashcode", "string", "error", "invoke", "invokeasync"};
-        // One- and two-character names (HTML helpers `H`, `U`) say even less.
-        if (n.size() <= 2) return true;
-        std::string low;
-        low.reserve(n.size());
-        for (char c : n) low += static_cast<char>(std::tolower(
-            static_cast<unsigned char>(c)));
-        return kTrivial.contains(low);
-    };
-    // Pinned entries (annotated / framework signature) are authoritative:
-    // they keep their seats even when trivially named (guzzle's get/post
-    // verbs ARE its front door).
-    std::stable_partition(apis.begin(), apis.end(),
-                          [&](const EntryPointDef* e) {
-                              return e->pinned || !is_trivial_name(e->name);
-                          });
-    size_t lim = std::min(apis.size(), size_t{12});
+    const RankedEntryPoints ranked = rank_entry_points(*ep);
+    const auto& apis = ranked.apis;
+    const auto& mains = ranked.mains;
+    size_t lim = std::min(apis.size(), kShownApiEntryPoints);
     for (size_t i = 0; i < lim; ++i) {
         out << "  api: " << apis[i]->name << " (" << rel(apis[i]->location)
             << ")\n";
@@ -887,7 +811,7 @@ void emit_entry_points(std::ostringstream& out, const EntryPointsList* ep,
     }
     if (!mains.empty()) {
         out << "binaries:";
-        size_t blim = std::min(mains.size(), size_t{5});
+        size_t blim = std::min(mains.size(), kShownBinaryEntryPoints);
         for (size_t i = 0; i < blim; ++i) {
             out << (i ? ", " : " ") << mains[i]->name << " ("
                 << rel(mains[i]->location) << ")";
