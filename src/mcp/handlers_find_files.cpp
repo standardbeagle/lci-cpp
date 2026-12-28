@@ -578,7 +578,9 @@ ToolResult handle_find_files(const nlohmann::json& params,
             response["hint"] =
                 "0 files matched '" + pattern + "'. Globs match the "
                 "root-relative path; try a shorter name fragment (fuzzy "
-                "matching) or search for content instead.";
+                "matching) or search for content instead. Files that a rule "
+                "keeps out of the index are not searched; `lci list "
+                "--left-out` names them.";
         }
     }
 

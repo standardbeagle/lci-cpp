@@ -3545,11 +3545,31 @@ TEST_F(HandlersFixture, FindFilesMultiWordRespectsHidden) {
                   std::string::npos)
             << r["path"];
     }
-    EXPECT_EQ(json.value("hidden_left_out", 0), 1) << result.text;
+}
 
-    params["include_hidden"] = true;
-    json = nlohmann::json::parse(handle_find_files(params, *indexer_).text);
-    EXPECT_FALSE(json.contains("hidden_left_out")) << json.dump();
+// The index holds a dot-prefixed file, though not what a dot-prefixed folder
+// holds.
+TEST_F(HandlersFixture, FindFilesCountsTheHiddenFilesItLeavesOut) {
+    write_file(temp_dir_ / ".secret.go", "package main\n");
+    indexer_->index_directory(temp_dir_.string());
+    for (const char* pattern : {"secret", "*secret*", "secret utils"}) {
+        nlohmann::json params{{"pattern", pattern}};
+        auto json =
+            nlohmann::json::parse(handle_find_files(params, *indexer_).text);
+        EXPECT_EQ(json.value("hidden_left_out", 0), 1) << json.dump();
+
+        params["include_hidden"] = true;
+        const int without = json["total_matches"].get<int>();
+        json = nlohmann::json::parse(handle_find_files(params, *indexer_).text);
+        EXPECT_FALSE(json.contains("hidden_left_out")) << json.dump();
+        EXPECT_EQ(json["total_matches"].get<int>(), without + 1) << json.dump();
+    }
+}
+
+TEST_F(HandlersFixture, FindFilesWithoutAMatchNamesWhereTheRestIsListed) {
+    auto result = handle_find_files({{"pattern", "*.nothing"}}, *indexer_);
+    EXPECT_NE(result.text.find("lci list --left-out"), std::string::npos)
+        << result.text;
 }
 
 // ... and the filter. A filter excluding every file must also exclude
