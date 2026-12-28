@@ -96,13 +96,20 @@ if(MSVC)
     # Same narrow code page as the shipped lci.exe (see src/CMakeLists.txt).
     target_sources(lci_tests PRIVATE "${CMAKE_SOURCE_DIR}/cmake/utf8-code-page.manifest")
 endif()
+# Only the files that read this tree's path get it. On a whole target it would
+# stand in every compile command, and no result could be found again from
+# another worktree. It holds for spec_runner.cpp in every target that compiles
+# it. __FILE__ is no substitute: with the shared cache keys it is relative.
+set_source_files_properties(
+    mcp_server_test.cpp
+    semantic_test.cpp
+    server_insight_api_test.cpp
+    integration/spec_runner.cpp
+    PROPERTIES COMPILE_DEFINITIONS "LCI_TESTS_SOURCE_DIR=\"${CMAKE_CURRENT_SOURCE_DIR}\"")
 target_include_directories(lci_tests PRIVATE
     "${CMAKE_SOURCE_DIR}/include"
     "${CMAKE_BINARY_DIR}/generated"
     "${CMAKE_CURRENT_SOURCE_DIR}/helpers"
-)
-target_compile_definitions(lci_tests PRIVATE
-    LCI_TESTS_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}"
 )
 target_link_libraries(lci_tests PRIVATE
     lci_lib
@@ -263,9 +270,6 @@ target_include_directories(lci_integration_tests PRIVATE
     "${CMAKE_BINARY_DIR}/generated"
     "${CMAKE_CURRENT_SOURCE_DIR}"
 )
-target_compile_definitions(lci_integration_tests PRIVATE
-    LCI_TESTS_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}"
-)
 target_link_libraries(lci_integration_tests PRIVATE
     lci_lib
     lci_parity_runner_lib
@@ -322,9 +326,6 @@ target_include_directories(lci_real_project_tests PRIVATE
     "${CMAKE_SOURCE_DIR}/include"
     "${CMAKE_BINARY_DIR}/generated"
     "${CMAKE_CURRENT_SOURCE_DIR}"
-)
-target_compile_definitions(lci_real_project_tests PRIVATE
-    LCI_TESTS_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}"
 )
 target_link_libraries(lci_real_project_tests PRIVATE
     lci_lib
