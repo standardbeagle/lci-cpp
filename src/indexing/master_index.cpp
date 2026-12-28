@@ -332,6 +332,9 @@ bool MasterIndex::index_directory(const std::string& root,
             std::memory_order_release);
         return true;
     }
+    if (stop_requested()) {
+        return build_failed("index cancelled before the scan");
+    }
 
     // Open the bulk window BEFORE touching any sub-index. Each sub-index
     // takes a private staging copy of its current generation and publishes
@@ -990,12 +993,22 @@ size_t MasterIndex::apply_file_changes_locked(
             could_not_read(path);
             continue;
         }
+        // Again: it can have been written since its size was asked for.
+        if (bytes.empty() ||
+            static_cast<int64_t>(bytes.size()) > config_.index.max_file_size) {
+            if (remove_file_locked(path, work)) ++changed;
+            continue;
+        }
         if (bytes == file_content_store_->get_content(id)) continue;
         if (binary_detector_.is_binary_by_magic_number(bytes)) {
             if (remove_file_locked(path, work)) ++changed;
             continue;
         }
-        if (update_file_locked(path, bytes, work, parsed)) ++changed;
+        if (update_file_locked(path, bytes, work, parsed)) {
+            ++changed;
+        } else {
+            could_not_read(path);
+        }
     }
     return changed;
 }
@@ -1094,6 +1107,7 @@ bool MasterIndex::index_from(MasterIndex& sibling) {
         ref_tracker_.clear();
         postings_index_.clear();
         symbol_location_index_.clear();
+        file_content_store_->clear();
     });
     auto work = std::make_shared<FileSnapshot>();
     work->file_map.reserve(theirs->file_map.size());
