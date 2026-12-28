@@ -678,6 +678,9 @@ TEST_F(AnswerCompletenessTest, BrowseCountsTheDeclarationsWithoutABody) {
               4);
     EXPECT_EQ(browse({{"file", "a.ts"}}).value("declarations_without_body", 0),
               2);
+    const auto listed = nlohmann::json::parse(
+        mcp::handle_list_symbols({{"file", "util.h"}}, *index_).text);
+    EXPECT_EQ(listed.value("declarations_without_body", 0), 4);
     EXPECT_FALSE(
         browse({{"file", "a.go"}}).contains("declarations_without_body"));
 }

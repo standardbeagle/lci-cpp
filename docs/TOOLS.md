@@ -279,7 +279,9 @@ Enumerate + filter symbols across the index. The "ls" for code.
 | `offset` | integer | 0 | Pagination offset. |
 | `include` | string | `signature,ids` | `signature`, `doc`, `refs`, `callers`, `callees`, `scope`, `ids`, `all`. |
 
-**Output**: `{symbols[], total, showing, has_more}`. Each symbol always has
+**Output**: `{symbols[], total, showing, has_more,
+declarations_without_body?}` (the last one, as in `browse_file`, when `file`
+names one file). Each symbol always has
 `name`, `type`, `file`, `line`, `is_exported`; conditionally `object_id`,
 `signature`, `doc_comment`, `complexity`, `parameter_count`, `receiver_type`,
 `incoming_refs`/`outgoing_refs`, `callers[]`, `callees[]`, `scope_chain[]`.

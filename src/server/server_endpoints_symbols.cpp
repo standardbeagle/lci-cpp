@@ -140,6 +140,8 @@ void IndexServer::handle_list_symbols(const httplib::Request& req,
     };
     std::vector<Row> rows;
     std::vector<std::string> row_paths;  // One entry per contributing file.
+    int matched_files = 0;
+    FileID only_file{0};  // The file asked for, when the filter names one.
 
     auto rt_snap = indexer_->ref_tracker().pin();
     for (auto fid : all_file_ids) {
@@ -151,6 +153,7 @@ void IndexServer::handle_list_symbols(const httplib::Request& req,
             bool matched = (file_path.find(file_filter) != std::string::npos) ||
                            (base.find(file_filter) != std::string::npos);
             if (!matched) continue;
+            only_file = matched_files++ == 0 ? fid : FileID{0};
         }
 
         auto symbols = rt_snap->get_file_enhanced_symbols(fid);
@@ -246,6 +249,11 @@ void IndexServer::handle_list_symbols(const httplib::Request& req,
     j["showing"] = static_cast<int>(entries.size());
     j["has_more"] =
         page_has_more(total, offset, static_cast<int>(entries.size()));
+    if (only_file != FileID{0}) {
+        const int bodiless =
+            count_declarations_without_body(*indexer_, only_file);
+        if (bodiless > 0) j["declarations_without_body"] = bodiless;
+    }
     json_response(res, j);
 }
 
