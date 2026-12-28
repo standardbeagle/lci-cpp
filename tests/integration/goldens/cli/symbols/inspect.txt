@@ -1,6 +1,2 @@
-Add (function) ${CORPUS}/a.go:3
-  Signature: func Add(a, b int) int
-  Complexity: 1
-  Scope: multi-lang > a.go > Add
-  Refs: 0 incoming, 2 outgoing
-  Lines with this name: 1 (lci refs Add)
+${CORPUS}/a.go:3: function func Add(a, b int) int
+... more with --levels, in characters: body 50, meta 89, parent 41, related 25, summary 25

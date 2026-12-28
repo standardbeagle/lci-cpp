@@ -2,7 +2,7 @@
   "result": {
     "content": [
       {
-        "text": "{\"has_more\":true,\"showing\":2,\"symbols\":[{\"file\":\"c.cpp\",\"line\":1,\"name\":\"a\",\"object_id\":\"F\",\"type\":\"variable\"},{\"complexity\":1,\"file\":\"b.py\",\"is_exported\":true,\"line\":1,\"name\":\"add\",\"object_id\":\"C\",\"parameter_count\":2,\"signature\":\"def add(a: int, b: int) -> int:\",\"type\":\"function\"}],\"total\":6}",
+        "text": "{\"costs\":{\"body\":110,\"meta\":190,\"parent\":99,\"related\":50,\"summary\":50},\"has_more\":true,\"showing\":2,\"symbols\":[{\"file\":\"c.cpp\",\"line\":1,\"name\":\"a\",\"object_id\":\"F\",\"tags\":{\"computed\":{\"words\":[\"a\",\"add\",\"b\"]}},\"type\":\"variable\"},{\"file\":\"b.py\",\"line\":1,\"name\":\"add\",\"object_id\":\"C\",\"signature\":\"def add(a: int, b: int) -> int:\",\"tags\":{\"computed\":{\"words\":[\"add\"]}},\"type\":\"function\"}],\"total\":6}",
         "type": "text"
       }
     ]

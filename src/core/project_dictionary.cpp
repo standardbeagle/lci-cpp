@@ -120,6 +120,26 @@ bool is_a_scope_with_a_name(const ScopeInfo& scope) {
            scope.type != ScopeType::Block;
 }
 
+/// Calls `take` with the name of each scope around an element, and of the type
+/// it is a method of where the language writes it outside of that type.
+template <typename Take>
+void for_each_name_around(const EnhancedSymbol& sym, Take&& take) {
+    const std::string_view own = last_name(sym.symbol.name);
+    std::string_view type = sym.receiver_type;
+    for (const ScopeInfo& scope : sym.scope_chain) {
+        if (!is_a_scope_with_a_name(scope)) continue;
+        // C++ keeps the parameters: `add(int a, int b)`.
+        const std::string_view name =
+            last_name(std::string_view(scope.name).substr(
+                0, scope.name.find('(')));
+        // The last one is the element itself.
+        if (&scope == &sym.scope_chain.back() && name == own) continue;
+        if (name == type) type = {};
+        take(name);
+    }
+    if (!type.empty()) take(type);
+}
+
 std::string stem_of(std::string_view word) { return porter2_stem(word); }
 
 /// The stems of a term of one or more words, as one key.
@@ -400,13 +420,9 @@ void ProjectDictionary::add_elements(const MasterIndex& index) {
                 for (const auto& [key, value] : said->tags) add(kTag, value);
                 add(kSummary, said->desc);
             }
-            for (const ScopeInfo& scope : sym->scope_chain) {
-                if (is_a_scope_with_a_name(scope) &&
-                    scope.name != sym->symbol.name) {
-                    add(kParent, last_name(scope.name));
-                }
-            }
-            if (sym->scope_chain.empty()) add(kParent, sym->receiver_type);
+            for_each_name_around(*sym, [&](std::string_view name) {
+                add(kParent, name);
+            });
             add(kPath, module);
             add(kPath, file_stem);
             if (!sym->doc_comment.empty()) {
@@ -690,10 +706,7 @@ ElementTags ProjectDictionary::tags_of(const EnhancedSymbol& sym) const {
         });
     };
     add(last_name(sym.symbol.name));
-    for (const ScopeInfo& scope : sym.scope_chain) {
-        if (is_a_scope_with_a_name(scope)) add(last_name(scope.name));
-    }
-    if (sym.scope_chain.empty()) add(sym.receiver_type);
+    for_each_name_around(sym, add);
     if (auto it = modules_.find(sym.symbol.file_id); it != modules_.end()) {
         tags.module = it->second;
     }

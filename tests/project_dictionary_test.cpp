@@ -139,6 +139,24 @@ TEST_F(ProjectDictionaryTest, UsualSynonymsAreGuessesAndOnlyTheLastResort) {
     EXPECT_TRUE(login.contains("guesses")) << login;
 }
 
+TEST_F(ProjectDictionaryTest, WordsAreOfTheTypeAndNotOfTheParameters) {
+    write("src/mux.go",
+          "package mux\n\ntype Router struct{}\n\n"
+          "func (r *Router) Register(path, handler string) {}\n");
+    write("src/add.cpp", "int add(int first, int second) { return first; }\n");
+    index();
+    const auto dictionary = index_->dictionary();
+    const auto words = [&](const std::string& name) {
+        const auto found = index_->ref_tracker().pin()->find_symbols_by_name(name);
+        return found.size() == 1 ? dictionary->tags_of(*found.front()).words
+                                 : std::vector<std::string>{};
+    };
+    EXPECT_EQ(words("Register"),
+              (std::vector<std::string>{"register", "router"}));
+    EXPECT_EQ(words("add"), std::vector<std::string>{"add"});
+    EXPECT_EQ(first("router register"), "Register");
+}
+
 TEST_F(ProjectDictionaryTest, McpSearchNamesElementsBeforeLines) {
     index();
     SearchEngine engine(*index_);
