@@ -128,26 +128,24 @@ bool wildcard_match(std::string_view str, std::string_view pat) {
     return p == pat.size();
 }
 
+namespace {
+
+// "server.go" and "mcp/server.go" end "internal/mcp/server.go".
+bool path_ends_with(std::string_view path, std::string_view tail) {
+    if (!path.ends_with(tail)) return false;
+    if (path.size() == tail.size()) return true;
+    const char before = path[path.size() - tail.size() - 1];
+    return before == '/' || before == '\\';
+}
+
+}  // namespace
+
 bool path_matches_glob(std::string_view path, std::string_view pattern) {
     if (pattern.empty()) return true;
     if (pattern.find_first_of("*?") != std::string_view::npos) {
         return wildcard_match(path, pattern);
     }
-    // Exact match
-    if (path == pattern) return true;
-    // Basename match
-    auto slash = path.rfind('/');
-    auto basename =
-        (slash == std::string_view::npos) ? path : path.substr(slash + 1);
-    if (basename == pattern) return true;
-    // Suffix match (e.g., "server.go" matches "internal/mcp/server.go")
-    if (path.size() > pattern.size() &&
-        path.substr(path.size() - pattern.size()) == pattern &&
-        (path[path.size() - pattern.size() - 1] == '/' ||
-         path[path.size() - pattern.size() - 1] == '\\')) {
-        return true;
-    }
-    return false;
+    return path_ends_with(path, pattern);
 }
 
 std::string why_not_indexed(const std::string& root, const std::string& asked) {
@@ -190,18 +188,18 @@ std::optional<FileChoice> choose_file(std::vector<FileCandidate> candidates) {
 std::optional<FileChoice> find_indexed_file(const MasterIndex& index,
                                             std::string_view asked,
                                             bool wildcards) {
+    if (asked.empty()) return std::nullopt;
     const std::string& root = index.config().project.root;
     const auto files = index.load_snapshot();
-    const bool is_pattern = asked.find_first_of("*?") != std::string_view::npos;
     std::vector<FileCandidate> candidates;
     for (const auto& [path, id] : files->file_map) {
         if (is_the_path(path, root, asked)) {
             candidates.assign(1, {path, id});
             break;
         }
-        if (is_pattern && !wildcards) continue;
-        if (path_matches_glob(path, asked) ||
-            path_matches_glob(relative_to_root(path, root), asked)) {
+        if (wildcards ? path_matches_glob(path, asked) ||
+                            path_matches_glob(relative_to_root(path, root), asked)
+                      : path_ends_with(path, asked)) {
             candidates.push_back({path, id});
         }
     }
