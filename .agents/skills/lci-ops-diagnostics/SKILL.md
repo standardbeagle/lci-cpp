@@ -54,7 +54,7 @@ Entry -> core -> storage/build:
 - Fuzz: `tests/fuzz/*.cpp`, `tests/CMakeLists.txt:384-395` (`LCI_FUZZ_TARGETS`, 8 targets), `tests/fuzz/README.md`.
 - Tests: `tests/updater_test.cpp` (asset selection, checksum parsing, URL/name safety, private workdir, platform detect), `tests/cli_test.cpp:3404` (`MemProfileTest`), `:3433-3502` (`CliDebugInfoTest`, `CliDebugValidateTest`, `CliDebugExportTest`), `:3526`, `:3552` (`CliStatusTest`). No test exercises `run_update` end to end (network).
 - Perf gate: `scripts/bench_gate.py` against `tests/benchmarks/baseline/linux-x64.json`.
-- Docs: `README.md:9-96` (install, update, from-source, ~28 MB claim), `docs/src/content/docs/getting-started.mdx`, `docs/src/content/docs/cli-usage.mdx:62-92`, `docs/superpowers/specs/2026-06-07-install-update-distribution-design.md`, `docs/performance/profiling-wsl2.md`, `docs/performance/test-suite-*.md`.
+- Docs: `README.md:9-96` (install, update, from-source, ~28 MB claim), `site/src/content/docs/getting-started.mdx`, `site/src/content/docs/cli-usage.mdx:62-92`, `docs/superpowers/specs/2026-06-07-install-update-distribution-design.md`, `docs/performance/profiling-wsl2.md`, `docs/performance/test-suite-*.md`.
 - Memory notes (user memory dir `~/.claude/projects/-home-beagle-work-core-lci-cpp/memory/`): `self-contained-release-binary-traps.md`, `wsl2-profiling-setup.md`, `memprofile-attribution-traps.md`, `server-lifecycle-reaper.md`, `errlookup-lci-oom.md`.
 
 ## Config knobs
