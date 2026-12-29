@@ -59,7 +59,7 @@ jobs:
           code+=$(grep -E '^docs/TOOLS\.md$|^tests/.*\.md$' <<<"$files" || true)
           # Of .github/ only the suite's own files matter to it (workflow lint checks the others).
           code+=$(grep -E '^\.github/workflows/(suite|merge|models)\.yml$' <<<"$files" || true)
-          release=$(grep -E '^\.github/workflows/release(-build)?\.yml$' <<<"$files" || true)
+          release=$(grep -E '^\.github/workflows/release(-build)?\.yml$|^packaging/|^uninstall\.ps1$|^scripts/test-windows-installer\.ps1$' <<<"$files" || true)
           echo "release=$([ -n "$release" ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
           echo "code=$([ -n "$code" ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
 

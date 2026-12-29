@@ -48,7 +48,8 @@ Check ((UserPath) -ceq "$before;$dir") 'the PATH entry stays with the foreign fi
 Check (-not (Test-Path $arp)) 'lci is no longer listed in Apps'
 Remove-Item -LiteralPath $foreign
 
-# Install again and uninstall while an lci process runs.
+# Install again, over an install whose lci runs, and uninstall while that lci,
+# now lci.exe.old, still runs.
 Run $Setup '/S'
 $info = [System.Diagnostics.ProcessStartInfo]::new((Join-Path $dir 'lci.exe'), 'mcp')
 $info.UseShellExecute = $false
@@ -57,10 +58,45 @@ $info.WorkingDirectory = $env:RUNNER_TEMP
 $mcp = [System.Diagnostics.Process]::Start($info)
 Start-Sleep -Seconds 2
 Check (-not $mcp.HasExited) 'lci mcp runs'
+Run $Setup '/S'
+Check (-not $mcp.HasExited) 'an upgrade leaves the running lci alone'
+& (Join-Path $dir 'lci.exe') --version
+Check ($LASTEXITCODE -eq 0) 'the upgraded lci starts'
+Check ((UserPath) -ceq "$before;$dir") 'an upgrade adds no second PATH entry'
+Check ((Get-Item -LiteralPath 'HKCU:\Environment').GetValueKind('Path') -eq 'ExpandString') 'PATH keeps its type'
 Run $uninstaller '/S'
 Check ($mcp.WaitForExit(10000)) 'the uninstaller stops the running lci'
 Check (-not (Test-Path $dir)) 'the install directory is gone'
 Check ((UserPath) -ceq $before) 'PATH is as before'
+
+# Uninstall while a command prompt stands in the directory, which keeps the empty
+# directory from being removed and nothing else.
+Run $Setup '/S'
+$info = [System.Diagnostics.ProcessStartInfo]::new("$env:SystemRoot\System32\cmd.exe", '/K')
+$info.UseShellExecute = $false
+$info.RedirectStandardInput = $true
+$info.WorkingDirectory = $dir
+$prompt = [System.Diagnostics.Process]::Start($info)
+Start-Sleep -Seconds 1
+Check (-not $prompt.HasExited) 'a command prompt stands in the install directory'
+Run $uninstaller '/S'
+$prompt.Kill()
+$prompt.WaitForExit()
+Check (-not (Get-ChildItem -LiteralPath $dir -Force -ErrorAction SilentlyContinue)) 'no file of lci is left'
+Check ((UserPath) -ceq $before) 'the PATH entry is gone'
+Check (-not (Test-Path $arp)) 'lci is no longer listed in Apps after that'
+if (Test-Path -LiteralPath $dir) { Remove-Item -LiteralPath $dir }
+
+# An older install in another directory leaves without taking the newer one along.
+$older = Join-Path $env:RUNNER_TEMP 'lci-older'
+Run $Setup "/S /D=$older"
+Run $Setup "/S /D=$dir"
+Run (Join-Path $older 'lci-uninstall.exe') '/S'
+Check (-not (Test-Path $older)) 'the older install is gone'
+Check (Test-Path $arp) 'the newer install is still listed in Apps'
+Run $uninstaller '/S'
+Check (-not (Test-Path $arp)) 'the newer install is no longer listed'
+Check ((UserPath) -ceq $before) 'PATH is as before after both'
 
 # uninstall.ps1 on an install as install.ps1 makes it, with Windows PowerShell.
 $dir = Join-Path $env:RUNNER_TEMP 'lci-script-install'

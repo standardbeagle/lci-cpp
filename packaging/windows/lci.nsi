@@ -58,10 +58,20 @@ VIAddVersionKey "LegalCopyright" "${COMPANY}"
   Pop $0
 !macroend
 
+Var ExeSetAside ; 1 while the installed lci.exe is lci.exe.old and no new one is there
+
 Function .onInit
   ${IfNot} ${IsNativeAMD64}
     MessageBox MB_ICONSTOP "lci has a release for x86_64 Windows only." /SD IDOK
     Abort
+  ${EndIf}
+FunctionEnd
+
+; The new lci.exe could not be written: the old one comes back.
+Function .onInstFailed
+  ${If} $ExeSetAside == 1
+    Delete "$INSTDIR\lci.exe"
+    Rename "$INSTDIR\lci.exe.old" "$INSTDIR\lci.exe"
   ${EndIf}
 FunctionEnd
 
@@ -70,8 +80,13 @@ Section "lci"
 
   ; A running lci.exe cannot be overwritten but can be renamed, as `lci update` does.
   Delete "$INSTDIR\lci.exe.old"
+  ClearErrors
   Rename "$INSTDIR\lci.exe" "$INSTDIR\lci.exe.old"
+  ${IfNot} ${Errors}
+    StrCpy $ExeSetAside 1
+  ${EndIf}
   File "/oname=lci.exe" "${EXE}"
+  StrCpy $ExeSetAside 0
   Delete "$INSTDIR\lci.exe.old"
 
   WriteUninstaller "$INSTDIR\lci-uninstall.exe"
@@ -118,6 +133,12 @@ Section "Uninstall"
   ${If} $0 != 0
     MessageBox MB_ICONSTOP "lci could not be removed. Close programs that use it and try again." /SD IDOK
     Abort
+  ${EndIf}
+
+  ; Setup may have put lci in another directory since: these entries are that one's.
+  ReadRegStr $1 HKCU "Software\${APPNAME}" "InstallDir"
+  ${If} ${FileExists} "$1\lci-uninstall.exe"
+    Return
   ${EndIf}
 
   Delete "$SMPROGRAMS\${APPNAME}\lci (command prompt).lnk"
