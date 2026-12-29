@@ -24,50 +24,6 @@ void UnifiedExtractor::extract_constructor_declaration(TSNode node) {
 }
 
 // ---------------------------------------------------------------------------
-// PHP extraction
-// ---------------------------------------------------------------------------
-
-void UnifiedExtractor::extract_php_property(TSNode node) {
-    const TSPoint start = declaration_start(node);
-    const TSPoint end = ts_node_end_point(node);
-    const uint32_t count = ts_node_child_count(node);
-    for (uint32_t i = 0; i < count; ++i) {
-        TSNode child = ts_node_child(node, i);
-        if (get_node_type(child) != "property_element") continue;
-        TSNode name_node = ts_node_child_by_field_name(
-            child, "name", static_cast<uint32_t>(std::strlen("name")));
-        if (ts_node_is_null(name_node)) continue;
-        std::string_view name = node_text(name_node);
-        if (!name.empty() && name.front() == '$') name.remove_prefix(1);
-        if (name.empty()) continue;
-        add_symbol(name, SymbolType::Property, start, end);
-    }
-}
-
-void UnifiedExtractor::extract_php_const(TSNode node) {
-    const TSPoint start = declaration_start(node);
-    const TSPoint end = ts_node_end_point(node);
-    // const_declaration may have name field or contain const_element children
-    TSNode name_node = field(node, "name");
-    if (!ts_node_is_null(name_node)) {
-        add_symbol(node_text(name_node), SymbolType::Constant, start, end);
-        return;
-    }
-
-    // Fallback: look for const_element children
-    uint32_t count = ts_node_child_count(node);
-    for (uint32_t i = 0; i < count; ++i) {
-        TSNode child = ts_node_child(node, i);
-        if (get_node_type(child) != "const_element") continue;
-        TSNode cname = field(child, "name");
-        if (ts_node_is_null(cname))
-            cname = first_named_child_typed(child, "name");
-        if (ts_node_is_null(cname)) continue;
-        add_symbol(node_text(cname), SymbolType::Constant, start, end);
-    }
-}
-
-// ---------------------------------------------------------------------------
 // Zig extraction
 // ---------------------------------------------------------------------------
 
