@@ -335,11 +335,13 @@ std::vector<SearchResult> MasterIndex::execute_search(
     // atomic load or string copy (path is copied into SearchResult::path
     // exactly once).
 
-    // Symbols of that very name before members like `Store::Open`: the limit
-    // on results must not cut off what was asked for.
+    // A body before what only declares it, and symbols of that very name before
+    // members like `Store::Open`: the limit on results must not cut off what
+    // was asked for.
     const auto by_place = [&pattern](const auto& lhs, const auto& rhs) {
         const auto key = [&pattern](const auto& sym) {
-            return std::tuple(sym->symbol.name != pattern, sym->symbol.file_id,
+            return std::tuple(sym->symbol.declaration_only,
+                              sym->symbol.name != pattern, sym->symbol.file_id,
                               sym->symbol.line, sym->symbol.column, sym->id);
         };
         return key(lhs) < key(rhs);

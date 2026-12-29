@@ -750,9 +750,12 @@ class ReferenceTracker {
         int count_dynamic_calls_out(SymbolID symbol_id) const;
 
         /// Symbols named `name`, then the C++ members defined out of line as
-        /// "Type::name".
+        /// "Type::name", then what only declares it.
         std::vector<SymbolHandle> find_symbols_by_name(
             std::string_view name) const;
+        /// The body of a C++ prototype that is written as `Type::name`, or the
+        /// prototype itself.
+        SymbolID body_of_prototype(const EnhancedSymbol& prototype) const;
         std::vector<Reference> get_symbol_references(
             SymbolID symbol_id, std::string_view direction) const;
         std::vector<Reference> get_references_by_id(
@@ -900,6 +903,17 @@ class ReferenceTracker {
         std::string_view name,
         std::span<const EnhancedSymbol* const> file_symbols,
         const ExtendsByType& extends);
+
+    /// "T.m" as T and m, "Owner.field.m" as the type of that field and m.
+    std::pair<std::string_view, std::string_view> receiver_and_name(
+        std::string_view full_name) const;
+
+    /// For a reference that resolve_reference_target found no body for: the
+    /// C, C++ or TypeScript declaration that it means, or 0. `declared`: the
+    /// symbols of its name that are only declarations.
+    SymbolID resolve_to_prototype(const Snapshot& s, const StoredRef& ref,
+                                  FileID owner_fid, std::string_view full_name,
+                                  std::span<const SymbolID> declared) const;
 
     void update_reference_stats(Snapshot& s);
     void update_reference_stats_for_symbol(Snapshot& s, SymbolID symbol_id);

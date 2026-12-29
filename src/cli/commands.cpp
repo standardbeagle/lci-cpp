@@ -240,6 +240,8 @@ int run_def(const GlobalFlags& flags, const std::string& symbol,
 
     if (!results->definitions.empty()) {
         for (const auto& r : results->definitions) {
+            const std::string kind =
+                r.type + (r.declaration ? " declaration" : "");
             if (!r.signature.empty()) {
                 // Real symbol kind in brackets + the verbatim declaration line,
                 // e.g. `path:1455 [function] def check_random_state(seed)`. The
@@ -247,13 +249,13 @@ int run_def(const GlobalFlags& flags, const std::string& symbol,
                 // annotates it rather than repeating `type name`. Answers the
                 // "what kind + what signature" question without a follow-up read.
                 std::printf("%s:%d [%s] %s\n", r.file_path.c_str(), r.line,
-                            r.type.c_str(), r.signature.c_str());
+                            kind.c_str(), r.signature.c_str());
             } else {
                 // No signature resolved (generic text hit, no indexed symbol at
                 // this location): degrade to the prior `type name` form rather
                 // than printing empty brackets.
                 std::printf("%s:%d: %s %s\n", r.file_path.c_str(), r.line,
-                            r.type.c_str(), r.name.c_str());
+                            kind.c_str(), r.name.c_str());
             }
         }
         const int left_out =

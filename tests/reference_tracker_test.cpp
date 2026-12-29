@@ -111,6 +111,7 @@ TEST(ReferenceTrackerTest, DeclarationOnlyTargetCountsAsDynamic) {
 
     Symbol decl = make_sym("Handle", SymbolType::Method, 1, 1, 1);
     decl.declaration_only = true;
+    decl.abstract_method = true;
     std::vector<Symbol> symbols = {
         decl,
         make_sym("caller", SymbolType::Function, 1, 5, 15),
@@ -2395,6 +2396,7 @@ TEST(ReferenceTrackerTest, CollectCallersDeclarationOnlyTargetIsDynamic) {
 
     Symbol decl = make_sym("Handle", SymbolType::Method, 1, 1, 1);
     decl.declaration_only = true;
+    decl.abstract_method = true;
     std::vector<Symbol> symbols = {
         decl,
         make_sym("caller", SymbolType::Function, 1, 5, 15),
@@ -2410,6 +2412,25 @@ TEST(ReferenceTrackerTest, CollectCallersDeclarationOnlyTargetIsDynamic) {
            "never a confirmed static caller";
     ASSERT_EQ(result.dynamic.size(), 1u);
     EXPECT_EQ(result.dynamic[0].line, 8);
+}
+
+// The body of a C function is one body, wherever it is: no run-time dispatch.
+TEST(ReferenceTrackerTest, ACallOfAPrototypeIsConfirmed) {
+    ReferenceTracker rt;
+    Symbol prototype = make_sym("Handle", SymbolType::Function, 1, 1, 1);
+    prototype.declaration_only = true;
+    const std::vector<Symbol> symbols = {
+        prototype, make_sym("caller", SymbolType::Function, 1, 5, 15)};
+    const std::vector<Reference> refs = {make_call("Handle", 8)};
+    rt.process_file(1, "test.c", symbols, refs, {});
+    rt.process_all_references();
+
+    const auto snap = rt.pin();
+    const auto result = snap->collect_callers("Handle");
+    EXPECT_EQ(result.confirmed.size(), 1u);
+    EXPECT_TRUE(result.dynamic.empty());
+    EXPECT_EQ(snap->call_resolution_totals().resolved, 1);
+    EXPECT_EQ(snap->call_resolution_totals().dynamic, 0);
 }
 
 TEST(ReferenceTrackerTest, CollectCallersMatchesQualifiedUnresolvedSpelling) {

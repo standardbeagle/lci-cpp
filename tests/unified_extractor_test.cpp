@@ -7,6 +7,8 @@
 #include <algorithm>
 #include <string>
 #include <string_view>
+#include <tuple>
+#include <vector>
 
 namespace lci::parser {
 namespace {
@@ -386,6 +388,76 @@ TEST(UnifiedExtractorTest, GoComplexity) {
     ASSERT_NE(add_sym, nullptr);
     int add_cx = find_complexity(r, add_sym->line, add_sym->column);
     EXPECT_EQ(add_cx, 1) << "add function should have complexity 1 (base only)";
+}
+
+TEST(UnifiedExtractorTest, PrototypesAndSignaturesAreDeclarations) {
+    struct Case {
+        Language language;
+        const char* extension;
+        const char* source;
+        // name, kind, parameters, abstract
+        std::vector<std::tuple<std::string, SymbolType, int, bool>> declared;
+    };
+    const Case cases[] = {
+        {Language::Cpp, ".h",
+         "class Edge;\n"
+         "extern \"C\" { char* Name(int a, int b); }\n"
+         "template <typename T> T Largest(T a, T b);\n"
+         "typedef int (*Compare)(int);\nint (*hook)(int);\n"
+         "struct Plan {\n"
+         "  explicit Plan(int n);\n  virtual ~Plan();\n"
+         "  virtual int cost() const = 0;\n"
+         "  bool operator==(const Plan& o) const;\n"
+         "  template <typename T> void keep(T x);\n"
+         "  template <typename T> friend void lend(T x);\n"
+         "  FRIEND_TEST(Suite, Case);\n  int (*done)(int);\n"
+         "  void stop() { Plan other(left); }\n  int left;\n};\n"
+         "void run() { struct V { void in(); }; int near(int); }\n",
+         {{"Name", SymbolType::Function, 2, false},
+          {"Largest", SymbolType::Function, 2, false},
+          {"Plan", SymbolType::Constructor, 1, false},
+          {"~Plan", SymbolType::Method, 0, false},
+          {"cost", SymbolType::Method, 0, true},
+          {"operator==", SymbolType::Method, 1, false},
+          {"keep", SymbolType::Method, 1, false},
+          {"lend", SymbolType::Function, 1, false},
+          {"in", SymbolType::Method, 0, false}}},
+        {Language::TypeScript, ".ts",
+         "export function size(x: string): number;\n"
+         "export function size(x: any): number { return 1; }\n"
+         "interface Shape { area(): number }\n"
+         "abstract class S {\n  abstract area(k: number): number;\n"
+         "  grow(by: number): void;\n  grow(by: any): void {}\n}\n",
+         {{"size", SymbolType::Function, 1, false},
+          {"area", SymbolType::Method, 1, true},
+          {"grow", SymbolType::Method, 1, false}}},
+    };
+    for (const Case& c : cases) {
+        SCOPED_TRACE(c.extension);
+        auto tree = parse(c.language, c.source);
+        ASSERT_NE(tree.get(), nullptr);
+        UnifiedExtractor ue;
+        // The extractor keeps a view of the path.
+        const std::string path = std::string("a") + c.extension;
+        ue.init(c.source, 1, c.extension, path);
+        ue.extract(tree.get());
+        const auto r = ue.get_results();
+        decltype(Case::declared) found;
+        for (const auto& sym : r.symbols) {
+            if (!sym.declaration_only) continue;
+            found.emplace_back(sym.name, sym.type, sym.parameter_count,
+                               sym.abstract_method);
+        }
+        EXPECT_EQ(found, c.declared);
+        // A name that is declared is not used there.
+        for (const auto& ref : r.references) {
+            for (const auto& [name, kind, count, abstract] : c.declared) {
+                EXPECT_FALSE(ref.type == ReferenceType::Usage &&
+                             !ref.type_position && ref.referenced_name == name)
+                    << name << " at line " << ref.line;
+            }
+        }
+    }
 }
 
 TEST(UnifiedExtractorTest, GoReferences) {
