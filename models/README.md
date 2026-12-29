@@ -43,11 +43,11 @@ index's consistency under a file watcher and concurrent queries is a hand-writte
 Under [testwalk](https://github.com/standardbeagle/testwalk) (0.2.x), `testwalk.kdl` at the root runs these
 with the tests: `tman test` (or `testwalk`) builds the release preset and runs ctest likely failures first,
 then the `models` tier (statewalk check on each model), the `state-pages` tier (`state_pages.py --check`),
-then the `scenarios` tier, which is `run.sh --only run` below. The `tlc` tier runs only when named,
-`testwalk --tier tlc`, and at the merge: statewalk tlc on each model in `statewalk/`, and TLC on every `tla/*.cfg`
+then the `scenarios` tier, which is `run.sh --only run` below. The `tlc` tier is left out of a plain run;
+`testwalk --tier tlc` runs it, and so does the merge: statewalk tlc on each model in `statewalk/`, and TLC on every `tla/*.cfg`
 through `MC.tla` or, for the watch path's three, `WatchShutdown.tla`, the pre-fix ones `--expect-violation`.
-`testwalk --tier models,state-pages,tlc` needs no build. `testwalk fast` runs only the checks a change reaches,
-and `testwalk hook install` makes that a pre-commit check.
+`testwalk --tier models,state-pages,tlc` needs no build. `testwalk fast` runs only the checks a change reaches
+(TLC too, for a changed model or TLA+ module), and `testwalk hook install` makes that a pre-commit check.
 
 After a change to a model in `statewalk/`, run `models/state_pages.py` and commit the page with it.
 

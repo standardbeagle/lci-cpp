@@ -5,7 +5,7 @@
 //   testwalk --tier unit --fail-fast
 //   testwalk --tier models            the model checks, no build
 //   testwalk --tier tlc               TLC on the models and the TLA+, no build; needs docker
-//   testwalk fast                     only the model checks a change reaches, in seconds
+//   testwalk fast                     only the model checks and TLC runs a change reaches
 //   testwalk hook install             run `testwalk fast --staged` before every commit
 //
 // models/README.md says what each model and TLA+ configuration is.
