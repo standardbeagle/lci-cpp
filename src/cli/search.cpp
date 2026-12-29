@@ -99,6 +99,19 @@ bool validate_search_options(const SearchCommandOptions& options) {
         std::cerr << "Error: " << err << "\n";
         return false;
     }
+    if (rank_options::parse_strategy(options.rank_by) ==
+        rank_options::RankStrategy::Unknown) {
+        std::cerr << "Error: unknown --rank-by value '" << options.rank_by
+                  << "' (expected: relevance | recency | file-type)\n";
+        return false;
+    }
+    if (rank_options::parse_context_filter(options.context_filter) ==
+        rank_options::ContextFilter::Unknown) {
+        std::cerr << "Error: unknown --context-filter value '"
+                  << options.context_filter
+                  << "' (expected: function | class | top-level)\n";
+        return false;
+    }
     if (!options.at.empty() &&
         (options.invert_match || rank_options::parse_strategy(options.rank_by) ==
                                       rank_options::RankStrategy::Recency)) {
@@ -628,43 +641,24 @@ int run_search(const GlobalFlags& flags, const SearchCommandOptions& options) {
     // Applied in this order so the re-rank sorts the *kept* set (no point
     // re-ranking rows that the context filter is about to drop). Both flags
     // pass results through unchanged when their value is empty, so existing
-    // queries pay no overhead.
-    //
-    // Unrecognized values warn on stderr and fall through to pass-through
-    // rather than failing the search outright — this matches CLI11's
-    // permissive `add_option` (no `check()` constraint) and avoids breaking
-    // user scripts on a typo.
+    // queries pay no overhead. validate_search_options refused unknown values.
     {
-        auto ctx_filter = rank_options::parse_context_filter(context_filter);
-        if (!context_filter.empty() &&
-            ctx_filter == rank_options::ContextFilter::Unknown) {
-            std::cerr << "Warning: unknown --context-filter value '"
-                      << context_filter
-                      << "' (expected: function | class | top-level); "
-                         "no filtering applied\n";
-        }
-        if (ctx_filter != rank_options::ContextFilter::None &&
-            ctx_filter != rank_options::ContextFilter::Unknown) {
+        const auto ctx_filter =
+            rank_options::parse_context_filter(context_filter);
+        if (ctx_filter != rank_options::ContextFilter::None) {
             auto raw = j.value("results", nlohmann::json::array());
             j["results"] = rank_options::apply_context_filter(std::move(raw),
                                                               ctx_filter);
         }
 
-        auto strategy = rank_options::parse_strategy(rank_by);
-        if (!rank_by.empty() &&
-            strategy == rank_options::RankStrategy::Unknown) {
-            std::cerr << "Warning: unknown --rank-by value '" << rank_by
-                      << "' (expected: relevance | recency | file-type); "
-                         "using default relevance\n";
-            strategy = rank_options::RankStrategy::Relevance;
-        }
         // `relevance` is still applied (defensive resort) when the user
         // asked for it explicitly. When `--rank-by` was not provided at
         // all, skip even the resort to keep the legacy fast path's output
         // bit-identical for anyone diffing against prior runs.
         if (!rank_by.empty()) {
             auto raw = j.value("results", nlohmann::json::array());
-            j["results"] = rank_options::apply_rank(std::move(raw), strategy);
+            j["results"] = rank_options::apply_rank(
+                std::move(raw), rank_options::parse_strategy(rank_by));
         }
     }
 

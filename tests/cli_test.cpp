@@ -3490,6 +3490,23 @@ class SearchFlagEffectTest : public ::testing::Test {
     }
 };
 
+TEST_F(SearchFlagEffectTest, UnknownRankByOrContextFilterFails) {
+    for (const auto& [flag, value] :
+         {std::pair<std::string, std::string>{"--rank-by", "recencey"},
+          {"--context-filter", "nowhere"}}) {
+        std::string out;
+        EXPECT_FALSE(run_lci_search(
+            lci_bin, root,
+            {lci_bin.string(), "search", "token", flag, value}, out))
+            << out;
+    }
+    // The documented aliases still rank by relevance.
+    for (const char* alias : {"proximity", "similarity"}) {
+        EXPECT_EQ(search_json({"--rank-by", alias}).value("count", -1), 3)
+            << alias;
+    }
+}
+
 TEST_F(SearchFlagEffectTest, IncludeFiltersResults) {
     auto j = search_json({"--include", "alpha"});
     ASSERT_TRUE(j.contains("results"));
