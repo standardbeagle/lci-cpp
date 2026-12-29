@@ -2159,6 +2159,29 @@ TEST(LanguageExtractionTest, CSharpMisreadNamesStayOutBesideAnotherError) {
                                                "Error:8", "Flush:13", "N:16"}));
 }
 
+// Without the `#else` the `int x =` goes on to line 13, and boot starts at 14.
+TEST(LanguageExtractionTest, CppFunctionThatStartsElsewhereIsListedOnce) {
+    constexpr std::string_view src =
+        "#if 0\n"
+        "int x =\n"
+        "#else\n"
+        "static void info_init(int a) {\n"
+        "#ifdef A\n"
+        "  if (a) {\n"
+        "#else\n"
+        "  if (!a) {\n"
+        "#endif\n"
+        "  }\n"
+        "}\n"
+        "#endif\n"
+        "Status\n"
+        "boot(void) {\n"
+        "  return 0;\n"
+        "}\n";
+    auto r = extract(Language::C, ".c", src, "thread.c");
+    EXPECT_EQ(count_named(r, "boot"), 1);
+}
+
 TEST(LanguageExtractionTest, CSharpAttributeUnderIfDoesNotMoveTheClass) {
     constexpr std::string_view src =
         "namespace N\n"                         // 1
