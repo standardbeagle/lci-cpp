@@ -90,7 +90,8 @@ nlohmann::json found_in(const MasterIndex& index,
         if (is_new) {
             const std::string path = index.get_file_path(sym.symbol.file_id);
             it->second = scope.has(path) &&
-                         !(options.exclude_tests && is_test_file(path));
+                         !(options.exclude_tests &&
+                           index.is_test_file(sym.symbol.file_id));
         }
         return it->second;
     };

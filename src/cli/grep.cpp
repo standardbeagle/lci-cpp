@@ -407,7 +407,12 @@ int run_grep(const GlobalFlags& flags, const GrepCommandOptions& options) {
     }
 
     if (exclude_tests) {
-        results_arr = apply_exclude_tests(std::move(results_arr));
+        std::string attr_error;  // the server reports a bad attributes block
+        const auto attributes = PathAttrRegistry::with_config(
+            cfg.attribute_defs, cfg.attributes, attr_error);
+        results_arr = apply_exclude_tests(std::move(results_arr),
+                                          PathClassifier(attributes),
+                                          served_root(*client, cfg.project.root));
     }
     if (exclude_comments) {
         results_arr = apply_exclude_comments(std::move(results_arr));

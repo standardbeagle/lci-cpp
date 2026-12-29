@@ -57,11 +57,22 @@ attributes {
         dir "test" "tests" "__tests__" "testdata" "spec" "specs" "fixtures"
         dir "mock" "mocks" "fakes" "stubs"
         dir "testhelper" "testhelpers" "testutil" "testutils"
-        glob "*_test.go" "*_test.py" "*_test.cc" "*_test.cpp" "*_test.rb"
+        // Listed by language, not as "*Test.*" or "test_*.*": pocketbase
+        // ships forms/test_email_send.go and s3Test.js, rails
+        // lib/**/test_case.rb, turbopack test_app_builder.rs.
+        glob "*_test.go" "*_test.py" "*_test.rb" "*_test.rs" "*_test.zig"
+        glob "*_test.c" "*_test.cc" "*_test.cpp" "*_test.cxx"
+        glob "*_test.h" "*_test.hpp"
+        glob "*_test.js" "*_test.jsx" "*_test.mjs" "*_test.ts" "*_test.tsx"
         glob "*_spec.rb" "*_test.exs" "*.test.*" "*.spec.*"
         glob "*Test.php" "*Tests.php" "*TestCase.php"
-        glob "*Test.java" "*Tests.java" "*Test.cs" "*Tests.cs" "*Test.kt"
-        glob "conftest.py" "test_*.py"
+        glob "*Test.java" "*Tests.java" "*Test.cs" "*Tests.cs"
+        glob "*Test.kt" "*Tests.kt" "*Test.swift" "*Tests.swift"
+        glob "*Test.cc" "*Tests.cc" "*Test.cpp" "*Tests.cpp"
+        glob "*Test.h" "*Tests.h"
+        glob "conftest.py" "test_*.py" "test_*.swift"
+        glob "test_*.c" "test_*.cc" "test_*.cpp" "test_*.cxx"
+        glob "test_*.h" "test_*.hpp"
         glob "*_mock.go" "mock_*.go" "*.mock.*"
         // Script-style test entry points: JS/TS has no leading-prefix
         // convention the way Python does, so a `test-resolution.ts` build

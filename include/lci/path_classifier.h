@@ -119,6 +119,8 @@ class PathAttrRegistry {
     }
     /// Id for a name, or false when this registry has no such attribute.
     bool find(std::string_view name, PathAttrId& out) const;
+    /// The one answer to "is this a test file".
+    bool is_test(PathAttrId id) const { return defs_[id].name == "test"; }
     /// Every attribute that activates `cap`, in id order.
     std::vector<PathAttrId> with_capability(Capability cap) const;
 
@@ -163,6 +165,11 @@ class PathClassifier {
     /// nothing else claimed; an explicit config pattern always wins.
     PathAttrId classify(std::string_view rel_path,
                         std::string_view content) const;
+
+    /// Whether `rel_path` is a test file, for a path that is not indexed.
+    bool is_test(std::string_view rel_path) const {
+        return registry_->is_test(classify(rel_path));
+    }
 
   private:
     /// Shared path pass; `from_config` reports whether a config pattern (not

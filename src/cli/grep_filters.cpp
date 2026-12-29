@@ -7,7 +7,7 @@
 #include <lci/cli/column.h>
 #include <lci/core/mmap.h>
 #include <lci/language_map.h>
-#include <lci/search/search_options.h>
+#include <lci/search/search_engine.h>
 
 #include <algorithm>
 #include <cassert>
@@ -23,6 +23,7 @@
 #include <string>
 #include <string_view>
 #include <system_error>
+#include <unordered_map>
 #include <vector>
 
 namespace lci {
@@ -490,60 +491,18 @@ std::vector<std::string> read_lines_range(const std::string& path,
     return out;
 }
 
-/// Drops result rows whose `path` looks like a test file. Uses lci's existing
-/// `is_test_file()` classifier (basename heuristics: `_test.`, `.test.`,
-/// `.spec.`, `test_*`) and additionally drops any path that has a `tests/` or
-/// `test/` directory component, so files like `tests/foo.cpp` are filtered
-/// out even though their basename doesn't carry a test marker. This matches
-/// the task spec: "skip files matching test file patterns (*_test.cpp,
-/// test_*.cpp, *Test.cpp, *Tests.cpp, tests/ dir)".
-bool path_is_test(std::string_view path) {
-    if (lci::is_test_file(path)) return true;
-
-    // Look for `/tests/` or `/test/` directory components (POSIX or Windows
-    // separators). Cheap substring scan — paths in results are absolute or
-    // relative but always normalized to forward slashes by the server.
-    auto contains_dir = [&](std::string_view needle) {
-        size_t pos = 0;
-        while ((pos = path.find(needle, pos)) != std::string_view::npos) {
-            // Match only when surrounded by separators (or at start).
-            bool ok_left = (pos == 0) || path[pos - 1] == '/' ||
-                           path[pos - 1] == '\\';
-            // The needle ends with '/'; nothing to check on the right.
-            if (ok_left) return true;
-            ++pos;
-        }
-        return false;
-    };
-    if (contains_dir("tests/")) return true;
-    if (contains_dir("test/")) return true;
-
-    // Catch capitalized basenames Go's tests rely on (FooTest.cpp, FooTests.cpp).
-    // The default classifier handles `_test.`, `.test.`, `.spec.`, `test_`
-    // but not the trailing `Test`/`Tests` suffix style. Check the basename.
-    auto last_slash = path.find_last_of("/\\");
-    std::string_view base = (last_slash == std::string_view::npos)
-                                ? path
-                                : path.substr(last_slash + 1);
-    auto last_dot = base.find_last_of('.');
-    std::string_view stem = (last_dot == std::string_view::npos)
-                                ? base
-                                : base.substr(0, last_dot);
-    auto ends_with = [](std::string_view s, std::string_view suffix) {
-        return s.size() >= suffix.size() &&
-               s.compare(s.size() - suffix.size(), suffix.size(), suffix) == 0;
-    };
-    if (ends_with(stem, "Test") || ends_with(stem, "Tests")) return true;
-    return false;
-}
-
-/// Filters out result rows whose path matches `path_is_test()`. Stable order.
-nlohmann::json apply_exclude_tests(nlohmann::json results) {
+nlohmann::json apply_exclude_tests(nlohmann::json results,
+                                   const PathClassifier& classifier,
+                                   std::string_view root) {
+    // A file has many rows; its path is classified once.
+    std::unordered_map<std::string, bool> is_test;
     nlohmann::json out = nlohmann::json::array();
     for (auto& r : results) {
-        std::string p = r.value("path", "");
-        if (!p.empty() && path_is_test(p)) continue;
-        out.push_back(std::move(r));
+        const auto [it, is_new] = is_test.emplace(r.value("path", ""), false);
+        if (is_new) {
+            it->second = classifier.is_test(relative_to_root(it->first, root));
+        }
+        if (!it->second) out.push_back(std::move(r));
     }
     return out;
 }
