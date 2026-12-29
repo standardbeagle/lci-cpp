@@ -141,74 +141,14 @@ TSNode child_by_field(TSNode node, std::string_view field) {
                                        static_cast<uint32_t>(field.size()));
 }
 
-/// `*Find(int)` declares a function, `(*done)(int)` a variable that holds one.
-bool declares_function(TSNode declarator) {
-    while (!ts_node_is_null(declarator)) {
-        const std::string_view type = ts_node_type(declarator);
-        TSNode inner = child_by_field(declarator, "declarator");
-        if (type == "function_declarator") {
-            return ts_node_is_null(inner) ||
-                   std::string_view(ts_node_type(inner)) !=
-                       "parenthesized_declarator";
-        }
-        if (type == "reference_declarator" && ts_node_is_null(inner) &&
-            ts_node_named_child_count(declarator) > 0) {
-            inner = ts_node_named_child(declarator, 0);
-        }
-        declarator = inner;
-    }
-    return false;
-}
-
-/// True for `Plan(int);` and `~Plan();` in class Plan.
-bool is_named_as_its_class(TSNode declarator, std::string_view content) {
-    const auto text = [&](TSNode n) {
-        const uint32_t from = ts_node_start_byte(n);
-        return content.substr(from, ts_node_end_byte(n) - from);
-    };
-    const TSNode name = child_by_field(declarator, "declarator");
-    if (ts_node_is_null(name)) return false;
-    if (std::string_view(ts_node_type(name)) == "destructor_name") return true;
-    for (TSNode up = ts_node_parent(declarator); !ts_node_is_null(up);
-         up = ts_node_parent(up)) {
-        const std::string_view type = ts_node_type(up);
-        if (type != "class_specifier" && type != "struct_specifier") continue;
-        const TSNode own = child_by_field(up, "name");
-        return !ts_node_is_null(own) && text(own) == text(name);
-    }
-    return false;
-}
-
-int declarations_without_body_at(TSNode node, std::string_view content) {
+/// `class Edge;`; in `class Edge* edge;` it is part of a declaration.
+bool is_forward_class(TSNode node) {
     const std::string_view type = ts_node_type(node);
-    if (type == "function_signature") return 1;
-    if (type == "method_signature" || type == "abstract_method_signature") {
-        const TSNode parent = ts_node_parent(node);
-        return !ts_node_is_null(parent) &&
-               std::string_view(ts_node_type(parent)) == "class_body";
-    }
-    if (type == "class_specifier" || type == "struct_specifier") {
-        // `class Edge;`; in `class Edge* edge;` it is part of a declaration.
-        const std::string_view parent = ts_node_type(ts_node_parent(node));
-        return ts_node_is_null(child_by_field(node, "body")) &&
-               (parent == "translation_unit" || parent == "declaration_list" ||
-                parent == "linkage_specification" ||
-                parent.starts_with("preproc_"));
-    }
-    if (type != "declaration" && type != "field_declaration") return 0;
-    // `FRIEND_TEST(Suite, Case);` in a class is a macro, not a constructor.
-    const bool typed = !ts_node_is_null(child_by_field(node, "type"));
-    int found = 0;
-    const uint32_t count = ts_node_child_count(node);
-    for (uint32_t i = 0; i < count; ++i) {
-        const char* field = ts_node_field_name_for_child(node, i);
-        if (field != nullptr && std::string_view(field) == "declarator" &&
-            declares_function(ts_node_child(node, i)) &&
-            (typed || is_named_as_its_class(ts_node_child(node, i), content))) {
-            ++found;
-        }
-    }
-    return found;
+    if (type != "class_specifier" && type != "struct_specifier") return false;
+    const std::string_view parent = ts_node_type(ts_node_parent(node));
+    return ts_node_is_null(child_by_field(node, "body")) &&
+           (parent == "translation_unit" || parent == "declaration_list" ||
+            parent == "linkage_specification" || parent.starts_with("preproc_"));
 }
 
 std::string extension_of(const MasterIndex& index, FileID file_id) {
@@ -255,23 +195,20 @@ bool has_grammar(std::string_view extension) {
            parser::language_from_extension(extension, language);
 }
 
-bool declares_without_body(parser::Language language) {
+bool has_forward_classes(parser::Language language) {
     return language == parser::Language::Cpp ||
-           language == parser::Language::C ||
-           language == parser::Language::TypeScript ||
-           language == parser::Language::Tsx;
+           language == parser::Language::C;
 }
 
-int count_declarations_without_body(TSNode root, std::string_view content) {
+int count_forward_classes(TSNode root) {
     int found = 0;
     std::vector<TSNode> open = {root};
     while (!open.empty()) {
         const TSNode node = open.back();
         open.pop_back();
-        // `Foo bar(x);` in a body is a variable more often than a prototype.
         if (std::string_view(ts_node_type(node)) == "compound_statement")
             continue;
-        found += declarations_without_body_at(node, content);
+        if (is_forward_class(node)) ++found;
         const uint32_t count = ts_node_named_child_count(node);
         for (uint32_t i = 0; i < count; ++i) {
             open.push_back(ts_node_named_child(node, i));
@@ -322,9 +259,8 @@ FileGaps find_text_gaps(std::string_view content, std::string_view extension) {
                                static_cast<uint32_t>(content.size())));
     if (!tree) return gaps;
     const TSNode root = ts_tree_root_node(tree.get());
-    if (declares_without_body(language)) {
-        gaps.declarations_without_body =
-            count_declarations_without_body(root, content);
+    if (has_forward_classes(language)) {
+        gaps.declarations_without_body = count_forward_classes(root);
     }
     find_unread_parts(root, gaps);
     return gaps;

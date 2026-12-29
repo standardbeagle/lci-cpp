@@ -34,20 +34,27 @@ struct Symbol {
     // this marker test fixtures polluted LOAD BEARING, smells, CLUSTERS,
     // and vocabulary (ripgrep audits). Fits the same tail padding.
     bool test_scaffold{};
-    // Declaration without a body (Go interface method specs): a real symbol
-    // for reference resolution (interface-typed calls land here), but not an
-    // implementation — complexity/purity population counts skip it so the
-    // denominators keep meaning "functions with bodies".
+    // Declaration without a body (a Go interface method spec, a Rust trait
+    // method, a C or C++ prototype, a TypeScript overload signature): a real
+    // symbol, but not an implementation — complexity/purity population counts
+    // skip it so the denominators keep meaning "functions with bodies". A call
+    // lands here only when the index has no body for it.
     bool declaration_only{};
     // Method declared without a body for others to implement: in an interface,
-    // an abstract class, the declaring half of a partial (C#, Java, PHP, Kotlin). Tells one implementation behind an interface from
-    // two; unlike declaration_only it changes neither how calls resolve nor
-    // what the analyses count. Fits the same tail padding.
+    // a trait, an abstract class, the declaring half of a partial, `= 0` in
+    // C++. Tells one implementation behind an interface from two; unlike
+    // declaration_only it changes neither how calls resolve nor what the
+    // analyses count. Fits the same tail padding.
     bool abstract_method{};
     // Variable or constant (parameters included) that lives inside a function,
     // method, accessor or lambda. Never API, and left out of a file's outline
     // unless asked for. Fits the same tail padding.
     bool is_local{};
+
+    /// Its one body is elsewhere, in the index or outside of it.
+    bool is_prototype() const { return declaration_only && !abstract_method; }
+    /// Which body a call of it runs is known only at run time.
+    bool is_dispatched() const { return declaration_only && abstract_method; }
 };
 
 /// A struct/class field's declared type: owner type -> field name -> bare

@@ -729,6 +729,7 @@ int build() { Service service; auto ptr = new Service(); return service.run(); }
                   {"Ready", SymbolType::EnumMember},
                   {"Done", SymbolType::EnumMember},
                   {"Base", SymbolType::Class},
+                  {"run", SymbolType::Method},
                   {"Service", SymbolType::Class},
                   {"Service", SymbolType::Constructor},
                   {"run", SymbolType::Method},
@@ -1101,7 +1102,8 @@ TEST(DeclarationNames, CppFieldsOfEveryShape) {
 };
 )"),
               (Placed{"Plan:struct@1", "nodes_:field@3", "a:field@4",
-                      "b:field@4", "name:field@5", "done:field@6"}));
+                      "b:field@4", "name:field@5", "done:field@6",
+                      "more_to_do:method@7"}));
 }
 
 TEST(DeclarationNames, GoEmbeddedFields) {

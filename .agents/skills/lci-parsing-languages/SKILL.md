@@ -103,6 +103,7 @@ No config knob enables or disables a language; extension coverage is the compile
 - `tests/fixtures/sample_{cpp,go,js,py}.txt` are copied at build (`tests/CMakeLists.txt:440`) but no test reads them; language tests use inline `kGoSrc`-style constants.
 - Any test touching env/locale must use `tests/helpers/portable_env.h` and skip on `_WIN32`; the Windows leg runs the full `lci_tests` (`.claude/rules/test-iteration-discipline.md` rule 8, `.github/workflows/ci.yml`).
 - Known per-language gaps (from the plan status): Ruby bare no-paren calls are `identifier`, not emitted as calls; Kotlin/Zig constructor calls emit a bare Call on the type name. Real-project audit (`benchmarks/repo-qa/ANALYSIS-insight-verification.md` D2) found stdlib-name call collisions inflating reach (Kotlin `apply`, Zig `initCapacity`, C++ `find`).
+- A function that C, C++ or TypeScript only declares (prototype, member declaration, overload or class-body signature) is a symbol with `declaration_only` (`add_prototype`). `abstract_method` with it means that a call is dispatched at run time (Go interface, Rust trait, `= 0`, `abstract`). A forward `class Edge;` and the members of a TypeScript interface have no symbol.
 - Trees are never retained; AST re-query needs a re-parse (`docs/plans/2026-08-17-ast-retention-ir-design.md`, option B compact IR recommended, not built).
 - Dogfood gap: `lci def UnifiedExtractor` returns the header class line only; locating the per-TU member definitions still needs grep.
 
