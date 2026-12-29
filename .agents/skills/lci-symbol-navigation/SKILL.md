@@ -85,7 +85,7 @@ Tests
 - Goldens: `tests/integration/goldens/cli/symbols/` (def, refs, refs-json, tree, symbols, inspect*, browse*, list), `goldens/cli/callers/basic.txt`, `goldens/http/{definition,references,tree,list-symbols,list-symbols-receiver,inspect-symbol,browse-file,fileinfo}.json`, `goldens/mcp/{list_symbols,inspect_symbol,browse_file,callers,find_files,tree}/`. Specs beside them under `tests/integration/{cli,http,mcp}/`; regenerate with `LCI_UPDATE_GOLDENS=1` (`tests/integration/README.md`).
 
 Docs
-- `docs/TOOLS.md` (`list_symbols` :200, `inspect_symbol` :230, `browse_file` :256, `find_files` :110), `docs/src/content/docs/cli-usage.mdx`, `docs/src/content/docs/http-socket-api.mdx`, `README.md:98-125`.
+- `docs/TOOLS.md` (`list_symbols` :200, `inspect_symbol` :230, `browse_file` :256, `find_files` :110), `site/src/content/docs/cli-usage.mdx`, `site/src/content/docs/http-socket-api.mdx`, `README.md:98-125`.
 - `docs/plans/2026-06-17-scope-type-resolution.md` — receiver-type call resolution design (SCIP base case, no type checker).
 - `docs/reviews/2026-09-03-review.md` S6 — explore-handler defects and their fixes.
 

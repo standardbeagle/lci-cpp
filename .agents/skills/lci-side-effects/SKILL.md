@@ -62,8 +62,8 @@ Tests.
 
 Docs and benchmarks.
 
-- `docs/TOOLS.md:336` (`semantic_annotations`), `:391` (`side_effects`); mirrored at `docs/src/content/docs/mcp-server.mdx`.
-- `docs/src/content/docs/error-handling-score.mdx` — the beta finding vocabulary, suppression directives, and the `side_effects` JSON twin (`:589`).
+- `docs/TOOLS.md:336` (`semantic_annotations`), `:391` (`side_effects`); mirrored at `site/src/content/docs/mcp-server.mdx`.
+- `site/src/content/docs/error-handling-score.mdx` — the beta finding vocabulary, suppression directives, and the `side_effects` JSON twin (`:589`).
 - `docs/plans/2026-08-17-error-handling-score-design.md`, `docs/plans/2026-08-30-cold-start-profiling.md` (why the AST pass moved into the index pipeline), `docs/reviews/2026-09-03-review.md:190` (S6) and `:246` (S11).
 - `benchmarks/repo-qa/ANALYSIS-toolcalling-descriptions.md:76` — selection of `side_effects` for "what-does-this-routine-touch"; `benchmarks/repo-qa/ANALYSIS-comprehension-surface.md:27` — comprehension arm; `benchmarks/repo-qa/toolcalling/tasks/what-does-this-routine-touch.json`; live schema snapshot `benchmarks/repo-qa/comprehension/surface/tool-surface.json`.
 
@@ -167,7 +167,7 @@ Comparison axes:
 
 | Axis | lci | Check the competitor | Notes |
 |---|---|---|---|
-| Analysis basis | tree-sitter AST facts + callee-name keyword tables, no dataflow, no types beyond receiver names | Infer/Frama-C: abstract interpretation; CodeQL: dataflow on a typed DB | lci is syntactic-heuristic by design (`docs/src/content/docs/error-handling-score.mdx:240`, "What the analysis will not claim") |
+| Analysis basis | tree-sitter AST facts + callee-name keyword tables, no dataflow, no types beyond receiver names | Infer/Frama-C: abstract interpretation; CodeQL: dataflow on a typed DB | lci is syntactic-heuristic by design (`site/src/content/docs/error-handling-score.mdx:240`, "What the analysis will not claim") |
 | Soundness direction | precision-first; pure claims meant to be trustworthy, impure list incomplete | Frama-C sound over-approximation; Infer aims for low FP | measure by sampling the `pure` list |
 | Interprocedural | fixpoint over caller edges, decay 0.95, floor 0.3, 100 iterations | Infer summaries; CodeQL global dataflow | lci resolution is name-based; dynamic-dispatch ref recall was ~20% on the battery corpus (memory) |
 | Languages | every tree-sitter grammar lci indexes (13+), one shared "generic" analyzer | Infer: C-family/Java; Frama-C: C; JetBrains: JVM | breadth vs depth |

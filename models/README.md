@@ -78,7 +78,7 @@ LCI_BIN=build/release/src/lci statewalk run models/statewalk/server-lifecycle.kd
 ## The public contract
 
 The driver may only use what a person or a client of lci can use. Every binding below goes
-through the CLI or the documented HTTP API over the root's socket (`docs/src/content/docs/http-socket-api.mdx`);
+through the CLI or the documented HTTP API over the root's socket (`site/src/content/docs/http-socket-api.mdx`);
 the socket address is the one `lci servers --json` reports.
 
 **Isolation.** The driver gives every lci process it starts a private `XDG_RUNTIME_DIR`, so its

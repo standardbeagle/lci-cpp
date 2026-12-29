@@ -48,7 +48,7 @@ Entry -> parse -> extract -> index:
 - `src/core/semantic_annotator.cpp` — `@lci:` comment metadata.
 - `cmake/TreeSitterGrammars.cmake` — 13 grammar pins (`declare_ts_grammar`), scanner kinds, TypeScript/TSX and PHP sub-grammar builders; core tree-sitter in `CMakeLists.txt:451`.
 - Tests: `tests/language_extraction_test.cpp` (45: one `LanguageExtractionTest.<Lang>` per language, `ScopeTypeResolution.*`, `IndexProfile.StageBreakdown` env-gated), `tests/unified_extractor_test.cpp` (47), `tests/language_map_test.cpp` (8, incl. `ParserAgreesWithTable`, `GitLanguageAgreesWithTable`), `tests/parser_pool_test.cpp` (13), `tests/svelte_extraction_test.cpp` (8), `tests/side_effect_extraction_test.cpp` (166), `tests/integration/real_project_languages_test.cpp` (7 receiver-type checks on real corpora: gson, serilog, ripgrep, guzzle, okhttp, sinatra, zls; skip without corpora), goldens `tests/integration/goldens/mcp/index_stats/basic.json`, `tests/integration/goldens/http/fileinfo.json`.
-- Docs: `README.md:169` Languages section, `docs/src/content/docs/index.mdx:45`, `docs/plans/2026-06-17-scope-type-resolution.md` (receiver-type design + status), `docs/plans/2026-08-17-ast-retention-ir-design.md` (parse-and-discard vs IR), `docs/reviews/2026-09-03-review.md` S8 (parser findings).
+- Docs: `README.md:169` Languages section, `site/src/content/docs/index.mdx:45`, `docs/plans/2026-06-17-scope-type-resolution.md` (receiver-type design + status), `docs/plans/2026-08-17-ast-retention-ir-design.md` (parse-and-discard vs IR), `docs/reviews/2026-09-03-review.md` S8 (parser findings).
 
 ## Per-language capability matrix
 
@@ -142,7 +142,7 @@ Build only what you run: `cmake --build build/release --parallel --target lci_te
 Comparable tools: universal-ctags (symbol extraction, 100+ languages, regex/parser mix), tree-sitter based matchers (ast-grep, semgrep), per-language LSP servers (gopls, pyright, rust-analyzer, clangd, jdtls, ...), Sourcegraph SCIP indexers (scip-go, scip-typescript, scip-python, scip-java, scip-clang, rust-analyzer SCIP), GitHub code navigation (tree-sitter tag queries + stack-graphs precise nav for a few languages), Serena MCP (LSP-backed).
 
 lci claims in this area:
-- "Tree-sitter parsing across 13 languages" (`README.md:4`, `:169-173`; `docs/src/content/docs/index.mdx:45-47`). Measure: `ParserTest.AllGrammarsLoad`, `LanguageExtractionTest.AllParsersCreate`, and `cmake/TreeSitterGrammars.cmake` pin list.
+- "Tree-sitter parsing across 13 languages" (`README.md:4`, `:169-173`; `site/src/content/docs/index.mdx:45-47`). Measure: `ParserTest.AllGrammarsLoad`, `LanguageExtractionTest.AllParsersCreate`, and `cmake/TreeSitterGrammars.cmake` pin list.
 - "Cross-file import resolution for Go, JavaScript, Python, Rust, C#, C/C++" (`README.md:171-173`). Measure: `import_resolver.cpp:22-31` family switch (code also covers PHP, Zig).
 - Receiver-type call resolution for all 13 languages (`docs/plans/2026-06-17-scope-type-resolution.md` Status). Measure: `ScopeTypeResolution.*` + `RealProjectLanguages.*`; precision numbers per corpus were not found in-repo beyond the pass/fail tests.
 - Parse cost share: "parse is ~58% of index CPU" (`include/lci/config.h:23`). Measure: `IndexProfile.StageBreakdown` with `LCI_PROFILE_DIR`; numbers in `docs/performance/` are suite timings, not per-language parse rates.

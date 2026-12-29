@@ -8,7 +8,7 @@ on:
     branches: [main]
     # Texts don't reach a test, but for the tool reference and the fixtures. Of .github/ only this file does; workflow
     # lint checks the others.
-    paths: &code ["**", "!**/*.md", "!docs/**", "!.gitignore", "!.github/**", "docs/TOOLS.md", "tests/**/*.md", ".github/workflows/quick.yml"]
+    paths: &code ["**", "!**/*.md", "!docs/**", "!site/**", "!.gitignore", "!.github/**", "docs/TOOLS.md", "tests/**/*.md", ".github/workflows/quick.yml"]
   pull_request:
     paths: *code
 
