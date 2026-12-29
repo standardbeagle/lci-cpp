@@ -98,6 +98,9 @@ TEST_P(IndexSizeSmoke, RssGrowthStaysUnderCeiling) {
                 static_cast<double>(indexed_bytes) / (1024.0 * 1024.0),
                 static_cast<double>(growth) / (1024.0 * 1024.0), ratio);
 
+    // No growth means that the baseline held memory which the run gave back,
+    // and every ceiling would pass.
+    EXPECT_GT(growth, 0) << "contaminated RSS baseline on " << sc.name;
     EXPECT_LE(growth, sc.max_growth_bytes)
         << "index RSS growth exceeded the smoke ceiling on " << sc.name
         << " — per-byte memory regression (26 GB incident class)";

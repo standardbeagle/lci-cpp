@@ -226,7 +226,9 @@ endif()
 # with default config and asserts RSS growth stays under a hard ceiling —
 # the 26 GB / crashed-host incident class. Pass-by-skip when the corpora
 # are not fetched (scripts/fetch-smoke-corpora.sh); local runs only, like
-# the real-project suites. RUN_SERIAL: RSS is a whole-process measurement.
+# the real-project suites. One ctest entry, and so one process, per corpus: in
+# one process each corpus's RSS baseline held what the one before had left.
+# RUN_SERIAL: each takes several GB.
 add_executable(lci_index_size_smoke
     soak/index_size_smoke_test.cpp
 )
@@ -241,11 +243,13 @@ target_link_libraries(lci_index_size_smoke PRIVATE
     lci_lib
     GTest::gtest_main
 )
-add_test(NAME lci_index_size_smoke COMMAND lci_index_size_smoke)
-set_tests_properties(lci_index_size_smoke PROPERTIES
-    LABELS "soak"
-    TIMEOUT 3600
-    RUN_SERIAL TRUE)
+gtest_discover_tests(lci_index_size_smoke
+    DISCOVERY_TIMEOUT ${LCI_TEST_DISCOVERY_TIMEOUT}
+    PROPERTIES
+        LABELS "soak"
+        TIMEOUT 3600
+        RUN_SERIAL TRUE
+)
 
 # The integration + real-project suites and the parity runner spawn child
 # processes via fork/exec (tests/parity/runner/modes/*.cpp, child_guard.h) and
