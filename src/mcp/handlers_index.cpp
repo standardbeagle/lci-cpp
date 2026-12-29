@@ -11,6 +11,7 @@
 #include <lci/core/reference_tracker.h>
 #include <lci/git/analyzer.h>
 #include <lci/git/provider.h>
+#include <lci/git/request.h>
 #include <lci/git/types.h>
 #include <lci/indexing/master_index.h>
 #include <lci/language_map.h>
@@ -362,54 +363,30 @@ ToolResult handle_debug_info(const nlohmann::json& params,
 
 ToolResult handle_git_analysis(const nlohmann::json& params,
                                MasterIndex& indexer) {
-    // Validate input before doing any work. Scope (default 'staged') matches
-    // the CLI/HTTP surface; mirrors IndexServer::handle_git_analyze.
-    git::AnalysisParams ga = git::AnalysisParams::defaults();
-    auto scope = params.value("scope", std::string("staged"));
-    if (auto parsed = git::parse_analysis_scope(scope)) {
-        ga.scope = *parsed;
-    } else {
-        return make_error_response("git_analysis", "invalid scope: " + scope);
-    }
+    // Validate input before doing any work.
+    git::AnalysisParams ga;
+    std::string error;
+    if (!git::parse_analysis_request(params, ga, error))
+        return make_error_response("git_analysis", error);
 
     const std::string& root = indexer.config().project.root;
     git::Provider provider;
-    if (!git::Provider::create(root, provider)) {
+    const git::RepositoryCheck repo = git::open_repository(root, provider);
+    if (!repo.available) {
         // Absent precondition, not a tool error: an isError result reads as a
         // code failure to agent callers. Answer with an explicit
         // not-applicable payload instead — and never fake report data.
         nlohmann::json na;
         na["operation"] = "git_analysis";
         na["available"] = false;
-        na["reason"] =
-            "not a git repository: " + (root.empty() ? "<no root>" : root);
-        na["hint"] = "git_analysis needs a git checkout at the project root";
-        return make_json_response(na);
-    }
-    // create() resolves upward: an untracked project root nested in some
-    // OUTER repo (gitignored corpora, playgrounds) would silently analyze
-    // that repo and report a truthful-looking "no changes" about code the
-    // root has no files in. A tracked subdir is a legitimate monorepo
-    // checkout and stays analyzable.
-    if (provider.repo_root() != root && !provider.tracks_any(root)) {
-        nlohmann::json na;
-        na["operation"] = "git_analysis";
-        na["available"] = false;
-        na["reason"] = "project root is untracked in the enclosing git "
-                       "repository at " +
-                       provider.repo_root();
+        na["reason"] = repo.reason;
         na["hint"] =
-            "git_analysis would describe the enclosing repository, not this "
-            "project; init a repository at the project root to analyze it";
+            repo.nested
+                ? "git_analysis would describe the enclosing repository, not "
+                  "this project; init a repository at the project root to "
+                  "analyze it"
+                : "git_analysis needs a git checkout at the project root";
         return make_json_response(na);
-    }
-
-    ga.base_ref = params.value("base_ref", std::string());
-    ga.target_ref = params.value("target_ref", std::string());
-    ga.similarity_threshold = params.value("similarity_threshold", 0.8);
-    ga.max_findings = params.value("max_findings", 20);
-    if (params.contains("focus") && params["focus"].is_array()) {
-        ga.focus = params["focus"].get<std::vector<std::string>>();
     }
 
     git::Analyzer analyzer(provider, indexer);

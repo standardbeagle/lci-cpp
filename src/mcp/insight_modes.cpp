@@ -21,6 +21,7 @@
 #include <lci/git/analyzer.h>
 #include <lci/git/frequency_analyzer.h>
 #include <lci/git/provider.h>
+#include <lci/git/request.h>
 #include <lci/indexing/master_index.h>
 
 namespace lci {
@@ -387,46 +388,31 @@ ToolResult build_git_report(const InsightContext& ctx,
     // non-git project root is an absent precondition, not a tool error:
     // answer with an explicit available=false block (isError would read as
     // a code failure to agent callers) — still no fake zeros.
+    git::AnalysisParams ga;
+    git::ChangeFrequencyParams fp;
+    std::string error;
+    if (mode == "git_analyze" ? !git::parse_analysis_request(params, ga, error)
+                              : !git::parse_hotspots_request(params, fp, error))
+        return make_error_response("code_insight", error);
+
     git::Provider provider;
-    if (!git::Provider::create(project_root, provider)) {
+    const git::RepositoryCheck repo =
+        git::open_repository(project_root, provider);
+    if (!repo.available) {
         emit_lcf_header(out, mode, 1, 0);  // placeholder: finalize_lcf rewrites tokens= from the body
         out << "== GIT ==\n"
             << "available=false\n"
-            << "reason=not a git repository: "
-            << (project_root.empty() ? "<no root>" : project_root) << "\n"
-            << "hint=git_analyze/git_hotspots need a git checkout; other "
-               "modes work\n";
-        return ToolResult{finalize_lcf(out), false};
-    }
-    // Untracked root nested in an outer repo: analyzing would describe
-    // THAT repo, not this project (see handle_git_analysis for the same
-    // gate). Tracked monorepo subdirs pass.
-    if (provider.repo_root() != project_root &&
-        !provider.tracks_any(project_root)) {
-        emit_lcf_header(out, mode, 1, 0);  // placeholder: finalize_lcf rewrites tokens= from the body
-        out << "== GIT ==\n"
-            << "available=false\n"
-            << "reason=project root is untracked in the enclosing git "
-               "repository at "
-            << provider.repo_root() << "\n"
-            << "hint=init a repository at the project root to analyze it; "
-               "other modes work\n";
+            << "reason=" << repo.reason << "\n"
+            << "hint="
+            << (repo.nested ? "init a repository at the project root to "
+                              "analyze it; other modes work"
+                            : "git_analyze/git_hotspots need a git checkout; "
+                              "other modes work")
+            << "\n";
         return ToolResult{finalize_lcf(out), false};
     }
 
     if (mode == "git_analyze") {
-        git::AnalysisParams ga = git::AnalysisParams::defaults();
-        auto scope = params.value("scope", std::string("staged"));
-        if (auto parsed = git::parse_analysis_scope(scope))
-            ga.scope = *parsed;
-        else
-            return make_error_response(
-                "code_insight",
-                "invalid git_analyze scope '" + scope +
-                    "', must be staged, wip, commit, or range");
-        ga.base_ref = params.value("base_ref", std::string());
-        ga.target_ref = params.value("target_ref", std::string());
-
         git::Analyzer analyzer(provider, indexer);
         git::AnalysisReport report;
         if (!analyzer.analyze(ga, report)) {
@@ -434,7 +420,7 @@ ToolResult build_git_report(const InsightContext& ctx,
             // HEAD~1 in a shallow single-commit clone) hid the cause
             // entirely.
             std::string detail = "git change analysis failed (scope=" +
-                                 scope;
+                                 std::string(to_string(ga.scope));
             if (!ga.base_ref.empty())
                 detail += " base_ref=" + ga.base_ref;
             if (!ga.target_ref.empty())
@@ -446,9 +432,6 @@ ToolResult build_git_report(const InsightContext& ctx,
         emit_lcf_header(out, mode, 1, 0);  // placeholder: finalize_lcf rewrites tokens= from the body
         emit_git_changes(out, report, project_root, ctx.cap);
     } else {  // git_hotspots
-        git::ChangeFrequencyParams fp = git::ChangeFrequencyParams::defaults();
-        fp.time_window = params.value("time_window", std::string("30d"));
-        fp.file_pattern = params.value("file_pattern", std::string());
         fp.path_scope = git::RepoPathMapper(std::string(project_root),
                                             provider.repo_root())
                             .repo_prefix();

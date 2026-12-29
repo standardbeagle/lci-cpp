@@ -1940,6 +1940,22 @@ TEST_F(ServerTest, GitAnalyzeReportsUnavailableOnNonGitRoot) {
               std::string::npos);
 }
 
+// The endpoint took every value it did not know as the default.
+TEST_F(ServerTest, GitAnalyzeRefusesWhatItCannotHonour) {
+    for (const nlohmann::json& bad :
+         {nlohmann::json{{"scope", "staged"}, {"focus", {"style"}}},
+          nlohmann::json{{"scope", "staged"}, {"base_ref", "main"}},
+          nlohmann::json{{"scope", "range"}},
+          nlohmann::json{{"scope", "staged"}, {"max_findings", 0}},
+          nlohmann::json{{"scope", "staged"}, {"similarity_threshold", 2}},
+          nlohmann::json::object()}) {
+        auto cli = make_client();
+        auto res = cli.Post("/git-analyze", bad.dump(), "application/json");
+        ASSERT_TRUE(res) << bad.dump();
+        EXPECT_EQ(res->status, 400) << bad.dump();
+    }
+}
+
 TEST_F(ServerTest, ShutdownEndpoint) {
     auto j = post("/shutdown");
     EXPECT_TRUE(j["success"].get<bool>());

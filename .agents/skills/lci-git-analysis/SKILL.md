@@ -16,15 +16,16 @@ Analyzes a git change set (staged, working tree, one commit, or a range) against
 | MCP `code_insight mode=git_analyze` | `build_git_report` in `src/mcp/insight_modes.cpp`; schema in `src/mcp/handlers_analysis.cpp` | Same `git::Analyzer`, rendered as LCF `== GIT CHANGES ==` via `emit_git_changes` (`src/mcp/insight_sections.cpp:354`). Fixed defaults (threshold 0.8, max 20, all focus). |
 | MCP `code_insight mode=git_hotspots` | `build_git_report` in `src/mcp/insight_modes.cpp`, `src/mcp/insight_sections.cpp:441` `emit_git_hotspots` | Only production surface of `git::FrequencyAnalyzer`. Params `time_window` (7d/30d/90d/1y, default 30d), `file_pattern`. Appends `== RISK MATRIX ==` (churn x max complexity, CodeScene-style quadrants) computed inline in `insight_modes.cpp`. |
 | MCP `code_insight mode=detailed analysis=impact` | `build_impact_report` in `src/mcp/insight_detailed.cpp` | Blast radius: `Provider::get_changed_scope` hunks x symbol spans, then transitive callers. Default scope `wip`. |
-| HTTP `POST /git-analyze` | route `src/server/server.cpp:1217`; handler `IndexServer::handle_git_analyze` `src/server/server_endpoints.cpp:590` | Body `{scope (required), base_ref, target_ref, similarity_threshold, max_findings, focus[]}`; 400 on bad scope; 200 `{available:false}` on non-git root; `{"report": ...}` otherwise. Client wrapper `Client::git_analyze` `src/server/client.cpp:311`, request struct `include/lci/server/server.h:163`. |
+| HTTP `POST /git-analyze` | route `src/server/server.cpp:1217`; handler `IndexServer::handle_git_analyze` `src/server/server_endpoints.cpp:590` | Body `{scope (required), base_ref, target_ref, similarity_threshold, max_findings, focus[]}`; 400 on a missing `scope` or any value the request cannot honour; 200 `{available:false}` on non-git root; `{"report": ...}` otherwise. Client wrapper `Client::git_analyze` `src/server/client.cpp:311`, request struct `include/lci/server/server.h:163`. |
 | MCP `info` listing | `src/mcp/handlers_core.cpp:175` | One-line entry only. |
 
 ## Code map
 
 Entry -> core -> storage. `lci def <name> -r .` resolves every symbol named here.
 
-- `src/cli/commands_query.cpp` — `run_git_analyze`: validates scope, loads config, ensures server, calls `/git-analyze`, prints text or JSON.
-- `src/mcp/handlers_index.cpp` — `handle_git_analysis`: scope validation, `Provider::create`, `tracks_any` gate (untracked root nested in an outer repo is refused), runs `Analyzer`, emits JSON.
+- `src/cli/commands_query.cpp` — `run_git_analyze`: validates the request, loads config, ensures server, calls `/git-analyze`, prints text or JSON.
+- `include/lci/git/request.h`, `src/git/request.cpp` — the one request definition for every surface: `parse_change_scope`, `parse_analysis_request`, `parse_hotspots_request`, and `open_repository` (the non-git and untracked-nested-root gate). Add a parameter or a gate here, not in a surface.
+- `src/mcp/handlers_index.cpp` — `handle_git_analysis`: `parse_analysis_request`, `open_repository`, runs `Analyzer`, emits JSON.
 - `src/mcp/insight_modes.cpp` `build_git_report` (`git_analyze`, `git_hotspots` + RISK MATRIX) and `src/mcp/insight_detailed.cpp` `build_impact_report`.
 - `src/mcp/insight_sections.cpp` — `emit_git_changes`, `emit_git_hotspots` (LCF renderers); `include/lci/mcp/insight_sections.h:133`.
 - `src/server/server_endpoints.cpp` — `IndexServer::handle_git_analyze` (HTTP).

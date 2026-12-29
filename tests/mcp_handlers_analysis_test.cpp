@@ -801,6 +801,20 @@ TEST_F(CodeInsightTest, MaxResultsCapsOverviewEntryPoints) {
         << one.text;
 }
 
+TEST_F(CodeInsightTest, GitModesRefuseValuesTheyCannotHonour) {
+    nlohmann::json hotspots = {{"mode", "git_hotspots"}, {"time_window", "2w"}};
+    auto window = handle_code_insight(hotspots, *engine_, *indexer_);
+    EXPECT_TRUE(window.is_error) << window.text;
+    EXPECT_NE(window.text.find("invalid time_window '2w'"), std::string::npos)
+        << window.text;
+
+    nlohmann::json staged = {{"mode", "git_analyze"}, {"base_ref", "main"}};
+    auto refs = handle_code_insight(staged, *engine_, *indexer_);
+    EXPECT_TRUE(refs.is_error) << refs.text;
+    EXPECT_NE(refs.text.find("takes no base_ref"), std::string::npos)
+        << refs.text;
+}
+
 TEST_F(CodeInsightTest, OverviewModeProducesResponse) {
     nlohmann::json params;
     params["mode"] = "overview";

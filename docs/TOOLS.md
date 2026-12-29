@@ -689,9 +689,9 @@ session-startup workhorse.
 | `threshold` | number | 0.9 | `analysis=clones`: structural similarity threshold, 0-1. |
 | `target` | string | (empty) | `analysis=annotate`: which annotation dimension — `all`, `entry`, `domain`, `hotpath`, `deadcode`. |
 | `flow` | boolean | false | `analysis=deadcode`: emit the `@lci:` annotation worklist (elements needing a used/dead decision) instead of the candidate lists. |
-| `scope` | string | `staged` | For `git_analyze`: `staged`, `wip`, `commit`, `range`. |
-| `base_ref` / `target_ref` | string | (empty) | For `git_analyze` range. |
-| `time_window` | string | `30d` | For `git_hotspots`: `7d`/`30d`/`90d`/`1y`. |
+| `scope` | string | `staged` (`impact`: `wip`) | For `git_analyze` and `analysis=impact`: `staged`, `wip`, `commit`, `range`. |
+| `base_ref` / `target_ref` | string | (empty) | For `scope=commit` (`base_ref` only) and `scope=range` (`base_ref` required, `target_ref` defaults to `HEAD`). Refused with `staged` and `wip`. |
+| `time_window` | string | `30d` | For `git_hotspots`: `7d`/`30d`/`90d`/`1y` (also `week`, `month`, `quarter`, `year`, `365d`). Anything else is an error. |
 | `file_pattern` | string | (empty) | For `git_hotspots`: glob filter. |
 | `max_results` | integer | per list | Integer 1-10000; anything else is an error, not a clamp. At most this many rows in every result list of every mode. Omitted, each list keeps its own default length. A list the analysis itself bounds (smells, vocabulary) can only get shorter. |
 
@@ -760,7 +760,7 @@ project root and runs `git::Analyzer`. Emits the canonical report shape
 | Param | Type | Default | Description |
 |-------|------|---------|-------------|
 | `scope` | string | `staged` | `staged`, `wip` (all uncommitted), `commit`, `range`. |
-| `base_ref` | string | (empty) | Base ref for `commit`/`range` (e.g. `HEAD~1`, `main`). |
+| `base_ref` | string | (empty) | Base ref for `commit`/`range` (e.g. `HEAD~1`, `main`). Required for `range`; refused with `staged` and `wip`. |
 | `target_ref` | string | (empty) | Target ref for `range` (defaults to HEAD). |
 | `focus` | array | `duplicates`, `naming`, `metrics` | These three, or `words`: the changed names against the project's dictionary, with the findings of [`dict`](#dict). |
 | `similarity_threshold` | number | 0.8 | Duplicate-detection threshold (0–1). |
@@ -834,4 +834,4 @@ File paths are normalized relative to the project root.
 instead of an error (the HTTP `/git-analyze` endpoint answers the same shape
 with status 200).
 
-**Errors**: invalid `scope`; `git analyze failed`.
+**Errors**: a value the request cannot honour (unknown `scope` or `focus`, `similarity_threshold` outside 0–1, `max_findings` below 1, a ref on a scope that takes none, `range` without `base_ref`), with the accepted set in the message; `git analyze failed`. `code_insight`, `/git-analyze` and `lci git-analyze` refuse the same values.

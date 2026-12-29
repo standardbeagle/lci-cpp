@@ -2,7 +2,7 @@
   "result": {
     "content": [
       {
-        "text": "{\"error\":\"invalid scope: bogus\",\"operation\":\"git_analysis\",\"success\":false}",
+        "text": "{\"error\":\"invalid scope 'bogus', must be staged, wip, commit, or range\",\"operation\":\"git_analysis\",\"success\":false}",
         "type": "text"
       }
     ],

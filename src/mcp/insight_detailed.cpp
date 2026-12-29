@@ -16,6 +16,7 @@
 #include <lci/core/semantic_annotator.h>
 #include <lci/git/analyzer.h>
 #include <lci/git/provider.h>
+#include <lci/git/request.h>
 #include <lci/indexing/master_index.h>
 #include <lci/language_map.h>
 #include <lci/mcp/handlers_analysis.h>
@@ -84,6 +85,10 @@ ToolResult build_impact_report(const InsightContext& ctx) {
     // spans overlap the change, plus everything that TRANSITIVELY
     // calls them. scope: wip (default, uncommitted working tree),
     // staged, commit, range — same vocabulary as git_analyze.
+    git::AnalysisParams ga = git::AnalysisParams::defaults();
+    std::string error;
+    if (!git::parse_change_scope(params, git::AnalysisScope::WIP, ga, error))
+        return make_error_response("code_insight", error);
     git::Provider provider;
     auto lcf_unavail = [&](const std::string& reason,
                            const std::string& hint) {
@@ -93,32 +98,18 @@ ToolResult build_impact_report(const InsightContext& ctx) {
             << "\nhint=" << hint << "\n";
         return ToolResult{finalize_lcf(out), false};
     };
-    if (!git::Provider::create(project_root, provider)) {
-        return lcf_unavail(
-            "not a git repository: " + std::string(project_root),
-            "impact reads the change set from git");
+    const git::RepositoryCheck repo =
+        git::open_repository(project_root, provider);
+    if (!repo.available) {
+        return lcf_unavail(repo.reason,
+                           repo.nested
+                               ? "init a repository at the project root"
+                               : "impact reads the change set from git");
     }
-    if (provider.repo_root() != project_root &&
-        !provider.tracks_any(project_root)) {
-        return lcf_unavail(
-            "project root is untracked in the enclosing git "
-            "repository at " + provider.repo_root(),
-            "init a repository at the project root");
-    }
-    git::AnalysisParams ga = git::AnalysisParams::defaults();
-    auto scope_str = params.value("scope", std::string("wip"));
-    if (auto parsed = git::parse_analysis_scope(scope_str))
-        ga.scope = *parsed;
-    else
-        return make_error_response(
-            "code_insight",
-            "invalid impact scope '" + scope_str +
-                "', must be wip, staged, commit, or range");
-    ga.base_ref = params.value("base_ref", std::string());
-    ga.target_ref = params.value("target_ref", std::string());
     ScopeSet changed;
     if (!provider.get_changed_scope(ga, changed)) {
-        return lcf_unavail("git diff failed for scope=" + scope_str,
+        return lcf_unavail("git diff failed for scope=" +
+                               std::string(to_string(ga.scope)),
                            "check base_ref/target_ref");
     }
 
@@ -205,7 +196,7 @@ ToolResult build_impact_report(const InsightContext& ctx) {
     out << "LCF/1.0\nmode=detailed\nattributes=" << scope.label
         << "\nsub=impact\ntier=2\ntokens=100\n---\n";
     out << "== IMPACT ==\n"
-        << "scope=" << scope_str << " changed_symbols="
+        << "scope=" << to_string(ga.scope) << " changed_symbols="
         << seeds.size() << " affected_symbols=" << affected.size()
         << " affected_files=" << affected_files.size()
         << " entry_points_affected=" << entries_hit
