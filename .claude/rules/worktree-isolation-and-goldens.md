@@ -4,6 +4,8 @@ paths:
   - "include/**"
   - "tests/**"
   - "benchmarks/**"
+  - "docs/plans/**"
+  - "docs/reviews/**"
 ---
 
 # Worktree Isolation, Scope Gates, and Golden Portability

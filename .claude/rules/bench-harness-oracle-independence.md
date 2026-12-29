@@ -4,6 +4,8 @@ paths:
   - "scripts/**"
   - "tests/benchmarks/**"
   - "docs/benchmarks/**"
+  - "src/cli/grep_filters.cpp"
+  - "src/git/**"
 ---
 
 # Bench-Harness Oracle Independence
