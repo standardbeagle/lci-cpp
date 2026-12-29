@@ -82,62 +82,6 @@ void UnifiedExtractor::process_php_type_relationships(
 }
 
 // ---------------------------------------------------------------------------
-// JavaScript/TypeScript type relationships
-// ---------------------------------------------------------------------------
-
-void UnifiedExtractor::process_js_type_relationships(
-    TSNode node, std::string_view node_type) {
-    if (node_type != "class_declaration" &&
-        node_type != "class_definition") {
-        return;
-    }
-
-    // Look for extends clause
-    uint32_t count = ts_node_child_count(node);
-    for (uint32_t i = 0; i < count; ++i) {
-        TSNode child = ts_node_child(node, i);
-        std::string_view ct = get_node_type(child);
-        if (ct == "class_heritage") {
-            // TypeScript: class_heritage contains extends_clause
-            uint32_t hcount = ts_node_child_count(child);
-            for (uint32_t j = 0; j < hcount; ++j) {
-                TSNode hchild = ts_node_child(child, j);
-                std::string_view ht = get_node_type(hchild);
-                if (ht == "identifier" || ht == "member_expression") {
-                    references_.push_back(create_reference(
-                        hchild, ReferenceType::Extends, RefStrength::Tight));
-                    continue;
-                }
-                if (ht == "extends_clause" || ht == "implements_clause") {
-                    ReferenceType rt = (ht == "extends_clause")
-                                           ? ReferenceType::Extends
-                                           : ReferenceType::Implements;
-                    // Extract type names from the clause
-                    uint32_t ec = ts_node_child_count(hchild);
-                    for (uint32_t k = 0; k < ec; ++k) {
-                        TSNode type_node = ts_node_child(hchild, k);
-                        std::string_view tt = get_node_type(type_node);
-                        if (tt == "identifier" || tt == "type_identifier" ||
-                            tt == "member_expression") {
-                            references_.push_back(create_reference(
-                                type_node, rt, RefStrength::Tight));
-                        }
-                    }
-                }
-            }
-        }
-        // Simple extends for JavaScript
-        if (ct == "identifier" && i > 0) {
-            TSNode prev = ts_node_child(node, i - 1);
-            if (!ts_node_is_null(prev) && get_node_type(prev) == "extends") {
-                references_.push_back(create_reference(
-                    child, ReferenceType::Extends, RefStrength::Tight));
-            }
-        }
-    }
-}
-
-// ---------------------------------------------------------------------------
 // Python type relationships
 // ---------------------------------------------------------------------------
 

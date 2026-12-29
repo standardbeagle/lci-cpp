@@ -372,22 +372,6 @@ void UnifiedExtractor::extract_rust_method(TSNode node) {
         sym->declaration_only = true;
 }
 
-void UnifiedExtractor::extract_arrow_function_dual(TSNode func_node,
-                                                   TSNode decl_node) {
-    TSNode name_node = field(decl_node, "name");
-    if (ts_node_is_null(name_node)) return;
-    const std::string_view name = node_text(name_node);
-    if (name.empty()) return;
-
-    const TSPoint start = ts_node_start_point(decl_node);
-    const TSPoint end = ts_node_end_point(func_node);
-    add_block(name, BlockType::Function, start, end);
-    add_symbol(name, SymbolType::Function, start, end).parameter_count =
-        count_parameter_names(func_node);
-    // The name is a variable as well.
-    add_symbol(name, SymbolType::Variable, start, end);
-}
-
 void UnifiedExtractor::extract_class(TSNode node) {
     TSNode name_node = field(node, "name");
     // Kotlin class_declaration is fieldless: the name is a type_identifier child.
@@ -677,19 +661,6 @@ void UnifiedExtractor::extract_ruby_attr_accessor(TSNode node) {
     }
 }
 
-void UnifiedExtractor::extract_constructor(TSNode node) {
-    const TSPoint start = declaration_start(node);
-    const TSPoint end = ts_node_end_point(node);
-    add_block("constructor", BlockType::Constructor, start, end);
-    add_symbol("constructor", SymbolType::Constructor, start, end);
-}
-
-void UnifiedExtractor::extract_property(TSNode node) {
-    TSNode name_node = field(node, "name");
-    if (ts_node_is_null(name_node)) name_node = field(node, "property");
-    add_declaration(node, name_node, SymbolType::Property);
-}
-
 void UnifiedExtractor::extract_cpp_fields(TSNode node) {
     const uint32_t count = ts_node_child_count(node);
     for (uint32_t i = 0; i < count; ++i) {
@@ -738,33 +709,6 @@ void UnifiedExtractor::extract_field(TSNode node) {
     if (name.empty()) return;
     add_symbol(name, SymbolType::Field, declaration_start(node),
                ts_node_end_point(node));
-}
-
-bool UnifiedExtractor::is_arrow_function_declarator(TSNode node) {
-    TSNode value = ts_node_child_by_field_name(
-        node, "value", static_cast<uint32_t>(std::strlen("value")));
-    if (ts_node_is_null(value)) return false;
-    std::string_view vt = get_node_type(value);
-    return vt == "arrow_function" || vt == "function_expression" ||
-           vt == "generator_function";
-}
-
-// ---------------------------------------------------------------------------
-// Import extraction
-// ---------------------------------------------------------------------------
-
-void UnifiedExtractor::extract_js_import(TSNode node) {
-    TSNode source = ts_node_child_by_field_name(
-        node, "source", static_cast<uint32_t>(std::strlen("source")));
-    if (ts_node_is_null(source)) return;
-
-    std::string_view path = node_text(source);
-    // Remove surrounding quotes
-    if (path.size() >= 2 &&
-        (path.front() == '"' || path.front() == '\'')) {
-        path = path.substr(1, path.size() - 2);
-    }
-    add_import(path, node);
 }
 
 // ---------------------------------------------------------------------------
