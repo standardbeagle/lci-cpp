@@ -51,7 +51,7 @@ declare_ts_grammar(java
     94703d5a6bed02b98e438d7cad1136c01a60ba2c) # v0.23.5
 declare_ts_grammar(c-sharp
     https://github.com/tree-sitter/tree-sitter-c-sharp
-    362a8a41b265056592a0c3771664a21d23a71392) # v0.23.1
+    2b2076193c02d13efb507ecbbce4d9a8eeae1ed7) # v0.23.1 and types without a body; later ones need a newer tree-sitter
 declare_ts_grammar(php
     https://github.com/tree-sitter/tree-sitter-php
     43aad2b9a98aa8e603ea0cf5bb630728a5591ad8) # v0.23.11

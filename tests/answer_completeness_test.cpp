@@ -1035,6 +1035,22 @@ TEST_F(AnswerCompletenessTest, BrowseSaysWhatTheParserCouldNotRead) {
     EXPECT_FALSE(browse({{"file", "d.svelte"}}).contains("unread_parts"));
 }
 
+TEST_F(AnswerCompletenessTest, AFunctionCutByIfIsFoundWithItsCallers) {
+    write("Map.cs",
+          "class Map\n{\n    public void Find(\n#if SPAN\n"
+          "        ReadOnlySpan<char> name,\n#else\n        string name,\n"
+          "#endif\n        int level)\n    {\n        Check(level);\n    }\n"
+          "    void Check(int level) { }\n}\n");
+    index();
+    const auto map = browse({{"file", "Map.cs"}});
+    for (const char* name : {"Map", "Find", "Check"}) {
+        EXPECT_TRUE(names(map).contains(name)) << name;
+    }
+    // The other branch has no symbols: the answer still says so.
+    EXPECT_TRUE(map.contains("unread_parts"));
+    EXPECT_EQ(callees("Find"), (Names{"Map.cs:Check"}));
+}
+
 TEST_F(AnswerCompletenessTest, ATypeOfAnotherHasItsOwnName) {
     write("a.go", "package a\n\ntype Key string\n\ntype Keys []Key\n");
     write("a.h",

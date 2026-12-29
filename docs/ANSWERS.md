@@ -64,12 +64,12 @@ The functions and types of every file, not only of the sample, against `lci brow
 
 | | Functions listed | Types listed | Missing without a word |
 |---|---|---|---|
-| C# | 4347 of 4359 | 922 of 928 | 1 |
+| C# | 4357 of 4359 | 928 of 928 | 1 |
 | TypeScript | 62 of 67 | 16 of 16 | 5 |
 | Svelte | 136 of 140 | - | 4 |
 | Go | 3118 of 3123 | 388 of 388 | 0 |
 | Python | 813 of 813 | 70 of 70 | 0 |
-| C++ | 1241 of 1246 | 316 of 316 | 0 |
+| C++ | 1244 of 1246 | 316 of 316 | 0 |
 
 "Without a word" counts the missing ones in files where `browse` gives no `unread_parts`,
 `symbols_unknown` or `declarations_without_body`.
@@ -80,7 +80,7 @@ The functions and types of every file, not only of the sample, against `lci brow
 |---|---|---|
 | Functions and values held as members of an object literal (`{onDownloadProgress: () => ...}`), and Python's `self.x`, have no symbol, and nothing says so | `browse`, `symbols`, `def`, `inspect`, `get_context` | 01max3zw9pwkdz1q8rpk505fbv |
 | The use counts of `inspect` go by name: overloads and members of the same name are counted together (`Write` 24 for 6). A parameter that is called goes to a project function of its name | `inspect`, `callers`, `tree` | 01max3zwnzkm3qjc2nfr8nycm9 |
-| A declaration that `#if` cuts in two, and sometimes the class around it, has no symbol. `browse` says so; `def`, `refs` and `callers` do not | all by name | 01max926j9v04tm8weyqyyx32d |
+| Two functions of ninja's `graph.cc` have no symbol; one holds a macro that stands for an `if` (`IF_FIRSTRUN (...) {`). `browse` says so; `def`, `refs` and `callers` do not | all by name | 01mb1bn4ccqyw4r5anjf8gzy28 |
 
 The other differences are not faults of lci, or are not decided:
 

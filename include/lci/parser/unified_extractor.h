@@ -150,6 +150,9 @@ class UnifiedExtractor {
     // Core visitor that extracts all data types in a single pass.
     void visit_node(TSNode node);
 
+    /// Forgets what was found outside of the lines marked in `lines`.
+    void keep_only(const std::vector<bool>& lines);
+
     // Node type caching to reduce tree-sitter API calls.
     // Returns cached type or queries and caches it.
     std::string_view get_node_type(TSNode node);

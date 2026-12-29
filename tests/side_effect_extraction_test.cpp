@@ -19,9 +19,11 @@
 #include <lci/analysis/error_handling_analyzer.h>
 #include <tree_sitter/api.h>
 
+#include <algorithm>
 #include <map>
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace lci {
 namespace {
@@ -1763,6 +1765,43 @@ TEST_F(SideEffectExtraction, KotlinIgnorePrefixedFunctionAbsorbsByContract) {
 // teardown masks the original failure or crashes the finalizer. serilog's
 // sinks catch-log-continue in Dispose on purpose. Reported, but capped at
 // low: the swallow is the documented behavior of the method.
+
+// After serilog's ILogger: the tree of the whole text has a method ForContext on
+// line 5. The misreading depends on the length of the names.
+TEST_F(SideEffectExtraction, CSharpMethodCutByIfLeavesNoMisreadRecord) {
+    analyze(Language::CSharp, ".cs",
+            "public interface ILogger\n"
+            "{\n"
+            "    ILogger ForContext(string propertyName, object? value, bool destructureObjects = false)\n"
+            "#if FEATURE_DEFAULT_INTERFACE\n"
+            "        => new LoggerConfiguration()\n"
+            "            .WriteTo.Logger(this)\n"
+            "            .ForContext(propertyName, value, destructureObjects)\n"
+            "#endif\n"
+            "    ;\n"
+            "    ILogger ForContext(Type source)\n"
+            "    {\n"
+            "    }\n"
+            "    void Write(LogEventLevel level, string messageTemplate)\n"
+            "    {\n"
+            "        {\n"
+            "        }\n"
+            "    }\n"
+            "    void Write<T>(LogEventLevel level, string messageTemplate, T propertyValue)\n"
+            "    {\n"
+            "        {\n"
+            "        }\n"
+            "    }\n"
+            "    void Error<T>(string messageTemplate, T propertyValue)\n"
+            "    ;\n"
+            "}\n",
+            "ForContext");
+    std::vector<int> lines;
+    for (const auto& [key, record] : analyzer_->results())
+        lines.push_back(record.start_line);
+    std::sort(lines.begin(), lines.end());
+    EXPECT_EQ(lines, (std::vector<int>{3, 10, 13, 18, 23}));
+}
 
 TEST_F(SideEffectExtraction, CSharpDisposeSwallowIsCappedAtLow) {
     const auto* info = analyze(Language::CSharp, ".cs",
