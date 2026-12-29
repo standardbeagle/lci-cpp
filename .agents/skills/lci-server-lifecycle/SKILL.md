@@ -24,7 +24,7 @@ Every `lci` command needing an index talks to a per-user, per-project-root index
 | Listener caps | `src/server/server.cpp:1128-1156` | 16 MiB body, 30 s read/write timeouts, keep-alive 64 requests, pool = max(hw threads, 64) workers, queue cap `kMaxQueuedRequests = 32` (`include/lci/server/server.h:306`). |
 | Client API | `class Client` `include/lci/server/client.h:20`; `src/server/client.cpp` | `is_server_running`, `ping`, `get_status`, `get_stats`, `shutdown(force)`, `reindex`, `wait_for_ready` (`:256`, stall-aware), `mcp_dispatch` (`:409`), `set_timeout`. |
 | Config `server { }` block | `apply_server` `src/config/config.cpp:309`; `struct ServerConfig` `include/lci/config.h:62` | Keys `idle_timeout_sec`, `max_instances`, `max_rss_mb`. |
-| Docs | `docs/src/content/docs/http-socket-api.mdx` (Transport `:12`, Endpoints `:27`, Lifecycle `:67`); `README.md:130` "Server lifecycle" | See drift notes under traps. |
+| Docs | `site/src/content/docs/http-socket-api.mdx` (Transport `:12`, Endpoints `:27`, Lifecycle `:67`); `README.md:130` "Server lifecycle" | See drift notes under traps. |
 
 ## Worktrees share a process
 

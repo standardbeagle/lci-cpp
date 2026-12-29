@@ -298,6 +298,6 @@ exposure.
 ## The other routes
 
 The full route list and the older routes' shapes are in
-`docs/src/content/docs/http-socket-api.mdx`. Those routes are stable, but
+`site/src/content/docs/http-socket-api.mdx`. Those routes are stable, but
 their reply shapes are not covered by this document's compatibility promise.
 `/summary` and `/modules` are the routes for clients.
