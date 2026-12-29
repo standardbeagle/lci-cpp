@@ -101,6 +101,9 @@ struct GraphSignals {
     std::vector<LayerViolation> layer_violations;  // upward calls, may be empty
     double modularity{};
     int community_count{};
+    // How many there are: the lists above hold no more than a report prints.
+    size_t cycle_count{};
+    size_t layer_violation_count{};
 };
 
 
@@ -171,12 +174,8 @@ GraphSignals compute_graph_signals(const MasterIndex& indexer,
                                    const GraphPropagator* propagator,
                                    ListCap cap = {});
 void emit_load_bearing(std::ostringstream& out, const GraphSignals& sig);
-void emit_cycles(std::ostringstream& out,
-                 const std::vector<CycleGroup>& cycles,
-                 const std::vector<std::pair<std::string, std::string>>&
-                     recursion);
-void emit_layer_violations(std::ostringstream& out,
-                           const std::vector<LayerViolation>& v);
+void emit_cycles(std::ostringstream& out, const GraphSignals& sig);
+void emit_layer_violations(std::ostringstream& out, const GraphSignals& sig);
 void emit_clusters(std::ostringstream& out, const GraphSignals& sig);
 
 }  // namespace insight

@@ -718,7 +718,7 @@ session-startup workhorse.
 | `base_ref` / `target_ref` | string | (empty) | For `scope=commit` (`base_ref` only) and `scope=range` (`base_ref` required, `target_ref` defaults to `HEAD`). Refused with `staged` and `wip`. |
 | `time_window` | string | `30d` | For `git_hotspots`: `7d`/`30d`/`90d`/`1y` (also `week`, `month`, `quarter`, `year`, `365d`). Anything else is an error. |
 | `file_pattern` | string | (empty) | For `git_hotspots`: glob filter. |
-| `max_results` | integer | per list | Integer 1-10000; anything else is an error, not a clamp. At most this many rows in every result list of every mode. Omitted, each list keeps its own default length. A list the analysis itself bounds (smells, vocabulary) can only get shorter. |
+| `max_results` | integer | per list | Integer 1-10000; anything else is an error, not a clamp. At most this many rows in every result list of every mode. Omitted, each list keeps its own default length. A list the analysis itself bounds (smells, vocabulary, the findings and hotspots of the git modes) can only get shorter. |
 
 `code_insight` takes no language filter: a `languages` argument is refused as an unknown parameter.
 

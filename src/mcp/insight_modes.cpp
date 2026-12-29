@@ -195,8 +195,8 @@ ToolResult build_overview_report(const InsightContext& ctx) {
                                          propagator, ctx.cap);
         emit_load_bearing(out, sig);
         emit_clusters(out, sig);
-        emit_cycles(out, sig.cycles, sig.recursion);
-        emit_layer_violations(out, sig.layer_violations);
+        emit_cycles(out, sig);
+        emit_layer_violations(out, sig);
     }
     emit_vocabulary(out, d.naming, ctx.cap);
     if (objids) emit_object_ids_hint(out);
@@ -259,8 +259,8 @@ ToolResult build_unified_report(const InsightContext& ctx) {
                                          propagator, ctx.cap);
         emit_load_bearing(out, sig);
         emit_clusters(out, sig);
-        emit_cycles(out, sig.cycles, sig.recursion);
-        emit_layer_violations(out, sig.layer_violations);
+        emit_cycles(out, sig);
+        emit_layer_violations(out, sig);
     }
     {
         // Louvain communities as modules, dirs as labels.

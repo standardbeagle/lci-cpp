@@ -174,6 +174,7 @@ GraphSignals compute_graph_signals(const MasterIndex& indexer,
             }
             continue;
         }
+        ++sig.cycle_count;
         if (sig.cycles.size() >= cap(5)) continue;
         CycleGroup g;
         g.total_size = static_cast<int>(cyc.size());
@@ -309,6 +310,7 @@ GraphSignals compute_graph_signals(const MasterIndex& indexer,
                   if (a.caller != b.caller) return a.caller < b.caller;
                   return a.callee < b.callee;
               });
+    sig.layer_violation_count = sig.layer_violations.size();
     if (sig.layer_violations.size() > cap(8))
         sig.layer_violations.resize(cap(8));
 
@@ -340,12 +342,12 @@ void emit_load_bearing(std::ostringstream& out, const GraphSignals& sig) {
 
 // == CYCLES == — circular call dependencies (strongly-connected components of
 // the call graph). C++ enrichment; Go has no equivalent.
-void emit_cycles(
-    std::ostringstream& out, const std::vector<CycleGroup>& cycles,
-    const std::vector<std::pair<std::string, std::string>>& recursion) {
+void emit_cycles(std::ostringstream& out, const GraphSignals& sig) {
+    const auto& cycles = sig.cycles;
+    const auto& recursion = sig.recursion;
     if (cycles.empty() && recursion.empty()) return;
     out << "== CYCLES ==\n";
-    out << "count=" << cycles.size() << "\n";
+    out << "count=" << sig.cycle_count << "\n";
     for (const auto& c : cycles) {
         out << "  ";
         for (size_t i = 0; i < c.names.size(); ++i) {
@@ -358,6 +360,9 @@ void emit_cycles(
         if (c.total_size > static_cast<int>(c.names.size()))
             out << " [+" << (c.total_size - c.names.size()) << " more]";
         out << "\n";
+    }
+    if (sig.cycle_count > cycles.size()) {
+        out << "  ... and " << (sig.cycle_count - cycles.size()) << " more\n";
     }
     if (!recursion.empty()) {
         out << "recursion=";
@@ -374,7 +379,8 @@ void emit_cycles(
 // layer calling a shallower one), inverting the intended dependency direction.
 // C++ enrichment; Go has no equivalent.
 void emit_layer_violations(std::ostringstream& out,
-                           const std::vector<LayerViolation>& v) {
+                           const GraphSignals& sig) {
+    const auto& v = sig.layer_violations;
     if (v.empty()) return;
     out << "== LAYER VIOLATIONS ==\n";
     // The layers come from name/path inference, not declared architecture —
@@ -383,10 +389,14 @@ void emit_layer_violations(std::ostringstream& out,
     out << "layers=heuristic (name/path inference; treat as leads, not "
            "verdicts); upward edges report only where downward flow "
            "dominates the layer pair (flow evidence >=4 edges, 3:1)\n";
-    out << "count=" << v.size() << "\n";
+    out << "count=" << sig.layer_violation_count << "\n";
     for (const auto& x : v) {
         out << "  " << x.caller << " [" << x.caller_layer << "] -> " << x.callee
             << " [" << x.callee_layer << "]\n";
+    }
+    if (sig.layer_violation_count > v.size()) {
+        out << "  ... and " << (sig.layer_violation_count - v.size())
+            << " more\n";
     }
     out << "---\n";
 }

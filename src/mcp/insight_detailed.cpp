@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <array>
+#include <limits>
 #include <sstream>
 #include <string>
 #include <vector>
@@ -454,6 +455,9 @@ ToolResult build_annotate_report(const InsightContext& ctx) {
            "you cannot edit), then re-run to see the list shrink. "
            "Each annotation improves a specific analysis.\n";
 
+    // The dimensions below drop what is annotated already before they cut to
+    // max_results, so the graph signals they read must not be cut before.
+    const ListCap every{std::numeric_limits<size_t>::max()};
     int pending = 0;
 
     if (want_entry) {
@@ -520,8 +524,8 @@ ToolResult build_annotate_report(const InsightContext& ctx) {
         out << "-- DOMAIN (name the communities -> @lci:labels[<concept>]"
                " on an exemplar; propagation spreads it) --\n";
         auto sig = compute_graph_signals(indexer, files_data,
-                                         project_root, max_results,
-                                         propagator, ctx.cap);
+                                         project_root, every.max_results.value(),
+                                         propagator, every);
         int shown = 0;
         for (const auto& c : sig.clusters) {
             if (shown >= max_results) break;
@@ -547,8 +551,8 @@ ToolResult build_annotate_report(const InsightContext& ctx) {
                "high-reach; @lci:loop-bounded[N] / @lci:loop-weight[w] "
                "on loops & recursion) --\n";
         auto sig = compute_graph_signals(indexer, files_data,
-                                         project_root, max_results,
-                                         propagator, ctx.cap);
+                                         project_root, every.max_results.value(),
+                                         propagator, every);
         int shown = 0;
         for (const auto& lb : sig.load_bearing) {
             if (shown >= max_results) break;

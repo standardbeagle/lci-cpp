@@ -1804,6 +1804,31 @@ TEST(CodeInsightLoadBearing, RanksByTransitiveReach) {
     std::filesystem::remove_all(dir);
 }
 
+// What is annotated already takes no place in the list: with max_results 1 the
+// next one is named, not "none pending".
+TEST_F(CodeInsightTest, AnnotateListsTheNextOneAfterAnAnnotatedOne) {
+    write_file(temp_dir_ / "hot.go",
+               "package main\n\n"
+               "// @lci:call-frequency[hot-path]\n"
+               "func deepest() {\n\tprintln(1)\n\tprintln(2)\n}\n\n"
+               "func middle() {\n\tdeepest()\n\tprintln(3)\n}\n\n"
+               "func upper() {\n\tmiddle()\n\tprintln(4)\n}\n");
+    indexer_->index_directory(temp_dir_.string());
+    SemanticAnnotator annotator;
+    annotator.populate_from_index(*indexer_);
+    nlohmann::json params{{"mode", "detailed"},
+                          {"analysis", "annotate"},
+                          {"target", "hotpath"},
+                          {"max_results", 1}};
+    const auto result = handle_code_insight(params, *engine_, *indexer_,
+                                            nullptr, nullptr, &annotator);
+    ASSERT_FALSE(result.is_error) << result.text;
+    EXPECT_EQ(result.text.find("  deepest ("), std::string::npos)
+        << result.text;
+    EXPECT_NE(result.text.find("  middle ("), std::string::npos)
+        << result.text;
+}
+
 // Real graph clustering + cycle detection surfaced in the overview. Two
 // mutually-recursive groups (each a cycle) wired into one file; overview must
 // emit == CLUSTERS == (Louvain) and == CYCLES == (SCC).
@@ -1840,6 +1865,25 @@ TEST(CodeInsightGraphSignals, SurfacesClustersAndCycles) {
     EXPECT_NE(result.text.find("brokers:"), std::string::npos) << result.text;
 
     std::filesystem::remove_all(dir);
+}
+
+// max_results shortens the list, never the count.
+TEST_F(CodeInsightTest, CycleCountDoesNotDependOnMaxResults) {
+    write_file(temp_dir_ / "loops.go",
+               "package main\n\n"
+               "func a1() { a2() }\nfunc a2() { a1() }\n"
+               "func b1() { b2() }\nfunc b2() { b1() }\n"
+               "func c1() { c2() }\nfunc c2() { c1() }\n");
+    indexer_->index_directory(temp_dir_.string());
+    nlohmann::json params;
+    params["max_results"] = 1;
+    const auto result = handle_code_insight(params, *engine_, *indexer_);
+    const auto at = result.text.find("== CYCLES ==\n");
+    ASSERT_NE(at, std::string::npos) << result.text;
+    const std::string cycles =
+        result.text.substr(at, result.text.find("---", at) - at);
+    EXPECT_NE(cycles.find("count=3\n"), std::string::npos) << cycles;
+    EXPECT_NE(cycles.find("... and 2 more\n"), std::string::npos) << cycles;
 }
 
 // Direct recursion is a property of one function, not an architectural
