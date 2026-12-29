@@ -1,6 +1,7 @@
 #include <lci/server/server.h>
 
 #include <lci/core/callers_report.h>
+#include <lci/core/element_levels.h>
 #include <lci/indexing/master_index.h>
 #include <lci/search/search_engine.h>  // relative_to_root
 #include <lci/search/search_options.h>
@@ -252,6 +253,7 @@ void IndexServer::handle_definition(const httplib::Request& req,
         d["line"] = r.line;
         d["column"] = r.column;
         d["signature"] = signature;
+        if (sym) ElementLevels::declaration(d, *sym);
         defs.push_back(d);
     }
 

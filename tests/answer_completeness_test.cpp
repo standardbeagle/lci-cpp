@@ -15,6 +15,7 @@
 
 #include <nlohmann/json.hpp>
 
+#include <lci/analysis/side_effect_analyzer.h>
 #include <lci/config.h>
 #include <lci/core/reference_tracker.h>
 #include <lci/core/symbol_filter.h>
@@ -22,6 +23,7 @@
 #include <lci/mcp/handlers_context.h>
 #include <lci/mcp/handlers_core.h>
 #include <lci/mcp/handlers_explore.h>
+#include <lci/mcp/handlers_side_effects.h>
 
 #include "unique_temp.h"
 
@@ -711,7 +713,7 @@ TEST_F(AnswerCompletenessTest, TreeHoldsTheCallsOfFunctionLiterals) {
     EXPECT_EQ(calls, (std::set<std::string>{"Log", "Next"}));
 }
 
-TEST_F(AnswerCompletenessTest, BrowseCountsTheDeclarationsWithoutABody) {
+TEST_F(AnswerCompletenessTest, BrowseListsDeclarationsAndCountsForwardClasses) {
     write("util.h",
           "class Edge;\nclass Edge* edge;\n"
           "#define NORETURN\nNORETURN void Fatal(const char* msg, ...);\n"
@@ -728,15 +730,225 @@ TEST_F(AnswerCompletenessTest, BrowseCountsTheDeclarationsWithoutABody) {
           "declare module \"m\" { export function f(x: string): void; }\n");
     write("a.go", "package a\n\nfunc Run() {}\n");
     index();
-    EXPECT_EQ(browse({{"file", "util.h"}}).value("declarations_without_body", 0),
-              6);
-    EXPECT_EQ(browse({{"file", "a.ts"}}).value("declarations_without_body", 0),
-              4);
+    // "line type name" of what is marked as a declaration.
+    const auto declared = [](const nlohmann::json& answer) {
+        std::set<std::string> out;
+        for (const auto& s : answer["symbols"]) {
+            if (!s.value("declaration", false)) continue;
+            out.insert(std::to_string(s["line"].get<int>()) + " " +
+                       s["type"].get<std::string>() + " " +
+                       s["name"].get<std::string>());
+        }
+        return out;
+    };
+    const Names in_header = {"4 function Fatal", "5 function Find",
+                             "7 method more", "10 constructor Plan",
+                             "11 method ~Plan"};
+    const auto header = browse({{"file", "util.h"}});
+    EXPECT_EQ(declared(header), in_header) << header;
+    EXPECT_TRUE(names(header).contains("stop"));
+    // `class Edge;` has no symbol: there is nothing in it to find.
+    EXPECT_EQ(header.value("declarations_without_body", 0), 1);
     const auto listed = nlohmann::json::parse(
         mcp::handle_list_symbols({{"file", "util.h"}}, *index_).text);
-    EXPECT_EQ(listed.value("declarations_without_body", 0), 6);
+    EXPECT_EQ(declared(listed), in_header) << listed;
+    EXPECT_EQ(listed.value("declarations_without_body", 0), 1);
+
+    const auto script = browse({{"file", "a.ts"}});
+    EXPECT_EQ(declared(script),
+              (Names{"1 function size", "2 function size", "5 method area",
+                     "6 function f"}))
+        << script;
+    EXPECT_FALSE(script.contains("declarations_without_body"));
     EXPECT_FALSE(
         browse({{"file", "a.go"}}).contains("declarations_without_body"));
+}
+
+// A header declares what a source file defines: a call means the definition.
+TEST_F(AnswerCompletenessTest, ACallReachesTheDefinitionNotItsPrototype) {
+    write("a/util.h",
+          "int Find(int);\nnamespace app { int Seek(int); }\n"
+          "struct Plan {\n  Plan(int);\n  void Stop();\n  void Go();\n"
+          "  void Go(int);\n};\n");
+    write("z/util.cc",
+          "int Find(int a) { return a; }\nint app::Seek(int a) { return a; }\n"
+          "Plan::Plan(int a) {}\nvoid Plan::Stop() {}\n"
+          "void Plan::Go() { Stop(); }\nvoid Plan::Go(int n) { Go(); }\n");
+    write("a/main.cc",
+          "int Find(int);\n"
+          "void Use() { Find(1); Seek(2); Plan* p = new Plan(1); p->Stop(); }\n"
+          "void Typed() { Plan plan(2); plan.Go(3); }\n");
+    write("a/size.ts",
+          "export function size(x: string): number;\n"
+          "export function size(x: any): number { return 1; }\n"
+          "export function useSize() { return size(\"a\"); }\n");
+    index();
+    EXPECT_EQ(callees("Use"),
+              (Names{"util.cc:Find", "util.cc:app::Seek", "util.cc:Plan::Plan",
+                     "util.cc:Plan::Stop"}));
+    EXPECT_EQ(callees("Typed"), (Names{"util.cc:Plan::Go"}));
+    EXPECT_EQ(callees("Plan::Go"),
+              (Names{"util.cc:Plan::Stop", "util.cc:Plan::Go"}));
+    auto snap = index_->ref_tracker().pin();
+    for (const auto& sym : snap->find_symbols_by_name("size")) {
+        EXPECT_EQ(sym->incoming_ref_count, sym->symbol.line == 2 ? 1 : 0)
+            << "line " << sym->symbol.line;
+    }
+}
+
+TEST_F(AnswerCompletenessTest, ACallReachesThePrototypeWithoutADefinition) {
+    write("lib.h",
+          "int Find(int);\nstruct Plan {\n  void Stop();\n};\n"
+          "struct Other {\n  void Halt();\n};\n");
+    write("main.cc",
+          "void Use(Plan p) { Find(1); }\n"
+          "void Typed() { Plan plan; plan.Stop(); }\n"
+          // No receiver, and not in Other: some other Halt.
+          "void Bare() { Halt(); }\n"
+          // The type of the receiver is unknown.
+          "void Unknown() { made().Stop(); }\n");
+    // Two types named Iterator: which one is meant is not known.
+    write("iterator.h",
+          "class Iterator {\n  virtual bool Valid() = 0;\n};\n"
+          "class List {\n  class Iterator {\n    bool Valid();\n  };\n};\n"
+          "bool List::Iterator::Valid() { return true; }\n");
+    write("other.h", "class Iterator {\n  virtual bool Valid() = 0;\n};\n");
+    write("iterate.cc", "bool Walk(Iterator* it) { return it->Valid(); }\n");
+    // The macro hides the class Cursor, not the one in Table.
+    write("cursor.h",
+          "class EXPORTED Cursor {\n  virtual bool Good() = 0;\n};\n"
+          "class Table {\n  class Cursor {\n    bool Good();\n  };\n};\n"
+          "bool Table::Cursor::Good() { return true; }\n");
+    write("scan.cc", "bool Scan(Cursor* it) { return it->Good(); }\n");
+    // TypeScript reaches a member only through `this`.
+    write("a.ts",
+          "declare class Shape {\n  inspect(): void;\n}\n"
+          "class Box {\n  open(): void;\n  open(x?: any): void { inspect(); }\n"
+          "}\n");
+    index();
+    EXPECT_EQ(callees("Use"), (Names{"lib.h:Find"}));
+    EXPECT_EQ(callees("open"), Names{});
+    EXPECT_FALSE(callees("Walk").contains("iterator.h:List::Iterator::Valid"));
+    EXPECT_FALSE(callees("Scan").contains("cursor.h:Table::Cursor::Good"));
+    EXPECT_EQ(callees("Typed"), (Names{"lib.h:Stop"}));
+    EXPECT_EQ(callees("Bare"), Names{});
+    EXPECT_EQ(callees("Unknown"), Names{});
+    const auto report = callers("Find");
+    EXPECT_EQ(report["total_call_sites"], 1) << report;
+    EXPECT_NE(report.dump().find("\"declaration\":true"), std::string::npos)
+        << report;
+
+    // The definition arrives while the index follows the changes on the disk.
+    write("lib.cc", "int Find(int a) { return a; }\n");
+    index_->index_file((root_ / "lib.cc").string());
+    EXPECT_EQ(callees("Use"), (Names{"lib.cc:Find"}));
+}
+
+// `friend` declares a function outside of the class that it stands in.
+TEST_F(AnswerCompletenessTest, AFriendIsNoMemberOfItsClass) {
+    write("box.h",
+          "namespace ns {\nstruct Box {\n  friend void Helper(const Box&);\n"
+          "};\n}\n");
+    write("box.cc", "void ns::Helper(const Box& box) {}\n");
+    write("main.cc",
+          "void Use(const ns::Box& box) { Helper(box); }\n"
+          "void Typed() { Box box; box.Helper(); }\n");
+    index();
+    EXPECT_EQ(callees("Use"), (Names{"box.cc:ns::Helper"}));
+    EXPECT_EQ(callees("Typed"), Names{});
+    const auto snap = index_->ref_tracker().pin();
+    for (const auto& helper : snap->find_symbols_by_name("Helper")) {
+        EXPECT_NE(helper->receiver_type, "Box");
+    }
+}
+
+// In a class, a template wraps another node than a plain member has.
+TEST_F(AnswerCompletenessTest, AMemberTemplateBelongsToItsClass) {
+    write("service.h",
+          "struct Service {\n  template <typename T>\n  void handle(T x);\n"
+          "};\n");
+    write("service.cc",
+          "template <typename T>\nvoid Service::handle(T x) {}\n"
+          "void Use() { Service s; s.handle(1); }\n");
+    write("other.cc", "void Unrelated() { handle(1); }\n");
+    index();
+    EXPECT_EQ(callees("Use"), (Names{"service.cc:Service::handle"}));
+    EXPECT_EQ(callees("Unrelated"), Names{});
+}
+
+TEST_F(AnswerCompletenessTest, EachPrototypeOfAStatementHasItsParameters) {
+    write("both.h", "struct Both {\n  void One(int), Two(int, int);\n};\n");
+    write("both.cc",
+          "void Both::One(int a) {}\nvoid Both::Two(int a, int b) {}\n"
+          "void Use() { Both both; both.Two(1, 2); }\n");
+    index();
+    EXPECT_EQ(callees("Use"), (Names{"both.cc:Both::Two"}));
+    const auto snap = index_->ref_tracker().pin();
+    const auto two = snap->find_symbols_by_name("Two");
+    ASSERT_EQ(two.size(), 2u);
+    EXPECT_EQ(two[1]->parameter_count, 2);
+}
+
+TEST_F(AnswerCompletenessTest, AClassDoesNotExtendAFunction) {
+    write("base.ts", "declare function Base(): void;\n");
+    write("child.ts", "class Child extends Base {}\n");
+    index();
+    const auto snap = index_->ref_tracker().pin();
+    const auto base = snap->find_symbols_by_name("Base");
+    ASSERT_EQ(base.size(), 1u);
+    EXPECT_TRUE(snap->get_symbol_references(base[0]->id, "incoming").empty());
+}
+
+// A name means its code first, then the places that only declare it.
+TEST_F(AnswerCompletenessTest, TheDefinitionStandsBeforeItsPrototype) {
+    write("a.h",
+          "/// Finds it.\nint Find(int);\nstruct Plan {\n  Plan(int);\n"
+          "  void Stop();\n};\n");
+    write("b.cc",
+          "int total;\nint Find(int a) { total = a; return a; }\n"
+          "void Plan::Stop() {}\n");
+    index();
+    SearchOptions all;
+    all.declaration_only = true;
+    const auto found = index_->search_with_options("Find", all);
+    ASSERT_EQ(found.size(), 2u);
+    EXPECT_NE(found[0].path.find("b.cc"), std::string::npos) << found[0].path;
+    EXPECT_NE(found[1].path.find("a.h"), std::string::npos) << found[1].path;
+
+    const auto snap = index_->ref_tracker().pin();
+    const auto stop = snap->find_symbols_by_name("Stop");
+    ASSERT_EQ(stop.size(), 2u);
+    EXPECT_EQ(stop[0]->symbol.name, "Plan::Stop");
+    EXPECT_TRUE(stop[1]->symbol.declaration_only);
+
+    SideEffectAnalyzer effects("cpp");
+    effects.populate_from_index(*index_);
+    const auto said = mcp::handle_side_effects(
+        {{"mode", "symbol"}, {"symbol_name", "Find"}}, effects, index_.get());
+    EXPECT_EQ(nlohmann::json::parse(said.text).value("total_count", 0), 1)
+        << said.text;
+
+    const auto context = nlohmann::json::parse(
+        mcp::handle_get_context({{"name", "Find"}}, *index_).text);
+    ASSERT_EQ(context["contexts"].size(), 2u) << context;
+    EXPECT_FALSE(context["contexts"][0].contains("declaration")) << context;
+    EXPECT_TRUE(context["contexts"][1].value("declaration", false)) << context;
+
+    // `Plan` in a.h is the class, not its constructor.
+    std::ofstream(root_ / "manifest.json")
+        << R"({"r":[{"f":"a.h","s":"Plan"},{"s":"Find"}]})";
+    const auto loaded = nlohmann::json::parse(
+        mcp::handle_context({{"operation", "load"},
+                             {"from_file", "manifest.json"}},
+                            *index_, root_.string())
+            .text);
+    ASSERT_EQ(loaded["refs"].size(), 2u) << loaded;
+    EXPECT_EQ(loaded["refs"][0]["source"].get<std::string>().rfind("struct", 0),
+              0u)
+        << loaded;
+    EXPECT_NE(loaded["refs"][1]["source"].get<std::string>().find("return a"),
+              std::string::npos)
+        << loaded;
 }
 
 TEST_F(AnswerCompletenessTest, CppReferencesHaveNamesAndTypes) {
@@ -761,8 +973,7 @@ TEST_F(AnswerCompletenessTest, BrowseParsesNoFileTheIndexerRefused) {
     write("big.json", "{}\n" + std::string(4096, '\n'));
     config_.index.max_parse_file_size = 1024;
     index();
-    EXPECT_EQ(browse({{"file", "small.h"}}).value("declarations_without_body", 0),
-              1);
+    EXPECT_EQ(names(browse({{"file", "small.h"}})), Names{"Find"});
     const auto big = browse({{"file", "big.h"}});
     EXPECT_FALSE(big.contains("declarations_without_body"));
     // No symbols listed is not "no symbols".

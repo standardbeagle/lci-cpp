@@ -319,6 +319,7 @@ bool Analyzer::parse_changed_files(
             auto type = std::string(to_string(sym.type));
             if (type != "function" && type != "method") continue;
 
+            if (sym.is_prototype()) continue;
             post_names.insert(sym.name);
 
             SymbolInfo si;
@@ -369,6 +370,7 @@ bool Analyzer::extract_symbol_names(std::string_view content,
     for (const auto& sym : extracted.symbols) {
         auto type = std::string(to_string(sym.type));
         if (type != "function" && type != "method") continue;
+        if (sym.is_prototype()) continue;
         out.insert(sym.name);
     }
     return true;
@@ -392,7 +394,7 @@ void Analyzer::get_existing_symbols(bool with_content,
         if (with_content) content = index_.file_content_store().get_content(fid);
         auto symbols = rt_snap->get_file_enhanced_symbols(fid);
         for (const auto& sym : symbols) {
-            if (sym == nullptr) continue;
+            if (sym == nullptr || sym->symbol.is_prototype()) continue;
 
             auto type = std::string(to_string(sym->symbol.type));
             if (type != "function" && type != "method") continue;
@@ -728,7 +730,10 @@ void Analyzer::check_naming(const std::vector<SymbolInfo>& new_symbols,
             fsd.path = index_.get_file_path(fid);
             fsd.owner = rt_snap;
             fsd.symbols.reserve(syms.size());
-            for (const auto& sym : syms) fsd.symbols.push_back(sym.get());
+            for (const auto& sym : syms) {
+                if (!sym->symbol.is_prototype())
+                    fsd.symbols.push_back(sym.get());
+            }
             files.push_back(std::move(fsd));
         }
         auto report = NamingAnalyzer().analyze(files, index_.config().synonyms,

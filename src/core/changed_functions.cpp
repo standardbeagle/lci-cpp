@@ -42,7 +42,7 @@ FunctionsByName functions_of(const MasterIndex& index, FileID id,
         const Symbol& s = sym->symbol;
         if ((s.type != SymbolType::Function && s.type != SymbolType::Method &&
              s.type != SymbolType::Constructor) ||
-            s.name.empty() || s.line < 1 ||
+            s.is_prototype() || s.name.empty() || s.line < 1 ||
             static_cast<size_t>(s.line) > starts.size()) {
             continue;
         }

@@ -81,6 +81,24 @@ TSNode pick_cpp_reference_leaf(TSNode node) {
     return node;
 }
 
+/// The name of the function that `*Find(int)` declares, or the null node for
+/// `(*done)(int)`, a variable that holds one.
+TSNode declared_function_name(TSNode declarator) {
+    while (!ts_node_is_null(declarator)) {
+        const TSNode inner = inner_declarator(declarator);
+        if (std::string_view(ts_node_type(declarator)) ==
+            "function_declarator") {
+            const bool pointer =
+                !ts_node_is_null(inner) &&
+                std::string_view(ts_node_type(inner)) ==
+                    "parenthesized_declarator";
+            return pointer ? TSNode{} : inner;
+        }
+        declarator = inner;
+    }
+    return TSNode{};
+}
+
 bool is_cpp_type_declaration_name_context(TSNode node) {
     TSNode parent = ts_node_parent(node);
     if (ts_node_is_null(parent)) return false;
@@ -124,6 +142,34 @@ void UnifiedExtractor::extract_cpp_fields(TSNode node) {
         // A method's declaration has no variable in its declarator.
         TSNode id = declarator_identifier(ts_node_child(node, i));
         add_declaration(id, id, SymbolType::Field);
+    }
+}
+
+void UnifiedExtractor::extract_cpp_prototypes(TSNode node) {
+    // `FRIEND_TEST(Suite, Case);` in a class is a macro, not a constructor.
+    const bool typed = !ts_node_is_null(field(node, "type"));
+    const uint32_t count = ts_node_child_count(node);
+    for (uint32_t i = 0; i < count; ++i) {
+        const char* of = ts_node_field_name_for_child(node, i);
+        if (of == nullptr || std::string_view(of) != "declarator") continue;
+        const TSNode name = declared_function_name(ts_node_child(node, i));
+        if (ts_node_is_null(name)) continue;
+        const bool constructor =
+            !typed && node_text(name) == enclosing_class_name();
+        if (!typed && !constructor && get_node_type(name) != "destructor_name")
+            continue;
+        // `Foo bar(x);` in a body is a variable more often than a prototype.
+        if (inside_function_definition(node)) return;
+        // `friend void f();` declares a function outside of the class.
+        const bool member =
+            !typed || get_node_type(node) == "field_declaration" ||
+            (!enclosing_class_name().empty() &&
+             get_node_type(ts_node_parent(node)) != "friend_declaration");
+        add_prototype(node, name,
+                      constructor ? SymbolType::Constructor
+                      : member    ? SymbolType::Method
+                                  : SymbolType::Function,
+                      !ts_node_is_null(field(node, "default_value")));
     }
 }
 

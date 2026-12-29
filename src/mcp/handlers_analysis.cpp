@@ -83,7 +83,7 @@ using DeclNames = absl::flat_hash_set<std::string>;
 DeclNames collect_declaration_names(const ReferenceTracker::Snapshot& snap) {
     DeclNames names;
     snap.symbols.range([&](SymbolID, const EnhancedSymbol& sym) {
-        if (!sym.symbol.declaration_only) return true;
+        if (!sym.symbol.is_dispatched()) return true;
         switch (sym.symbol.type) {
             case SymbolType::Function:
             case SymbolType::Method:
@@ -104,7 +104,7 @@ bool is_dynamic_call(const ReferenceTracker::Snapshot& snap, const StoredRef& r,
                      const DeclNames& decl_names) {
     if (r.target_symbol != 0) {
         const auto* tsym = snap.symbols.get(r.target_symbol);
-        return tsym != nullptr && tsym->symbol.declaration_only;
+        return tsym != nullptr && tsym->symbol.is_dispatched();
     }
     return r.foreign_receiver &&
            decl_names.contains(call_tail(snap.ref_names[r.name_id]));
@@ -127,7 +127,7 @@ EvidenceCallTotals evidence_call_totals(
             if (r.dead || r.type != ReferenceType::Call) continue;
             if (r.target_symbol != 0) {
                 const auto* tsym = snap.symbols.get(r.target_symbol);
-                if (tsym != nullptr && tsym->symbol.declaration_only)
+                if (tsym != nullptr && tsym->symbol.is_dispatched())
                     ++t.dynamic;
                 else
                     ++t.resolved;
@@ -179,7 +179,7 @@ SameNameCallGrouping SameNameCallGrouping::build(
             int Stats::* bucket;
             if (r.target_symbol != 0) {
                 const auto* tsym = snap.symbols.get(r.target_symbol);
-                if (tsym == nullptr || !tsym->symbol.declaration_only) {
+                if (tsym == nullptr || !tsym->symbol.is_dispatched()) {
                     continue;
                 }
                 bucket = &Stats::dynamic;
@@ -1557,7 +1557,9 @@ ToolResult handle_code_insight(const nlohmann::json& raw_params,
                         indexer.get_file_path(fid), project_root);
                     for (const auto& sym :
                          rt_snap->get_file_enhanced_symbols(fid)) {
-                        if (sym == nullptr || !sym->is_exported) continue;
+                        if (sym == nullptr || !sym->is_exported ||
+                            sym->symbol.is_prototype())
+                            continue;
                         auto t = sym->symbol.type;
                         if (t != SymbolType::Function &&
                             t != SymbolType::Class &&
@@ -1662,7 +1664,7 @@ ToolResult handle_code_insight(const nlohmann::json& raw_params,
                 for (auto fid : fids) {
                     for (const auto& sym :
                          rt_snap->get_file_enhanced_symbols(fid)) {
-                        if (sym != nullptr && sym->symbol.declaration_only)
+                        if (sym != nullptr && sym->symbol.is_dispatched())
                             iface_method_names.insert(sym->symbol.name);
                     }
                 }

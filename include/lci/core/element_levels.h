@@ -93,6 +93,8 @@ class ElementLevels {
     /// that name the file once above their rows.
     static void name(nlohmann::json& out, const EnhancedSymbol& sym,
                      std::string_view path);
+    /// `declaration`: true where the body is elsewhere, else left out.
+    static void declaration(nlohmann::json& out, const EnhancedSymbol& sym);
     static void id(nlohmann::json& out, const EnhancedSymbol& sym);
 
     /// The whole signature; nothing when the element has none.
