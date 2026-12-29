@@ -81,29 +81,4 @@ void UnifiedExtractor::process_php_type_relationships(
     }
 }
 
-// ---------------------------------------------------------------------------
-// Python type relationships
-// ---------------------------------------------------------------------------
-
-void UnifiedExtractor::process_python_type_relationships(
-    TSNode node, std::string_view node_type) {
-    if (node_type != "class_definition") return;
-
-    // Python class inheritance: class Foo(Bar, Baz):
-    TSNode superclasses = ts_node_child_by_field_name(
-        node, "superclasses",
-        static_cast<uint32_t>(std::strlen("superclasses")));
-    if (ts_node_is_null(superclasses)) return;
-
-    uint32_t count = ts_node_child_count(superclasses);
-    for (uint32_t i = 0; i < count; ++i) {
-        TSNode child = ts_node_child(superclasses, i);
-        std::string_view ct = get_node_type(child);
-        if (ct == "identifier" || ct == "attribute") {
-            references_.push_back(create_reference(
-                child, ReferenceType::Extends, RefStrength::Tight));
-        }
-    }
-}
-
 }  // namespace lci::parser

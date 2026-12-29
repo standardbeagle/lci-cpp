@@ -51,16 +51,6 @@ bool function_definition_is_method(TSNode node) {
     return pt == "field_declaration_list";
 }
 
-bool is_ident_char(char c) {
-    return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
-           (c >= '0' && c <= '9') || c == '_';
-}
-
-bool is_type_def_keyword(std::string_view w) {
-    return w == "class" || w == "struct" || w == "union" || w == "enum" ||
-           w == "cppclass" || w == "packed" || w == "fused";
-}
-
 }  // namespace
 
 // ---------------------------------------------------------------------------
@@ -210,95 +200,6 @@ UnifiedExtractor::lookup_declaration(int line, int column) const {
     auto it = declarations_.find(PositionKey{line - 1, column - 1});
     if (it == declarations_.end()) return {{}, {}};
     return {it->second.signature, it->second.doc_comment};
-}
-
-// Recovers Cython callable definitions that tree-sitter-python cannot parse.
-// `cpdef name(...)` / `cdef [ret] name(...)` degrade to an ERROR node under the
-// Python grammar (the leading keyword is read as a stray identifier), so no
-// function_definition is produced and the normal extractor path never fires.
-// A light per-line scan recovers the function symbol directly. Cython class
-// definitions (`cdef class Foo`) already recover as class_definition nodes and
-// plain `def` bodies parse normally, so only cpdef/cdef *functions* need this.
-void UnifiedExtractor::recover_cython_callables() {
-    // Owned copies: views into symbols_ would dangle when it grows (short
-    // names move with it).
-    absl::flat_hash_set<std::pair<int, std::string>> seen;
-    seen.reserve(symbols_.size());
-    for (const Symbol& s : symbols_) seen.emplace(s.line, s.name);
-
-    size_t pos = 0;
-    int line_no = 0;
-    while (pos <= content_.size()) {
-        ++line_no;
-        size_t eol = content_.find('\n', pos);
-        std::string_view line =
-            content_.substr(pos, eol == std::string_view::npos
-                                     ? std::string_view::npos
-                                     : eol - pos);
-        pos = (eol == std::string_view::npos) ? content_.size() + 1 : eol + 1;
-
-        // Skip indentation, record it for the symbol column.
-        size_t indent = 0;
-        while (indent < line.size() &&
-               (line[indent] == ' ' || line[indent] == '\t'))
-            ++indent;
-        if (indent >= line.size() || line[indent] == '#') continue;
-
-        // Match a leading `cpdef` / `cdef` / `def` keyword on a word boundary.
-        // Plain `def` is included because tree-sitter's error recovery around a
-        // preceding cpdef/cdef often collapses following `def` bodies into the
-        // same ERROR node, so they never reach the grammar's function path.
-        std::string_view rest = line.substr(indent);
-        size_t kw_len = 0;
-        if (rest.rfind("cpdef", 0) == 0)
-            kw_len = 5;
-        else if (rest.rfind("cdef", 0) == 0)
-            kw_len = 4;
-        else if (rest.rfind("def", 0) == 0)
-            kw_len = 3;
-        else
-            continue;
-        if (kw_len < rest.size() && is_ident_char(rest[kw_len])) continue;
-
-        // The first word after the keyword may not introduce a type/aggregate
-        // definition (those recover through the grammar as their own nodes).
-        size_t after = kw_len;
-        while (after < rest.size() &&
-               (rest[after] == ' ' || rest[after] == '\t'))
-            ++after;
-        size_t word_end = after;
-        while (word_end < rest.size() && is_ident_char(rest[word_end]))
-            ++word_end;
-        if (is_type_def_keyword(rest.substr(after, word_end - after))) continue;
-
-        // The function name is the identifier immediately preceding the first
-        // parameter-list `(`.
-        size_t paren = rest.find('(', kw_len);
-        if (paren == std::string_view::npos) continue;
-
-        // An `=` before that paren means this is a typed assignment whose value
-        // is a call, e.g. `cdef int n = _effective_n_threads()`, not a
-        // definition. Reject so call sites are not mistaken for declarations.
-        if (rest.substr(kw_len, paren - kw_len).find('=') !=
-            std::string_view::npos)
-            continue;
-        size_t name_end = paren;
-        while (name_end > kw_len &&
-               (rest[name_end - 1] == ' ' || rest[name_end - 1] == '\t'))
-            --name_end;
-        size_t name_begin = name_end;
-        while (name_begin > kw_len && is_ident_char(rest[name_begin - 1]))
-            --name_begin;
-        if (name_begin >= name_end) continue;
-
-        const std::string_view name =
-            rest.substr(name_begin, name_end - name_begin);
-        if (!seen.emplace(line_no, std::string(name)).second) continue;
-        const auto row = static_cast<uint32_t>(line_no - 1);
-        add_symbol(name, SymbolType::Function,
-                   {row, static_cast<uint32_t>(indent + name_begin)},
-                   {row, static_cast<uint32_t>(indent + name_end)});
-    }
 }
 
 // ---------------------------------------------------------------------------

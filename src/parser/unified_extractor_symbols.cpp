@@ -573,36 +573,6 @@ void UnifiedExtractor::extract_pattern_variables(TSNode pattern) {
     }
 }
 
-// Python `name = value`. A module-level (`X = 1`) or class-body (`Y = 2`)
-// assignment declares data; inside a function body the same syntax is a local
-// and must not be indexed as a module symbol. Only a bare identifier target is
-// a declaration here, alone or in `a, b = ...`; `self.x = ...` and
-// `a[i] = ...` are not (their left side is an attribute / subscript node).
-void UnifiedExtractor::extract_python_assignment(TSNode node) {
-    TSNode left = ts_node_child_by_field_name(
-        node, "left", static_cast<uint32_t>(std::strlen("left")));
-    if (ts_node_is_null(left)) {
-        // tree-sitter-python leaves the target unnamed; the first named child
-        // is the left-hand side.
-        if (ts_node_named_child_count(node) == 0) return;
-        left = ts_node_named_child(node, 0);
-    }
-    const std::string_view left_type = get_node_type(left);
-    if (left_type != "identifier" && left_type != "pattern_list" &&
-        left_type != "tuple_pattern" && left_type != "list_pattern") {
-        return;
-    }
-
-    // Function/method body: a local, not a top-level symbol.
-    if (!scope_stack_.empty()) {
-        const ScopeType enclosing = scope_stack_.back().scope_type;
-        if (enclosing == ScopeType::Function || enclosing == ScopeType::Method)
-            return;
-    }
-
-    extract_pattern_variables(left);
-}
-
 // Ruby `CONST = value` -> Constant. Constants are the only file/class-level
 // assignment Ruby exposes as a named, resolvable entity; local assignments
 // (`x = 1`) stay locals and are not indexed.
@@ -772,20 +742,6 @@ std::string UnifiedExtractor::extract_signature(TSNode node,
         }
     }
     return sig;
-}
-
-std::string_view UnifiedExtractor::python_docstring(TSNode node) {
-    TSNode body = ts_node_child_by_field_name(
-        node, "body", static_cast<uint32_t>(std::strlen("body")));
-    if (ts_node_is_null(body)) return {};
-    TSNode statement = ts_node_named_child(body, 0);
-    if (ts_node_is_null(statement) ||
-        get_node_type(statement) != "expression_statement") {
-        return {};
-    }
-    TSNode text = ts_node_named_child(statement, 0);
-    if (ts_node_is_null(text) || get_node_type(text) != "string") return {};
-    return node_text(text);
 }
 
 std::string UnifiedExtractor::extract_doc_comment(TSNode node) {
