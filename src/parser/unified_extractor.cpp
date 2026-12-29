@@ -577,6 +577,14 @@ bool UnifiedExtractor::count_complexity_point(TSNode node,
         ++top;
         return open_nesting();
     }
+    // Kotlin names its operators by node. The cyclomatic count never had them.
+    if (node_type == "conjunction_expression" ||
+        node_type == "disjunction_expression") {
+        if (get_node_type(ts_node_child(node, 0)) != node_type) {
+            ++frame.shape.cognitive;
+        }
+        return false;
+    }
     if (node_type != "binary_expression" &&
         node_type != "boolean_operator" &&  // Python
         node_type != "binary") {

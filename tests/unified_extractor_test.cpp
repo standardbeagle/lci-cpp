@@ -1014,7 +1014,8 @@ TEST(CognitiveComplexity, SameScoreInEveryGrammar) {
         auto tree = parse(c.lang, c.src);
         ASSERT_NE(tree, nullptr) << c.name;
         UnifiedExtractor ue;
-        ue.init(c.src, 1, c.ext, std::string("case") + c.ext);
+        const std::string path = std::string("case") + c.ext;  // kept: a view
+        ue.init(c.src, 1, c.ext, path);
         ue.extract(tree.get());
         const auto r = ue.get_results();
         ASSERT_EQ(r.complexity.size(), 1u) << c.name;

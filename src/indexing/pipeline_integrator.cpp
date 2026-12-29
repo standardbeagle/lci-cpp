@@ -2,6 +2,7 @@
 
 #include <lci/indexing/pipeline.h>
 
+#include <algorithm>
 #include <vector>
 
 namespace lci {
