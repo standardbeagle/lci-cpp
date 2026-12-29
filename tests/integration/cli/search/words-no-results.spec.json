@@ -1,0 +1,43 @@
+{
+  "id": "cli/search/words-no-results",
+  "golden": "goldens/cli/search/words-no-results.txt",
+  "mode": "cli",
+  "corpus": "multi-lang",
+  "go_binary": "${LCI_GO}",
+  "cpp_binary": "${LCI_CPP}",
+  "invocation": {
+    "args": [
+      "search",
+      "zebra giraffe"
+    ],
+    "cwd": "${CORPUS}"
+  },
+  "capture": [
+    "stdout",
+    "exit"
+  ],
+  "parse": "text",
+  "_rationale": "Plain words that no element and no line has: a zero-results summary and exit 0. The answer of /dict then has no costs, and the command failed on that.",
+  "tiers": {},
+  "tolerances": {
+    "score_abs": 0.0,
+    "timed_max_ms": 60000
+  },
+  "expect_exit": 0,
+  "text_normalize": {
+    "strip_lines": [
+      "DEBUG:",
+      "=== Direct Matches ==="
+    ],
+    "replace": [
+      {
+        "pattern": "\\(integrated mode[^)]*\\)",
+        "with": "(MODE)"
+      },
+      {
+        "pattern": "\\(standard mode\\)",
+        "with": "(MODE)"
+      }
+    ]
+  }
+}

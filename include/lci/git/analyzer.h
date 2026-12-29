@@ -43,6 +43,9 @@ std::string extract_symbol_content(std::string_view content,
 /// Checks if a file has a supported source extension for analysis.
 bool is_analysis_supported_file(std::string_view path);
 
+nlohmann::json naming_to_json(const NamingFinding& finding,
+                              const std::string& project_root);
+
 /// Serializes an AnalysisReport to the canonical JSON shape used by the
 /// HTTP /git-analyze endpoint and the MCP git_analysis tool. All
 /// `file_path` values are normalized to relative-to-project-root so the
@@ -128,8 +131,6 @@ class Analyzer {
     void check_naming(const std::vector<SymbolInfo>& new_symbols,
                       const AnalysisParams& params,
                       std::vector<NamingFinding>& out);
-
-    bool check_case_style(const SymbolInfo& sym, NamingFinding& out);
 
     void check_metrics(const std::vector<SymbolInfo>& new_symbols,
                        const std::vector<SymbolInfo>& existing_symbols,

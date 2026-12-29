@@ -163,6 +163,12 @@
       "expect": {"contains": ["chi.go", "func NewRouter() *Mux", "return NewMux()"], "max_latency_ms": 500}
     },
     {
+      "id": "dict-plain-words",
+      "tool": "dict",
+      "args": {"word": "new router", "max": 5},
+      "expect": {"contains": ["\"NewRouter\"", "chi.go"], "max_latency_ms": 500}
+    },
+    {
       "id": "context-save-inline",
       "tool": "context",
       "args": {"operation": "save", "task": "Inspect NewRouter", "refs": [{"f": "chi.go", "s": "NewRouter", "role": "contract"}], "to_string": true},

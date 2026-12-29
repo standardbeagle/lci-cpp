@@ -410,6 +410,7 @@ std::optional<nlohmann::json> Client::list_symbols(
     if (req.max > 0) body["max"] = req.max;
     if (req.offset > 0) body["offset"] = req.offset;
     if (!req.include.empty()) body["include"] = req.include;
+    if (!req.levels.empty()) body["levels"] = req.levels;
 
     auto j = post_json("/list-symbols", body, error);
     if (!j) return std::nullopt;
@@ -429,6 +430,8 @@ std::optional<nlohmann::json> Client::inspect_symbol(
     if (!req.file.empty()) body["file"] = req.file;
     if (!req.type.empty()) body["type"] = req.type;
     if (!req.include.empty()) body["include"] = req.include;
+    if (!req.levels.empty()) body["levels"] = req.levels;
+    if (req.rows) body["rows"] = true;
     if (req.max_depth > 0) body["max_depth"] = req.max_depth;
 
     auto j = post_json("/inspect-symbol", body, error);
@@ -451,6 +454,7 @@ std::optional<nlohmann::json> Client::browse_file(
     if (!req.sort.empty()) body["sort"] = req.sort;
     if (req.max > 0) body["max"] = req.max;
     if (!req.include.empty()) body["include"] = req.include;
+    if (!req.levels.empty()) body["levels"] = req.levels;
     if (req.locals) body["locals"] = true;
     if (req.show_imports) body["show_imports"] = true;
     if (req.show_stats) body["show_stats"] = true;
@@ -468,10 +472,32 @@ std::optional<nlohmann::json> Client::browse_file(
     return j;
 }
 
+std::optional<nlohmann::json> Client::dict(
+    const std::string& question, int max_elements, const std::string& levels,
+    const std::vector<std::string>& paths, const std::string& at,
+    std::string& error) {
+    nlohmann::json body{{"question", question}, {"max_elements", max_elements}};
+    if (!levels.empty()) body["levels"] = levels;
+    if (!paths.empty()) body["paths"] = paths;
+    return post_at("/dict", std::move(body), at, error);
+}
+
+std::optional<nlohmann::json> Client::name_check(
+    const std::string& name, const std::string& kind, const std::string& file,
+    int max_elements, const std::string& levels, std::string& error) {
+    nlohmann::json body{{"name", name},
+                        {"kind", kind},
+                        {"file", file},
+                        {"max_elements", max_elements}};
+    if (!levels.empty()) body["levels"] = levels;
+    return post_json("/dict", body, error);
+}
+
 std::optional<nlohmann::json> Client::show(
     const std::vector<std::string>& targets, int max_lines,
-    const std::string& at, std::string& error) {
+    const std::string& at, std::string& error, const std::string& levels) {
     nlohmann::json body{{"targets", targets}, {"max_lines", max_lines}};
+    if (!levels.empty()) body["levels"] = levels;
     return post_at("/show", std::move(body), at, error);
 }
 

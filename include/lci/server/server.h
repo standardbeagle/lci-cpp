@@ -101,8 +101,9 @@ inline constexpr int kHttpApiVersion = 1;
 /// Every POST route the index server registers (GET aliases exist for
 /// /ping, /status and /stats). /status echoes it as `routes`;
 /// ServerTest.StatusRoutesAreAllRegistered holds it to register_handlers.
-inline constexpr std::array<std::string_view, 22> kHttpRoutes = {
-    "/browse-file",    "/callers",      "/changed", "/definition", "/fileinfo",
+inline constexpr std::array<std::string_view, 23> kHttpRoutes = {
+    "/browse-file",    "/callers",      "/changed", "/definition", "/dict",
+    "/fileinfo",
     "/git-analyze",    "/inspect-symbol", "/list-symbols", "/mcp", "/modules",
     "/ping",           "/references",   "/reindex", "/search",     "/show",
     "/shutdown",       "/stats",        "/status",  "/summary",    "/symbol",
@@ -261,6 +262,7 @@ struct ListSymbolsRequest {
     int max{};
     int offset{};
     std::string include;
+    std::string levels;  // see Level; empty for the older fields
 };
 
 struct ListSymbolsEntry {
@@ -286,6 +288,8 @@ struct InspectSymbolRequest {
     std::string file;
     std::string type;
     std::string include;
+    std::string levels;  // see Level; empty for the older fields
+    bool rows{};  // As in a list of many: ElementLevels::Detail::Row.
     int max_depth{};
 };
 
@@ -333,6 +337,7 @@ struct BrowseFileRequest {
     std::string sort;
     int max{};
     std::string include;
+    std::string levels;  // see Level; empty for the older fields
     bool locals{};
     bool show_imports{};
     bool show_stats{};
@@ -565,6 +570,12 @@ class IndexServer {
     // docs/INTEGRATION.md).
     void handle_summary(const httplib::Request& req, httplib::Response& res);
     void handle_modules(const httplib::Request& req, httplib::Response& res);
+    using Handler = void (IndexServer::*)(const httplib::Request&,
+                                          httplib::Response&);
+    /// Runs a handler that reads several stores of the index so that all it
+    /// says is of one generation (MasterIndex::read_one_generation).
+    void answer_of_one_generation(Handler handler, const httplib::Request& req,
+                                  httplib::Response& res);
     void handle_list_symbols(const httplib::Request& req,
                              httplib::Response& res);
     void handle_inspect_symbol(const httplib::Request& req,
@@ -572,6 +583,7 @@ class IndexServer {
     void handle_browse_file(const httplib::Request& req,
                             httplib::Response& res);
     void handle_show(const httplib::Request& req, httplib::Response& res);
+    void handle_dict(const httplib::Request& req, httplib::Response& res);
     void handle_changed(const httplib::Request& req, httplib::Response& res);
 
     // -- Helpers --------------------------------------------------------------

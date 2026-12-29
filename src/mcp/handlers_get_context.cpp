@@ -416,12 +416,11 @@ ToolResult handle_get_context(const nlohmann::json& params,
             section_allowed(p, "relationships") || section_allowed(p, "callers");
 
         nlohmann::json contexts = nlohmann::json::array();
-        auto& tracker = indexer.ref_tracker();
         // Pin the snapshot for the whole match loop + recursive build_tree:
         // find_symbols_by_name returns const EnhancedSymbol* into the snapshot,
         // and those pointers are dereferenced throughout (including the nested
         // lambda's sub_matches), so the pin must outlive every use.
-        auto rt_snap = tracker.pin();
+        auto rt_snap = indexer.ref_tracker().pin();
         auto matches = rt_snap->find_symbols_by_name(name);
         contexts.get_ref<nlohmann::json::array_t&>().reserve(matches.size());
         ElementLevels levels(indexer, *rt_snap);
@@ -461,7 +460,7 @@ ToolResult handle_get_context(const nlohmann::json& params,
                         t["children"] = std::move(kids);
                         return t;
                     }
-                    for (const auto& cn : tracker.get_callee_names(node->id)) {
+                    for (const auto& cn : rt_snap->get_callee_names(node->id)) {
                         // Each callee NAME may resolve to multiple symbols;
                         // we only recurse into the first to bound fan-out, but
                         // emit a leaf entry for the name regardless.

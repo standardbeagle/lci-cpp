@@ -18,10 +18,12 @@ import argparse
 import collections
 import concurrent.futures
 import json
+import os
 import pathlib
 import re
 import subprocess
 import sys
+import tempfile
 import time
 
 HERE = pathlib.Path(__file__).resolve().parent
@@ -40,6 +42,8 @@ def fetch(work, name, repository):
     if not (folder / ".git").exists():
         folder.mkdir(parents=True, exist_ok=True)
         run(["git", "init", "-q"], folder)
+    if run(["git", "rev-parse", "-q", "--verify", "HEAD"], folder,
+           False).returncode != 0:
         run(["git", "fetch", "-q", "--depth=1", repository["url"],
              repository["commit"]], folder)
         run(["git", "checkout", "-q", "FETCH_HEAD"], folder)
@@ -95,9 +99,17 @@ class Mcp:
         self.process.wait(timeout=60)
 
 
+def element_rows(answer):
+    """The elements that an answer names before its lines; main has none.
+    They say where they start, so another one of the same name is no match."""
+    return [(e["file"], e["line"], None)
+            for e in answer.get("elements", [])]
+
+
 def cli_rows(text, folder):
-    out = []
-    for row in json.loads(text)["results"]:
+    answer = json.loads(text)
+    out = element_rows(answer)
+    for row in answer["results"]:
         hit = row["result"]
         path = hit["path"].removeprefix(str(folder) + "/")
         out.append((path, hit["line"],
@@ -106,8 +118,9 @@ def cli_rows(text, folder):
 
 
 def mcp_rows(text):
-    out = []
-    for group in json.loads(text)["results"]:
+    answer = json.loads(text)
+    out = element_rows(answer)
+    for group in answer["results"]:
         inside = None
         for hit in group["hits"]:
             # Only the first of the rows inside one symbol names it.
@@ -163,7 +176,19 @@ def rates(rows, way):
             "first_10": sum(r is not None and r <= 10 for r in ranks)}
 
 
+def with_servers_of_its_own():
+    """No server of an earlier run answers: the sockets are in a new folder.
+
+    `lci shutdown` comes back while the server is still on its way out.
+    """
+    folder = tempfile.TemporaryDirectory(
+        prefix="lci-", dir="/tmp", ignore_cleanup_errors=True)
+    os.environ["XDG_RUNTIME_DIR"] = folder.name
+    return folder
+
+
 def main():
+    servers = with_servers_of_its_own()  # noqa: F841 - removed at the end
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--lci", required=True)
     parser.add_argument("--work", default="benchmarks/findability/.work")

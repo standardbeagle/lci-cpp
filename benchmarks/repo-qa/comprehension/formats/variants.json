@@ -99,6 +99,25 @@
     },
     {
       "answer": [
+        "NewSuperuserCommand",
+        "cmd/superuser.go"
+      ],
+      "name": "dict",
+      "variants": [
+        {
+          "id": "current",
+          "production_faithful": true,
+          "text": "{\"costs\":{\"body\":5351,\"meta\":618,\"parent\":302,\"related\":557,\"summary\":255},\"elements\":[{\"file\":\"cmd/superuser.go\",\"line\":16,\"matched\":[\"superuser\",\"command\"],\"name\":\"NewSuperuserCommand\",\"object_id\":\"XD\",\"signature\":\"func NewSuperuserCommand(app core.App) *cobra.Command\",\"tags\":{\"computed\":{\"cluster\":\"form\",\"module\":\"cmd\",\"words\":[\"new\",\"superuser\",\"command\"]}},\"type\":\"function\"},{\"file\":\"cmd/superuser.go\",\"line\":32,\"matched\":[\"superuser\",\"command\"],\"name\":\"superuserUpsertCommand\",\"object_id\":\"XE\",\"signature\":\"func superuserUpsertCommand(app core.App) *cobra.Command\",\"tags\":{\"computed\":{\"cluster\":\"form\",\"module\":\"cmd\",\"words\":[\"superuser\",\"upsert\",\"command\"]}},\"type\":\"function\"},{\"file\":\"cmd/superuser.go\",\"line\":72,\"matched\":[\"superuser\",\"command\"],\"name\":\"superuserCreateCommand\",\"object_id\":\"XG\",\"signature\":\"func superuserCreateCommand(app core.App) *cobra.Command\",\"tags\":{\"computed\":{\"cluster\":\"form\",\"module\":\"cmd\",\"words\":[\"superuser\",\"create\",\"command\"]}},\"type\":\"function\"},{\"file\":\"cmd/superuser.go\",\"line\":108,\"matched\":[\"superuser\",\"command\"],\"name\":\"superuserUpdateCommand\",\"object_id\":\"XI\",\"signature\":\"func superuserUpdateCommand(app core.App) *cobra.Command\",\"tags\":{\"computed\":{\"cluster\":\"form\",\"module\":\"cmd\",\"words\":[\"superuser\",\"update\",\"command\"]}},\"type\":\"function\"},{\"file\":\"cmd/superuser.go\",\"line\":142,\"matched\":[\"superuser\",\"command\"],\"name\":\"superuserDeleteCommand\",\"object_id\":\"XK\",\"signature\":\"func superuserDeleteCommand(app core.App) *cobra.Command\",\"tags\":{\"computed\":{\"cluster\":\"form\",\"module\":\"cmd\",\"words\":[\"superuser\",\"delete\",\"command\"]}},\"type\":\"function\"}],\"words\":[{\"elements_named\":58,\"names_where_comments_say_it\":[{\"elements\":5,\"word\":\"record\"}],\"word\":\"superuser\"},{\"elements_named\":149,\"word\":\"command\"}]}"
+        },
+        {
+          "id": "annotated",
+          "production_faithful": true,
+          "text": "ELEMENTS FOR superuser command [5, best first]\nfunction NewSuperuserCommand @ cmd/superuser.go:16 func NewSuperuserCommand(app core.App) *cobra.Command\nfunction superuserUpsertCommand @ cmd/superuser.go:32 func superuserUpsertCommand(app core.App) *cobra.Command\nfunction superuserCreateCommand @ cmd/superuser.go:72 func superuserCreateCommand(app core.App) *cobra.Command\nfunction superuserUpdateCommand @ cmd/superuser.go:108 func superuserUpdateCommand(app core.App) *cobra.Command\nfunction superuserDeleteCommand @ cmd/superuser.go:142 func superuserDeleteCommand(app core.App) *cobra.Command\nWORD {\"elements_named\": 58, \"names_where_comments_say_it\": [{\"elements\": 5, \"word\": \"record\"}], \"word\": \"superuser\"}\nWORD {\"elements_named\": 149, \"word\": \"command\"}"
+        }
+      ]
+    },
+    {
+      "answer": [
         "forms/record_upsert.go",
         "forms/record_upsert_test.go"
       ],

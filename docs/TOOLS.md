@@ -41,6 +41,30 @@ gated off — or a definitive lookup miss (symbol/file not found) returns a
 `reason` and `hint`, never an error result. Error results are reserved for
 caller mistakes (bad parameters) and genuine internal failures.
 
+## Levels of an element
+
+`list_symbols`, `inspect_symbol`, `browse_file`, `show`, `dict` and the
+`elements` of `search` say as much of a function or type as `levels` asks for:
+a comma-separated list, in any combination.
+
+| Level | Fields |
+|-------|--------|
+| tags | `tags.author`: what the source or a manifest says with `@lci:`. `tags.computed`: `words` (of its name and the names around it), `module`, `effects`, `cluster` (the part of the call graph it is in) |
+| name | `name`, `type`, `file`, `line`, `author_name` (`@lci:name`) |
+| signature | `signature`, `signature_types[]` with the `file` and `line` of each type of the project in it. In a list of many: the first line only |
+| summary | `summary{from, text}`: the first sentence of its comment, else `@lci:desc`; `from` is `comment`, `author` or `none` |
+| body | `body`: the comment and the code; `body_lines_left_out`, `body_stale` |
+| parent | `scope_chain[]`, `parent` with its `object_id`, name, place and summary |
+| related | `callers[]`, `callees[]`, `type_hierarchy`, `types[]`, `tests[]` |
+| meta | `end_line`, `lines_of_code`, `is_exported`, `complexity`, `incoming_refs`, `outgoing_refs`, `parameter_count`, `receiver_type`, flags; for one element also `lines_with_name` and `last_change` |
+
+Without `levels` the answer has tags, name and signature. `all` is every level
+but the body. The `object_id` always comes. `costs` says how many characters
+each level that was not asked for would add to this answer. The older `include`
+words still work: `doc` is summary, `scope` is parent, `callers`, `callees` and
+`type_hierarchy` are related, `refs` and `flags` are meta, `annotations` is
+tags.
+
 ## Tool index
 
 | Tool | Output | Purpose |
@@ -54,6 +78,7 @@ caller mistakes (bad parameters) and genuine internal failures.
 | [`inspect_symbol`](#inspect_symbol) | JSON | Deep inspect one symbol |
 | [`browse_file`](#browse_file) | JSON | Symbol outline for a file |
 | [`show`](#show) | text | Whole code of functions and types, by name or line range |
+| [`dict`](#dict) | JSON | What this project calls something, and the elements meant |
 | [`callers`](#callers) | JSON | Resolved call sites for a symbol |
 | [`index_stats`](#index_stats) | JSON | Index status + health |
 | [`debug_info`](#debug_info) | JSON | Deep diagnostics |
@@ -101,6 +126,7 @@ metadata.
 | `languages` | array | (empty) | Language filter (aliases ok), e.g. `["go","python"]`. |
 | `filter` | string | (empty) | Include ONLY matching files: comma-separated languages, extensions or globs, e.g. `go`, `md,*.yml`, `src/**/*.py`. |
 | `path` | string | (empty) | Root-relative scope: directory prefix (`src/http`) or glob (`**/*.kt`). |
+| `levels` | string | `tags,name,signature` | What to say of each entry of `elements`; see [Levels](#levels-of-an-element). |
 
 **Output** (default): `{results[], other_files{}, showing, total_matches}`.
 `results[]` groups hits per file: `{file, hits[]}`. Each hit: `line`, `match`
@@ -118,6 +144,15 @@ unique_files}`. `output=count` → `{total_matches, unique_files, counts{}}`.
 `output=graph` → `{mode:"graph", traversal:"ranked-search", start[],
 nodes[]}` where each node carries `label`, `src`, `loc`, and indexed symbol
 metadata when a search hit belongs to a symbol.
+
+### Elements
+
+A pattern of two or more plain words, such as `worktree folder`, also gets
+`elements[]`: up to 10 functions and types whose names, tags, summaries and
+parents have those words, best first, with `matched` saying which words were
+found where, and `costs`. The words go through the project's dictionary (see
+[`dict`](#dict)) first. One word, `patterns`, a regex, and the `cs`, `wb` and
+`iv` flags search text only.
 
 ### Semantic ranking
 
@@ -284,15 +319,14 @@ Enumerate + filter symbols across the index. The "ls" for code.
 | `sort` | string | `name` | `name`, `complexity`, `refs`, `line`, `params` (file/line tiebreak). |
 | `max` | integer | 50 | Clamped [1, 500]. |
 | `offset` | integer | 0 | Pagination offset. |
-| `include` | string | `signature,ids` | `signature`, `doc`, `refs`, `callers`, `callees`, `scope`, `ids`, `all`. |
+| `levels` | string | `tags,name,signature` | See [Levels](#levels-of-an-element). |
+| `include` | string | (empty) | Older name of `levels`. |
 
 **Output**: `{symbols[], total, showing, has_more,
 declarations_without_body?, symbols_unknown?, unread_parts?,
 first_unread_line?}` (the last four, as in `browse_file`, when `file`
-names one file). Each symbol always has
-`name`, `type`, `file`, `line`, `is_exported`; conditionally `object_id`,
-`signature`, `doc_comment`, `complexity`, `parameter_count`, `receiver_type`,
-`incoming_refs`/`outgoing_refs`, `callers[]`, `callees[]`, `scope_chain[]`.
+names one file), and `costs`. Each symbol has its `object_id` and the fields of
+the levels asked for.
 
 **Errors**: missing `kind`.
 
@@ -310,14 +344,11 @@ Deep inspection of one symbol by name or ID.
 | `id` | string | (empty) | Encoded object ID(s), comma-separated. |
 | `file` | string | (empty) | Glob disambiguator. |
 | `type` | string | (empty) | Symbol-type disambiguator. |
-| `include` | string | `all` | `signature`, `doc`, `callers`, `callees`, `type_hierarchy`, `scope`, `refs`, `annotations`, `flags`, `all`. |
+| `levels` | string | `tags,name,signature` | See [Levels](#levels-of-an-element). |
+| `include` | string | (empty) | Older name of `levels`. |
 
-**Output**: `{symbols[], count}`. Each symbol: `name`, `object_id`, `type`,
-`file`, `line`, `is_exported`, `complexity`, `parameter_count`; conditionally
-`signature`, `doc_comment`, `function_flags[]`, `variable_flags[]`,
-`callers[]`, `callees[]`, `type_hierarchy{implements,implemented_by,extends,extended_by}`,
-`scope_chain[]`, `incoming_refs`/`outgoing_refs`, `annotations[]`,
-`receiver_type`.
+**Output**: `{symbols[], count, costs}`. Each symbol has its `object_id` and the
+fields of the levels asked for.
 
 **Errors**: neither `name` nor `id`.
 
@@ -337,7 +368,8 @@ Symbol outline for a single file, with optional stats.
 | `sort` | string | `line` | `line`, `name`, `type`, `complexity`, `refs`. |
 | `max` | integer | 100 | Clamped [1, 100000]. |
 | `locals` | boolean | false | Also list variables and parameters inside functions. |
-| `include` | string | `signature,ids` | As `list_symbols`. |
+| `levels` | string | `tags,name,signature` | See [Levels](#levels-of-an-element). |
+| `include` | string | (empty) | Older name of `levels`. |
 | `show_stats` | boolean | false | Append file-level stats. |
 
 **Output**: `{file{path,file_id,language}, symbols[], total, showing,
@@ -381,6 +413,7 @@ attributes and whole body, as plain text.
 |-------|------|---------|-------------|
 | `targets` | string | — | Required. One or more, comma-separated; see below. |
 | `max_lines` | integer | 200 | Most lines for one target. |
+| `levels` | string | (empty) | Answer as JSON with these levels of each target instead of its code; see [Levels](#levels-of-an-element). |
 
 A target is one of:
 
@@ -400,8 +433,53 @@ without one:
 - A file that changed since it was indexed is marked, because the lines may no
   longer be its code.
 
+With `levels`: `{symbols[], not_found[], costs, text?}`, where `text` says why a
+target named nothing.
+
 **Errors**: missing `targets`; `max_lines` under 1; no target named anything.
 A target that names nothing beside others that do is explained in the text.
+
+---
+
+## dict
+
+What this project calls something. Ask before you name a new function or look
+for one with words of your own.
+
+| Param | Type | Default | Description |
+|-------|------|---------|-------------|
+| `word` | string | — | One word or several. Either this or `name`. |
+| `name` | string | — | A name to check before you use it. |
+| `kind` | string | (empty) | With `name`: what it is for, such as `function` or `class`. |
+| `file` | string | (empty) | With `name`: the file it is for. |
+| `levels` | string | `tags,name,signature` | What to say of each element; see [Levels](#levels-of-an-element). |
+| `path` | string | (empty) | Only elements under this folder. |
+| `max` | integer | 10 | Most elements, at most 100. |
+
+**Output**: `{words[], elements[], costs}`. Each of `words`:
+
+- `word`, `elements_named`: how many elements have it in their name
+- `term{name, meaning, avoid[], file}`: when the project's `CONTEXT.md` or
+  `GLOSSARY.md` has it, as the term itself or as a word to avoid
+- `names_where_comments_say_it[]`: words in the names of the elements whose
+  comments have this word, with how many `elements`
+- `guesses[]`: words that often mean the same elsewhere, only when the project
+  says nothing about it
+
+`elements[]` are as in `search`.
+
+With `name`: `{name, findings[], elements[], costs}`. A finding has `issue_type`,
+`issue`, `suggestion` and an example in `similar_names`:
+
+- `synonym_split`: the project has another word for this
+- `mixed_terms`: the name has two words for one concept
+- `same_words`: an element has the same words in another form or order
+- `case_mismatch`: not the case of the language; a test may have the case of the
+  project's other tests
+- `hard_to_find`: for an element that exists: a search for what its comment says
+  shows others first
+
+**Errors**: neither or both of `word` and `name`; an unknown level.
 
 ---
 
@@ -684,7 +762,7 @@ project root and runs `git::Analyzer`. Emits the canonical report shape
 | `scope` | string | `staged` | `staged`, `wip` (all uncommitted), `commit`, `range`. |
 | `base_ref` | string | (empty) | Base ref for `commit`/`range` (e.g. `HEAD~1`, `main`). |
 | `target_ref` | string | (empty) | Target ref for `range` (defaults to HEAD). |
-| `focus` | array | (all) | Subset of `duplicates`, `naming`, `metrics`. |
+| `focus` | array | `duplicates`, `naming`, `metrics` | These three, or `words`: the changed names against the project's dictionary, with the findings of [`dict`](#dict). |
 | `similarity_threshold` | number | 0.8 | Duplicate-detection threshold (0–1). |
 | `max_findings` | integer | 20 | Max findings per category. |
 

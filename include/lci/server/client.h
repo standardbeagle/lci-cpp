@@ -113,10 +113,29 @@ class Client {
     std::optional<nlohmann::json> browse_file(const BrowseFileRequest& req,
                                               std::string& error);
 
-    /// The code behind each target; see show_source.
+    /// A name against the project's words; `kind` and `file` may be empty.
+    std::optional<nlohmann::json> name_check(const std::string& name,
+                                             const std::string& kind,
+                                             const std::string& file,
+                                             int max_elements,
+                                             const std::string& levels,
+                                             std::string& error);
+
+    /// What the project calls something, and the elements meant by it; see
+    /// dictionary_answer.
+    std::optional<nlohmann::json> dict(const std::string& question,
+                                       int max_elements,
+                                       const std::string& levels,
+                                       const std::vector<std::string>& paths,
+                                       const std::string& at,
+                                       std::string& error);
+
+    /// The code behind each target; see show_source. With `levels` these of
+    /// each element instead; see levels_of.
     std::optional<nlohmann::json> show(const std::vector<std::string>& targets,
                                        int max_lines, const std::string& at,
-                                       std::string& error);
+                                       std::string& error,
+                                       const std::string& levels = {});
 
     /// The functions that changed between two commits, `base..head` as git
     /// writes it, or since `base`.

@@ -111,8 +111,8 @@ TEST(McpResponse, LossyDumpToleratesInvalidUtf8) {
 
 // -- Tool registration tests --------------------------------------------------
 
-TEST_F(McpServerTest, RegistersAll16Tools) {
-    EXPECT_EQ(server_->tool_count(), 16u);
+TEST_F(McpServerTest, RegistersAll17Tools) {
+    EXPECT_EQ(server_->tool_count(), 17u);
     // Registration order follows the register_*_handlers bundle order (not a
     // single registrar), so assert distinct names (no shadow double-registration
     // under forward-iter dispatch) + presence of the boundary tools, not order.
@@ -120,7 +120,7 @@ TEST_F(McpServerTest, RegistersAll16Tools) {
     for (size_t i = 0; i < server_->tool_count(); ++i) {
         names.insert(server_->tool_at(i).name);
     }
-    EXPECT_EQ(names.size(), 16u) << "tool names must be unique (no shadows)";
+    EXPECT_EQ(names.size(), 17u) << "tool names must be unique (no shadows)";
     EXPECT_TRUE(names.count("info"));
     EXPECT_TRUE(names.count("search"));
     EXPECT_TRUE(names.count("browse_file"));
@@ -559,6 +559,7 @@ TEST_F(McpServerTest, EverySchemaParameterHasAReader) {
         {"list_symbols", {"handlers_explore.cpp"}},
         {"callers", {"handlers_explore.cpp"}},
         {"show", {"handlers_explore.cpp"}},
+        {"dict", {"handlers_explore.cpp"}},
         {"inspect_symbol", {"handlers_explore.cpp"}},
         {"code_insight", {"handlers_analysis.cpp", "insight_sections.cpp",
                           "insight_model.cpp"}},
@@ -713,7 +714,7 @@ TEST_F(McpStdioTest, ToolsList) {
     EXPECT_EQ(tools_resp["id"], 2);
 
     auto& tools = tools_resp["result"]["tools"];
-    EXPECT_EQ(tools.size(), 16u);
+    EXPECT_EQ(tools.size(), 17u);
 
     // Tools emit alphabetically by name. First tool alphabetically across the
     // 15 registered names is "browse_file".
@@ -1187,7 +1188,8 @@ TEST_F(McpStdioTest, AllToolNamesPresent) {
     // lexicographically against the C++ registration set.
     std::vector<std::string> expected = {
         "browse_file",     "callers",        "code_insight",   "context",
-        "debug_info",      "find_files",     "get_context",
+        "debug_info",      "dict",           "find_files",
+        "get_context",
         "git_analysis",    "index_stats",    "info",
         "inspect_symbol",  "list_symbols",   "search",
         "semantic_annotations", "show",

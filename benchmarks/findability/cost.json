@@ -1,0 +1,200 @@
+{
+ "beagle-term": {
+  "before": {
+   "ready_ms": {
+    "median": 15413.8,
+    "least": 14294.1,
+    "most": 24798.3
+   },
+   "ready_mb": {
+    "median": 741.5,
+    "least": 738.8,
+    "most": 763.4
+   },
+   "index_ms": {
+    "median": 15240,
+    "least": 14208,
+    "most": 24664
+   },
+   "words_ms": {
+    "median": 18.8,
+    "least": 13.8,
+    "most": 41.5
+   },
+   "words_mb": {
+    "median": 742.0,
+    "least": 739.1,
+    "most": 763.7
+   },
+   "again_ms": {
+    "median": 19.2,
+    "least": 14.9,
+    "most": 45.1
+   }
+  },
+  "after": {
+   "ready_ms": {
+    "median": 16496.1,
+    "least": 15235.2,
+    "most": 24262.8
+   },
+   "ready_mb": {
+    "median": 764.5,
+    "least": 741.5,
+    "most": 772.2
+   },
+   "index_ms": {
+    "median": 16342,
+    "least": 15084,
+    "most": 24000
+   },
+   "words_ms": {
+    "median": 791.9,
+    "least": 620.3,
+    "most": 923.3
+   },
+   "words_mb": {
+    "median": 803.8,
+    "least": 780.9,
+    "most": 812.9
+   },
+   "again_ms": {
+    "median": 28.3,
+    "least": 25.0,
+    "most": 41.2
+   }
+  }
+ },
+ "flask": {
+  "before": {
+   "ready_ms": {
+    "median": 259.1,
+    "least": 257.4,
+    "most": 263.8
+   },
+   "ready_mb": {
+    "median": 40.8,
+    "least": 39.9,
+    "most": 42.7
+   },
+   "index_ms": {
+    "median": 187,
+    "least": 105,
+    "most": 222
+   },
+   "words_ms": {
+    "median": 7.0,
+    "least": 4.3,
+    "most": 14.9
+   },
+   "words_mb": {
+    "median": 41.1,
+    "least": 40.3,
+    "most": 43.0
+   },
+   "again_ms": {
+    "median": 6.4,
+    "least": 3.7,
+    "most": 8.1
+   }
+  },
+  "after": {
+   "ready_ms": {
+    "median": 258.1,
+    "least": 255.2,
+    "most": 262.2
+   },
+   "ready_mb": {
+    "median": 41.4,
+    "least": 39.9,
+    "most": 42.2
+   },
+   "index_ms": {
+    "median": 158,
+    "least": 94,
+    "most": 227
+   },
+   "words_ms": {
+    "median": 15.9,
+    "least": 11.7,
+    "most": 27.8
+   },
+   "words_mb": {
+    "median": 42.3,
+    "least": 41.5,
+    "most": 43.4
+   },
+   "again_ms": {
+    "median": 6.7,
+    "least": 5.3,
+    "most": 17.4
+   }
+  }
+ },
+ "agnt": {
+  "before": {
+   "ready_ms": {
+    "median": 8064.5,
+    "least": 7503.3,
+    "most": 11160.4
+   },
+   "ready_mb": {
+    "median": 489.8,
+    "least": 488.7,
+    "most": 526.0
+   },
+   "index_ms": {
+    "median": 7920,
+    "least": 7363,
+    "most": 11036
+   },
+   "words_ms": {
+    "median": 14.7,
+    "least": 11.0,
+    "most": 26.7
+   },
+   "words_mb": {
+    "median": 490.2,
+    "least": 489.0,
+    "most": 526.8
+   },
+   "again_ms": {
+    "median": 14.5,
+    "least": 12.1,
+    "most": 23.8
+   }
+  },
+  "after": {
+   "ready_ms": {
+    "median": 8872.1,
+    "least": 7910.3,
+    "most": 12403.2
+   },
+   "ready_mb": {
+    "median": 495.1,
+    "least": 489.8,
+    "most": 526.6
+   },
+   "index_ms": {
+    "median": 8696,
+    "least": 7739,
+    "most": 12269
+   },
+   "words_ms": {
+    "median": 346.2,
+    "least": 297.7,
+    "most": 425.2
+   },
+   "words_mb": {
+    "median": 518.2,
+    "least": 512.0,
+    "most": 550.4
+   },
+   "again_ms": {
+    "median": 21.5,
+    "least": 17.0,
+    "most": 25.2
+   }
+  }
+ }
+}

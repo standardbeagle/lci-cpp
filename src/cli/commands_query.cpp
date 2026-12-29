@@ -2,6 +2,7 @@
 
 #include "name_aggregation.h"
 #include "commands_shared.h"
+#include "print_element.h"
 
 #include <algorithm>
 #include <cctype>
@@ -16,6 +17,7 @@
 #include <string_view>
 
 #include <lci/core/callers_report.h>
+#include <lci/core/element_levels.h>
 #include <lci/indexing/pipeline_scanner.h>
 #include <lci/semantic/fuzzy_matcher.h>
 #include <nlohmann/json.hpp>
@@ -28,6 +30,11 @@ namespace lci {
 namespace cli {
 
 namespace fs = std::filesystem;
+
+namespace {
+/// What a reader gets who asks for no levels (kDefaultLevels).
+constexpr const char* kDefaultLevelWords = "tags,name,signature";
+}  // namespace
 
 // -- git-analyze command ------------------------------------------------------
 
@@ -427,7 +434,13 @@ int run_symbols(const GlobalFlags& flags, const std::string& kind,
                 bool exported, const std::string& file,
                 const std::string& name, const std::string& receiver,
                 int min_complexity, int max_complexity,
-                const std::string& sort, int max_results, bool json_output) {
+                const std::string& sort, int max_results,
+                const std::string& levels, bool json_output) {
+    // Also when nothing matches, and then no answer would say so.
+    if (std::string error; !levels.empty() && !parse_levels(levels, error)) {
+        std::cerr << "Error: " << error << "\n";
+        return 1;
+    }
     Config cfg;
     if (std::string err = load_config_with_overrides(flags, cfg); !err.empty()) {
         std::cerr << "Error: " << err << "\n";
@@ -516,61 +529,54 @@ int run_symbols(const GlobalFlags& flags, const std::string& kind,
     result["showing"] = showing;
     result["has_more"] = showing < total_after_filter;
 
+    // Programs read the older fields unless they ask for levels.
+    if (json_output && levels.empty()) {
+        std::cout << result.dump(2) << "\n";
+        return 0;
+    }
+    if (showing > 0) {
+        InspectSymbolRequest shown;
+        shown.rows = true;
+        shown.levels = levels.empty() ? kDefaultLevelWords : levels;
+        for (const auto& sym : symbols_arr) {
+            if (!shown.id.empty()) shown.id += ',';
+            shown.id += sym.at("object_id").get_ref<const std::string&>();
+        }
+        std::string error;
+        auto told = client->inspect_symbol(shown, error);
+        if (told && told->at("symbols").size() != symbols_arr.size()) {
+            error = "the index changed meanwhile; ask again";
+            told.reset();
+        }
+        if (!told) {
+            std::cerr << "Error: list symbols failed: " << error << "\n";
+            return 1;
+        }
+        result["symbols"] = std::move(told->at("symbols"));
+        if (told->contains("costs")) result["costs"] = told->at("costs");
+    }
     if (json_output) {
         std::cout << result.dump(2) << "\n";
         return 0;
     }
 
-    // Text output matching Go implementation
-    for (const auto& sym : symbols_arr) {
-        std::string sig = sym.value("signature", "");
-        if (sig.empty()) {
-            sig = sym.value("name", "");
-        }
-        std::string exp_str;
-        if (sym.value("is_exported", false)) {
-            exp_str = " [exported]";
-        }
-        std::string comp_str;
-        int comp = sym.value("complexity", 0);
-        if (comp > 0) {
-            char buf[32];
-            std::snprintf(buf, sizeof(buf), " (complexity:%d)", comp);
-            comp_str = buf;
-        }
-        std::printf("%s:%d: %s %s%s%s\n", sym.value("file", "").c_str(),
-                    sym.value("line", 0), sym.value("type", "").c_str(),
-                    sig.c_str(), exp_str.c_str(), comp_str.c_str());
-    }
+    for (const auto& sym : result["symbols"]) print_element(sym);
 
     if (showing < total_after_filter) {
         std::printf("\n(%d of %d shown, use --max to see more)\n", showing,
                     total_after_filter);
     }
     print_what_has_no_symbol(result);
+    print_costs(result);
 
     return 0;
 }
 
 // -- inspect command ----------------------------------------------------------
 
-namespace {
-
-// JSON output keeps the full list; text mode aggregates via
-// cli::format_aggregated_names.
-void print_aggregated_names(const nlohmann::json& arr, const char* label) {
-    std::vector<std::string> names;
-    names.reserve(arr.size());
-    for (const auto& c : arr) names.push_back(c.get<std::string>());
-    std::printf("  %s: %s\n", label,
-                format_aggregated_names(names).c_str());
-}
-
-}  // namespace
-
 int run_inspect(const GlobalFlags& flags, const std::string& name,
                 const std::string& type, const std::string& file,
-                const std::string& include_sections, bool json_output) {
+                const std::string& levels, bool json_output) {
     Config cfg;
     if (std::string err = load_config_with_overrides(flags, cfg); !err.empty()) {
         std::cerr << "Error: " << err << "\n";
@@ -588,7 +594,11 @@ int run_inspect(const GlobalFlags& flags, const std::string& name,
     req.name = name;
     req.type = type;
     req.file = file;
-    req.include = include_sections.empty() ? "signature" : include_sections;
+    if (levels.empty() && json_output) {
+        req.include = "all";  // the older fields, which programs read
+    } else {
+        req.levels = levels.empty() ? kDefaultLevelWords : levels;
+    }
 
     std::string insp_err;
     auto result = client->inspect_symbol(req, insp_err);
@@ -615,128 +625,62 @@ int run_inspect(const GlobalFlags& flags, const std::string& name,
         print_symbol_suggestions(*client, name);
         return 0;
     }
-    if (result->contains("symbols") && (*result)["symbols"].is_array()) {
-        int idx = 0;
-        for (const auto& sym : (*result)["symbols"]) {
-            if (idx > 0) {
-                std::printf("---\n");
-            }
-            std::printf("%s (%s) %s:%d\n", sym.value("name", "").c_str(),
-                        sym.value("type", "").c_str(),
-                        sym.value("file", "").c_str(),
-                        sym.value("line", 0));
-
-            std::string sig = sym.value("signature", "");
-            if (!sig.empty()) {
-                std::printf("  Signature: %s\n", sig.c_str());
-            }
-            std::string doc = sym.value("doc_comment", "");
-            if (!doc.empty()) {
-                std::printf("  Doc: %s\n", doc.c_str());
-            }
-            int comp = sym.value("complexity", 0);
-            if (comp > 0) {
-                std::printf("  Complexity: %d\n", comp);
-            }
-            std::string recv = sym.value("receiver_type", "");
-            if (!recv.empty()) {
-                std::printf("  Receiver: %s\n", recv.c_str());
-            }
-            if (sym.contains("callers") && sym["callers"].is_array() &&
-                !sym["callers"].empty()) {
-                print_aggregated_names(sym["callers"], "Callers");
-            }
-            if (sym.contains("callees") && sym["callees"].is_array() &&
-                !sym["callees"].empty()) {
-                print_aggregated_names(sym["callees"], "Callees");
-            }
-            if (sym.contains("type_hierarchy") &&
-                !sym["type_hierarchy"].is_null()) {
-                auto& th = sym["type_hierarchy"];
-                if (th.contains("implements") && !th["implements"].empty()) {
-                    std::printf("  Implements: ");
-                    bool first = true;
-                    for (const auto& v : th["implements"]) {
-                        if (!first) std::printf(", ");
-                        std::printf("%s", v.get<std::string>().c_str());
-                        first = false;
-                    }
-                    std::printf("\n");
-                }
-                if (th.contains("implemented_by") &&
-                    !th["implemented_by"].empty()) {
-                    std::printf("  Implemented by: ");
-                    bool first = true;
-                    for (const auto& v : th["implemented_by"]) {
-                        if (!first) std::printf(", ");
-                        std::printf("%s", v.get<std::string>().c_str());
-                        first = false;
-                    }
-                    std::printf("\n");
-                }
-            }
-            if (sym.contains("scope_chain") && sym["scope_chain"].is_array() &&
-                !sym["scope_chain"].empty()) {
-                std::printf("  Scope: ");
-                bool first = true;
-                for (const auto& s : sym["scope_chain"]) {
-                    if (!first) std::printf(" > ");
-                    std::printf("%s", s.get<std::string>().c_str());
-                    first = false;
-                }
-                std::printf("\n");
-            }
-            if (sym.contains("annotations") &&
-                sym["annotations"].is_array() &&
-                !sym["annotations"].empty()) {
-                std::printf("  Annotations: ");
-                bool first = true;
-                for (const auto& a : sym["annotations"]) {
-                    if (!first) std::printf(", ");
-                    std::printf("%s", a.get<std::string>().c_str());
-                    first = false;
-                }
-                std::printf("\n");
-            }
-            // A resolved count of 0 is no proof of an unused symbol while
-            // calls of its name stay unattributed: name them beside it.
-            const int dynamic = sym.value("dynamic_callers", 0);
-            const int unresolved = sym.value("unresolved_callers", 0);
-            const int incoming = sym.value("incoming_refs", 0);
-            std::string in = std::to_string(incoming) + " incoming";
-            if (dynamic + unresolved > 0) {
-                in = incoming > 0 ? std::to_string(incoming) +
-                                        " confirmed incoming"
-                                  : std::string("none confirmed incoming");
-                if (dynamic > 0) {
-                    in += " + " + std::to_string(dynamic) + " " +
-                          sym.value("dynamic_certainty", "possible") +
-                          " (receiver type unknown)";
-                }
-                if (unresolved > 0) {
-                    in += " + " + std::to_string(unresolved) + " unresolved";
-                }
-            }
-            std::printf("  Refs: %s, %d outgoing\n", in.c_str(),
-                        sym.value("outgoing_refs", 0));
-            if (sym.contains("lines_with_name")) {
-                std::printf("  Lines with this name: %d%s (lci refs %s)\n",
-                            sym["lines_with_name"].get<int>(),
-                            sym.value("lines_with_name_more", false) ? "+" : "",
-                            std::string(last_name(sym.value("name", name)))
-                                .c_str());
-            }
-            ++idx;
-        }
-    }
-
+    for (const auto& sym : (*result)["symbols"]) print_element(sym);
+    print_costs(*result);
     return 0;
 }
 
 // -- show command -------------------------------------------------------------
 
-int run_show(const GlobalFlags& flags, const std::vector<std::string>& targets,
-             int max_lines, const std::string& at, bool json_output) {
+namespace {
+
+std::string other_words(const nlohmann::json& words) {
+    std::string out;
+    for (const auto& w : words) {
+        if (!out.empty()) out += ", ";
+        out += w.at("word").get<std::string>() + " (" +
+               std::to_string(w.at("elements").get<int>()) + ")";
+    }
+    return out;
+}
+
+void print_word(const nlohmann::json& use) {
+    const std::string word = use.at("word");
+    if (use.contains("term")) {
+        const auto& term = use["term"];
+        std::cout << word << ": the term here is \""
+                  << term.at("name").get<std::string>() << "\" ("
+                  << term.at("file").get<std::string>() << ")";
+        const std::string meaning = term.at("meaning");
+        if (!meaning.empty()) std::cout << ": " << meaning;
+        std::string avoid;
+        for (const auto& other : term.at("avoid")) {
+            avoid += (avoid.empty() ? "" : ", ") + other.get<std::string>();
+        }
+        if (!avoid.empty()) std::cout << "; not to be used: " << avoid;
+        std::cout << "\n";
+    }
+    std::cout << word << ": in the name of "
+              << use.at("elements_named").get<int>() << " elements";
+    if (use.contains("names_where_comments_say_it")) {
+        std::cout << "; where comments say it, names say "
+                  << other_words(use["names_where_comments_say_it"]);
+    }
+    if (use.contains("guesses")) {
+        const std::string guesses = other_words(use["guesses"]);
+        std::cout << "; nothing in this project explains it"
+                  << (guesses.empty() ? ""
+                                      : ", usual synonyms in names here: " +
+                                            guesses);
+    }
+    std::cout << "\n";
+}
+
+}  // namespace
+
+int run_dict(const GlobalFlags& flags, const std::string& question,
+             int max_elements, const std::string& at, const std::string& levels,
+             bool json_output) {
     Config cfg;
     if (std::string err = load_config_with_overrides(flags, cfg); !err.empty()) {
         std::cerr << "Error: " << err << "\n";
@@ -745,7 +689,82 @@ int run_show(const GlobalFlags& flags, const std::vector<std::string>& targets,
     std::string error;
     auto client = ensure_server_running(cfg, flags, error);
     if (client && !at.empty()) client->set_timeout(Client::kCommitTimeout);
-    auto shown = client ? client->show(targets, max_lines, at, error)
+    const auto answer =
+        client ? client->dict(question, max_elements, levels, {}, at, error)
+               : std::nullopt;
+    if (!answer) {
+        std::cerr << "Error: dict failed: " << error << "\n";
+        return 1;
+    }
+    const auto& elements = answer->at("elements");
+    bool known = !elements.empty();
+    for (const auto& use : answer->at("words")) {
+        known = known || use.contains("term") ||
+                use.at("elements_named").get<int>() > 0;
+    }
+    if (json_output) {
+        std::cout << answer->dump(2) << "\n";
+        return known ? 0 : 1;
+    }
+    for (const auto& use : answer->at("words")) print_word(use);
+    std::cout << std::flush;
+    for (const auto& element : elements) print_element(element);
+    if (!elements.empty()) print_costs(*answer);
+    return known ? 0 : 1;
+}
+
+int run_name_check(const GlobalFlags& flags, const std::string& name,
+                   const std::string& kind, const std::string& file,
+                   int max_elements, const std::string& levels,
+                   bool json_output) {
+    Config cfg;
+    if (std::string err = load_config_with_overrides(flags, cfg); !err.empty()) {
+        std::cerr << "Error: " << err << "\n";
+        return 2;
+    }
+    std::string error;
+    auto client = ensure_server_running(cfg, flags, error);
+    const auto answer = client ? client->name_check(name, kind, file,
+                                                    max_elements, levels, error)
+                               : std::nullopt;
+    if (!answer) {
+        std::cerr << "Error: name-check failed: " << error << "\n";
+        return 2;
+    }
+    const auto& findings = answer->at("findings");
+    if (json_output) {
+        std::cout << answer->dump(2) << "\n";
+        return findings.empty() ? 0 : 1;
+    }
+    for (const auto& finding : findings) {
+        std::cout << finding.value("issue_type", "") << ": "
+                  << finding.value("issue", "") << "\n  -> "
+                  << finding.value("suggestion", "") << "\n";
+    }
+    if (findings.empty()) {
+        std::cout << "Nothing here speaks against '" << name << "'.\n";
+    }
+    const auto& elements = answer->at("elements");
+    if (!elements.empty()) {
+        std::cout << "What a search for its words finds:\n" << std::flush;
+        for (const auto& element : elements) print_element(element);
+        print_costs(*answer);
+    }
+    return findings.empty() ? 0 : 1;
+}
+
+int run_show(const GlobalFlags& flags, const std::vector<std::string>& targets,
+             int max_lines, const std::string& at, const std::string& levels,
+             bool json_output) {
+    Config cfg;
+    if (std::string err = load_config_with_overrides(flags, cfg); !err.empty()) {
+        std::cerr << "Error: " << err << "\n";
+        return 1;
+    }
+    std::string error;
+    auto client = ensure_server_running(cfg, flags, error);
+    if (client && !at.empty()) client->set_timeout(Client::kCommitTimeout);
+    auto shown = client ? client->show(targets, max_lines, at, error, levels)
                         : std::nullopt;
     if (!shown) {
         std::cerr << "Error: show failed: " << error << "\n";
@@ -753,6 +772,10 @@ int run_show(const GlobalFlags& flags, const std::vector<std::string>& targets,
     }
     if (json_output) {
         std::cout << shown->dump(2) << "\n";
+    } else if (!levels.empty()) {
+        for (const auto& sym : shown->at("symbols")) print_element(sym);
+        std::cout << std::flush << shown->value("text", "");
+        print_costs(*shown);
     } else {
         std::cout << shown->at("text").get_ref<const std::string&>();
     }
@@ -861,7 +884,8 @@ int run_browse(const GlobalFlags& flags, const std::string& file_path,
                const std::string& at,
                const std::string& kind, bool exported,
                const std::string& sort, int max_results, bool show_locals,
-               bool show_imports, bool show_stats, bool json_output) {
+               bool show_imports, bool show_stats, const std::string& levels,
+               bool json_output) {
     Config cfg;
     if (std::string err = load_config_with_overrides(flags, cfg); !err.empty()) {
         std::cerr << "Error: " << err << "\n";
@@ -886,6 +910,7 @@ int run_browse(const GlobalFlags& flags, const std::string& file_path,
     req.locals = show_locals;
     req.show_imports = show_imports;
     req.show_stats = show_stats;
+    req.levels = levels.empty() && !json_output ? kDefaultLevelWords : levels;
     if (exported) {
         req.exported = true;
     }
@@ -951,20 +976,11 @@ int run_browse(const GlobalFlags& flags, const std::string& file_path,
         int total = result->value("total", 0);
         std::printf("\nSymbols (%d):\n", total);
         for (const auto& sym : (*result)["symbols"]) {
-            std::string sig = sym.value("signature", "");
-            if (sig.empty()) {
-                sig = sym.value("name", "");
-            }
-            std::string exp_str;
-            if (sym.value("is_exported", false)) {
-                exp_str = " [exported]";
-            }
-            std::printf("  %4d: %-10s %s%s\n", sym.value("line", 0),
-                        sym.value("type", "").c_str(), sig.c_str(),
-                        exp_str.c_str());
+            print_element(sym, "  ");
         }
         print_browse_left_out(*result, file_path, at, kind, exported, sort,
                               show_locals);
+        print_costs(*result);
     }
 
     return 0;

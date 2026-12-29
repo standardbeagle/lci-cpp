@@ -37,7 +37,13 @@ template strings such as `` sql`` `` / `` gql`` ``).
 ```sh
 lci search "myFunction"
 lci s "myFunction" src/          # alias: s
+lci search "worktree folder"     # a question: functions and types first, then lines
 ```
+
+Two or more plain words, without a flag that picks lines, also ask for the
+functions and types whose names, tags, comments and parents have those words.
+They come before the lines, and with `--json` under `elements`. The question goes
+through the project's dictionary, below.
 
 ## Grep
 
@@ -54,6 +60,65 @@ Ultra-fast text search, grep-style output. Shares most of `search`'s flags
 lci def SYMBOL      # alias: d — find symbol definition; --max N lists more than 100
 lci refs SYMBOL      # find symbol references
 lci tree SYMBOL       # function call hierarchy with annotations
+```
+
+## The project's words
+
+```sh
+lci dict checkout                       # what this project calls it, and the elements meant
+lci name-check CheckoutFolder           # is there a word or a function for this already?
+lci name-check folderFor --kind function --file src/worktrees.ts
+```
+
+`lci dict` answers with the term of the project's glossary (`CONTEXT.md` or
+`GLOSSARY.md` at its root), how many names have the word, the words that names
+use where comments say yours, and the functions and types meant. A glossary
+entry looks like this:
+
+```md
+**Worktree**: a second folder of the same repository.
+_Avoid_: checkout, clone
+```
+
+lci's own list of synonyms comes last, as a guess, for a word that the project
+does not use at all.
+
+`lci name-check` names the project's word and an example when a name uses
+another word for it, mixes two words for one thing, or has the same words as an
+existing element. Its exit code is 1 when it finds something. `lci git-analyze
+--focus words` checks the names that a change touches, and says when a search
+for what a function's comment says shows others first.
+
+## How much of an element
+
+`lci show`, `symbols`, `inspect`, `browse`, `search` and `dict` take `--levels`,
+in any combination:
+
+| Level | Says |
+|-------|------|
+| `tags` | the author's `@lci:` words, and apart from them computed ones: words, module, effects, cluster |
+| `name` | name, kind and place |
+| `signature` | with the types in it and where they are defined |
+| `summary` | one sentence: its comment's first, else `@lci:desc` |
+| `body` | the code |
+| `parent` | the names around it, and what the nearest one is for |
+| `related` | callers, callees, types, implementations, tests |
+| `meta` | size, complexity, use, last change |
+| `all` | every one but `body` |
+
+```sh
+lci show Mover.Move --levels signature,summary
+lci show Mover --levels summary,related --json
+```
+
+The answer ends with the number of characters that each other level would add.
+Without `--levels` you get tags, name and signature; `lci show` prints the code.
+
+Two comments give an element words of its own:
+
+```cs
+// @lci:name[Worktree folder]
+// @lci:desc[Where the files of a branch are]
 ```
 
 ## Reading code
@@ -111,7 +176,8 @@ commit where it left `base`, and without `head` both mean `HEAD`, as in git.
 lci git-analyze
 ```
 
-Analyzes working-set changes for duplicates, naming, and complexity.
+Analyzes working-set changes for duplicates, naming, and complexity. `--focus
+words` checks changed names against the project's dictionary.
 
 ## Index server
 

@@ -1171,11 +1171,19 @@ std::vector<SymbolID> ReferenceTracker::get_derived_types(
 
 TypeRelationships ReferenceTracker::get_type_relationships(
     SymbolID symbol_id) const {
+    return load_snapshot()->get_type_relationships(symbol_id);
+}
+
+TypeRelationships ReferenceTracker::Snapshot::get_type_relationships(
+    SymbolID symbol_id) const {
+    const auto linked = [&](bool incoming, ReferenceType type) {
+        return get_symbols_by_ref_type(symbol_id, incoming, type);
+    };
     return TypeRelationships{
-        .implements = get_implemented_interfaces(symbol_id),
-        .implemented_by = get_implementors(symbol_id),
-        .extends = get_base_types(symbol_id),
-        .extended_by = get_derived_types(symbol_id),
+        .implements = linked(false, ReferenceType::Implements),
+        .implemented_by = linked(true, ReferenceType::Implements),
+        .extends = linked(false, ReferenceType::Extends),
+        .extended_by = linked(true, ReferenceType::Extends),
     };
 }
 
@@ -1183,8 +1191,12 @@ TypeRelationships ReferenceTracker::get_type_relationships(
 
 std::vector<std::string> ReferenceTracker::get_callee_names(
     SymbolID symbol_id) const {
-    auto snap = load_snapshot();
-    auto refs = snap->get_symbol_references(symbol_id, "outgoing");
+    return load_snapshot()->get_callee_names(symbol_id);
+}
+
+std::vector<std::string>
+ReferenceTracker::Snapshot::get_callee_names(SymbolID symbol_id) const {
+    auto refs = get_symbol_references(symbol_id, "outgoing");
     absl::flat_hash_map<std::string, bool> seen;
     std::vector<std::string> result;
     for (const auto& ref : refs) {
@@ -1200,14 +1212,18 @@ std::vector<std::string> ReferenceTracker::get_callee_names(
 
 std::vector<std::string> ReferenceTracker::get_caller_names(
     SymbolID symbol_id) const {
-    auto snap = load_snapshot();
-    auto refs = snap->get_symbol_references(symbol_id, "incoming");
+    return load_snapshot()->get_caller_names(symbol_id);
+}
+
+std::vector<std::string>
+ReferenceTracker::Snapshot::get_caller_names(SymbolID symbol_id) const {
+    auto refs = get_symbol_references(symbol_id, "incoming");
     absl::flat_hash_map<SymbolID, bool> seen;
     std::vector<std::string> result;
     for (const auto& ref : refs) {
         if (ref.type == ReferenceType::Call && ref.source_symbol != 0) {
             if (!seen.contains(ref.source_symbol)) {
-                if (const auto* src = snap->symbols.get(ref.source_symbol)) {
+                if (const auto* src = symbols.get(ref.source_symbol)) {
                     seen[ref.source_symbol] = true;
                     // Anonymous callers (closures / func literals) have an empty
                     // symbol name; surface a readable label instead of a blank
@@ -1240,7 +1256,12 @@ std::vector<SymbolID> ReferenceTracker::get_callee_symbols(
 
 std::vector<SymbolID> ReferenceTracker::get_outgoing_target_symbols(
     SymbolID symbol_id) const {
-    auto refs = load_snapshot()->get_symbol_references(symbol_id, "outgoing");
+    return load_snapshot()->get_outgoing_target_symbols(symbol_id);
+}
+
+std::vector<SymbolID>
+ReferenceTracker::Snapshot::get_outgoing_target_symbols(SymbolID symbol_id) const {
+    auto refs = get_symbol_references(symbol_id, "outgoing");
     std::vector<SymbolID> result;
     result.reserve(refs.size());
     for (const auto& ref : refs) {
@@ -1251,7 +1272,12 @@ std::vector<SymbolID> ReferenceTracker::get_outgoing_target_symbols(
 
 std::vector<SymbolID> ReferenceTracker::get_caller_symbols(
     SymbolID symbol_id) const {
-    auto refs = load_snapshot()->get_symbol_references(symbol_id, "incoming");
+    return load_snapshot()->get_caller_symbols(symbol_id);
+}
+
+std::vector<SymbolID>
+ReferenceTracker::Snapshot::get_caller_symbols(SymbolID symbol_id) const {
+    auto refs = get_symbol_references(symbol_id, "incoming");
     absl::flat_hash_map<SymbolID, bool> seen;
     std::vector<SymbolID> result;
     for (const auto& ref : refs) {
@@ -2063,10 +2089,13 @@ void ReferenceTracker::update_reference_stats_for_symbol(Snapshot& s,
 
 std::vector<SymbolID> ReferenceTracker::get_symbols_by_ref_type(
     SymbolID symbol_id, bool incoming, ReferenceType ref_type) const {
+    return load_snapshot()->get_symbols_by_ref_type(symbol_id, incoming,
+                                                    ref_type);
+}
 
-    auto snap = load_snapshot();
-    const auto& ref_map =
-        incoming ? snap->incoming_refs : snap->outgoing_refs;
+std::vector<SymbolID> ReferenceTracker::Snapshot::get_symbols_by_ref_type(
+    SymbolID symbol_id, bool incoming, ReferenceType ref_type) const {
+    const auto& ref_map = incoming ? incoming_refs : outgoing_refs;
 
     auto it = ref_map.find(symbol_id);
     if (it == ref_map.end()) return {};
@@ -2075,7 +2104,7 @@ std::vector<SymbolID> ReferenceTracker::get_symbols_by_ref_type(
     std::vector<SymbolID> result;
 
     for (uint64_t ref_id : it->second) {
-        const StoredRef* ref_ptr = snap->find_ref(ref_id);
+        const StoredRef* ref_ptr = find_ref(ref_id);
         if (ref_ptr == nullptr) continue;
         const auto& ref = *ref_ptr;
         if (ref.type != ref_type) continue;

@@ -358,6 +358,10 @@ AccessPatternType classify_access_sequence(std::string_view seq);
 /// Computes PurityLevel from combined side effect categories.
 PurityLevel compute_purity_level(uint32_t categories, bool has_unresolved_calls);
 
+/// What a call to a function of this name does, as far as the name tells
+/// (side_effect:: categories); kNone when it does not.
+uint32_t effects_of_callee(std::string_view callee);
+
 /// Resource acquire/release callee classification (prefix tables, extends the
 /// classify_callee_category mechanism).
 enum class ResourceOpKind : uint8_t { None = 0, Acquire, Release };

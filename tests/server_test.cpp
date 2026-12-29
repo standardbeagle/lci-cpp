@@ -1542,9 +1542,23 @@ TEST_F(ServerTest, ShowEndpoint) {
     EXPECT_EQ(j["not_found"], nlohmann::json({"NoSuchName"}));
     for (const nlohmann::json& bad :
          {nlohmann::json{{"targets", "Add"}}, nlohmann::json::object(),
+          nlohmann::json{{"targets", nlohmann::json::array()},
+                         {"levels", "name"}},
           nlohmann::json{{"targets", {"Add"}}, {"max_lines", 0}}}) {
         EXPECT_TRUE(post("/show", bad).contains("error")) << bad;
     }
+}
+
+TEST_F(ServerTest, InspectAsRowsLeavesOutWhatOnlyOneElementGets) {
+    const auto meta = [&](bool rows) {
+        return post("/inspect-symbol",
+                    {{"name", "Add"}, {"levels", "meta"}, {"rows", rows}})
+            .at("symbols")
+            .at(0);
+    };
+    EXPECT_TRUE(meta(false).contains("lines_with_name"));
+    EXPECT_FALSE(meta(true).contains("lines_with_name"));
+    EXPECT_TRUE(meta(true).contains("complexity"));
 }
 
 TEST_F(ServerTest, BrowseFileWithStats) {

@@ -14,13 +14,13 @@ map, config knobs, traps, probe recipes, and a product-comparison section for th
 
 | You are looking at | Skill |
 |---|---|
-| `lci search`, `lci grep`, MCP `search`, HTTP `/search`, trigram/postings, ranking, synonyms/stemming | `lci-search` |
-| `lci def/refs/callers/tree/symbols/inspect/browse/list`, MCP `list_symbols`/`inspect_symbol`/`browse_file`/`find_files`, HTTP `/definition` `/references` `/callers` `/tree`, symbol store, reference tracker, call graph, import resolution | `lci-symbol-navigation` |
+| `lci search`, `lci grep`, `lci dict`, MCP `search`/`dict`, HTTP `/dict`, the project dictionary, HTTP `/search`, trigram/postings, ranking, synonyms/stemming | `lci-search` |
+| `lci def/refs/callers/tree/symbols/inspect/browse/show/list`, `--levels`, MCP `list_symbols`/`inspect_symbol`/`browse_file`/`find_files`, HTTP `/definition` `/references` `/callers` `/tree`, symbol store, reference tracker, call graph, import resolution | `lci-symbol-navigation` |
 | MCP `get_context`, MCP `context` manifests, object IDs, LCF output, token budget, context reduction claim | `lci-get-context` |
 | tree-sitter parsing, per-language extractors, language support matrix, scope/type resolution, `@lci:` annotations | `lci-parsing-languages` |
 | MCP `code_insight`, health/layer/module/feature/coupling/naming/clone/error-handling analyzers, entry points | `lci-code-insight` |
 | MCP `side_effects`, `semantic_annotations`, purity, callee classification | `lci-side-effects` |
-| `lci git-analyze`, MCP `git_analysis`, `code_insight mode=git_analyze`, hotspots, duplicates in changed code | `lci-git-analysis` |
+| `lci git-analyze`, `lci name-check`, MCP `git_analysis`, `code_insight mode=git_analyze`, hotspots, duplicates in changed code | `lci-git-analysis` |
 | scanner, gitignore, budget/overflow, parser pool, trigram merger, master index, RCU snapshots, watch mode, reindex, memory | `lci-indexing-pipeline` |
 | `lci server/servers/shutdown/status/stats`, socket, routes, registry, idle timeout, eviction, RSS cap, client | `lci-server-lifecycle` |
 | `lci mcp`, JSON-RPC framing, tool registration/schemas, validation, error convention, `info`/`index_stats`/`debug_info`, tool-surface snapshot | `lci-mcp-server` |

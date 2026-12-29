@@ -1,4 +1,5 @@
 #include <lci/git/analyzer.h>
+#include <lci/git/name_check.h>
 
 #include <lci/analysis/scope_set.h>
 
@@ -7,6 +8,7 @@
 #include <chrono>
 #include <cstdio>
 #include <filesystem>
+#include <iterator>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -141,7 +143,7 @@ bool Analyzer::analyze(const AnalysisParams& params, AnalysisReport& out) {
     if (params.has_focus("duplicates")) {
         find_duplicates(new_symbols, existing_symbols, params, duplicates);
     }
-    if (params.has_focus("naming")) {
+    if (params.has_focus("naming") || params.has_focus("words")) {
         check_naming(new_symbols, params, naming_issues);
     }
     if (params.has_focus("metrics")) {
@@ -688,35 +690,52 @@ void Analyzer::check_naming(const std::vector<SymbolInfo>& new_symbols,
     }
     if (changed.empty()) return;
 
-    for (const auto* ns : changed) {
-        NamingFinding finding;
-        if (check_case_style(*ns, finding)) {
-            out.push_back(std::move(finding));
+    // The names and the dictionary of one generation: ids of another one name
+    // other elements.
+    auto found = index_.read_one_generation([&] {
+        std::vector<NamingFinding> findings;
+        NameCheck check(index_);
+        for (const auto* ns : changed) {
+            if (params.has_focus("naming")) {
+                if (auto finding = check.of_case(*ns)) {
+                    findings.push_back(std::move(*finding));
+                }
+            }
+            if (!params.has_focus("words")) continue;
+            for (auto& finding : check.of_words(*ns)) {
+                findings.push_back(std::move(finding));
+            }
+            if (auto finding = check.of_search(*ns)) {
+                findings.push_back(std::move(*finding));
+            }
         }
+        return findings;
+    });
+    std::move(found.begin(), found.end(), std::back_inserter(out));
+    if (params.has_focus("naming")) {
+        // Corpus-relative signals come from the report-side NamingAnalyzer
+        // (synonym splits, ambiguous names, vague names, vocabulary outliers),
+        // computed once over the index and filtered to the changed symbols. The
+        // NamingAnalyzer caps its per-signal lists, so a changed name can miss
+        // the cut on a corpus with worse offenders — over-report is bounded, not
+        // guaranteed exhaustive.
+        std::vector<FileSymbolData> files;
+        auto rt_snap = index_.ref_tracker().pin();
+        for (auto fid : index_.get_all_file_ids()) {
+            auto syms = rt_snap->get_file_enhanced_symbols(fid);
+            if (syms.empty()) continue;
+            FileSymbolData fsd;
+            fsd.path = index_.get_file_path(fid);
+            fsd.owner = rt_snap;
+            fsd.symbols.reserve(syms.size());
+            for (const auto& sym : syms) fsd.symbols.push_back(sym.get());
+            files.push_back(std::move(fsd));
+        }
+        auto report = NamingAnalyzer().analyze(files, index_.config().synonyms,
+                                               index_.config().project.root,
+                                               {}, index_.config().naming);
+        naming_findings_from_report(report, changed, out);
     }
-
-    // Corpus-relative signals come from the report-side NamingAnalyzer
-    // (synonym splits, ambiguous names, vague names, vocabulary outliers),
-    // computed once over the index and filtered to the changed symbols. The
-    // NamingAnalyzer caps its per-signal lists, so a changed name can miss
-    // the cut on a corpus with worse offenders — over-report is bounded, not
-    // guaranteed exhaustive.
-    std::vector<FileSymbolData> files;
-    auto rt_snap = index_.ref_tracker().pin();
-    for (auto fid : index_.get_all_file_ids()) {
-        auto syms = rt_snap->get_file_enhanced_symbols(fid);
-        if (syms.empty()) continue;
-        FileSymbolData fsd;
-        fsd.path = index_.get_file_path(fid);
-        fsd.owner = rt_snap;
-        fsd.symbols.reserve(syms.size());
-        for (const auto& sym : syms) fsd.symbols.push_back(sym.get());
-        files.push_back(std::move(fsd));
-    }
-    auto report = NamingAnalyzer().analyze(files, index_.config().synonyms,
-                                           index_.config().project.root,
-                                           {}, index_.config().naming);
-    naming_findings_from_report(report, changed, out);
 
     // Total order: severity ties break by symbol location so the
     // resize(max_findings) cut is deterministic.
@@ -734,37 +753,6 @@ void Analyzer::check_naming(const std::vector<SymbolInfo>& new_symbols,
     if (static_cast<int>(out.size()) > max_findings) {
         out.resize(static_cast<size_t>(max_findings));
     }
-}
-
-bool Analyzer::check_case_style(const SymbolInfo& sym, NamingFinding& out) {
-    Language lang = get_language_from_path(sym.file_path);
-    if (lang == Language::Unknown) return false;
-
-    SymbolKind kind = symbol_type_to_kind(sym.type);
-    if (kind == SymbolKind::UnknownKind) return false;
-
-    CaseStyle actual = detect_case_style(sym.name);
-    if (actual == CaseStyle::Unknown) return false;
-
-    if (is_valid_case_style(lang, kind, actual)) return false;
-
-    auto expected = get_expected_styles(lang, kind);
-    if (expected.empty()) return false;
-
-    std::string expected_str;
-    for (size_t i = 0; i < expected.size(); ++i) {
-        if (i > 0) {
-            expected_str += (i == expected.size() - 1) ? " or " : ", ";
-        }
-        expected_str += std::string(to_string(expected[i]));
-    }
-
-    out.severity = FindingSeverity::Warning;
-    out.new_symbol = sym;
-    out.issue_type = NamingIssueType::CaseMismatch;
-    out.issue = "Uses " + std::string(to_string(actual)) + " but convention is " + expected_str;
-    out.suggestion = "Consider renaming to use " + expected_str + " style";
-    return true;
 }
 
 // ============================================================================

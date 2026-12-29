@@ -58,6 +58,10 @@
         "include": {
             "type": "string",
             "description": "Comma-separated include add-ons. Allowed: 'object_ids', 'breadcrumbs', 'refs', 'safety', 'deps'. Other values fail-fast listing the allowed set."
+        },
+        "levels": {
+            "type": "string",
+            "description": "What to say of each entry of `elements`, comma-separated: tags, name, signature, summary, body, parent, related, meta, all (every one but body). Default: tags,name,signature."
         }
     },
     "additionalProperties": false

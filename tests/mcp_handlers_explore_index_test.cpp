@@ -364,13 +364,14 @@ TEST_F(ExploreIndexTestFixture, InspectSymbolByName) {
         EXPECT_TRUE(first.contains("type"));
         EXPECT_TRUE(first.contains("file"));
         EXPECT_TRUE(first.contains("line"));
-        EXPECT_TRUE(first.contains("is_exported"));
-        ASSERT_TRUE(first.contains("source_excerpt"));
-        EXPECT_LE(first["source_excerpt"]["lines"].size(), 12u);
-        ASSERT_TRUE(first.contains("source_hint"));
-        EXPECT_NE(first["source_hint"].get<std::string>().find(
-                      "read the file only"),
-                  std::string::npos);
+        EXPECT_TRUE(first.contains("tags"));
+        EXPECT_TRUE(first.contains("signature"));
+        // What was not asked for is not there, but its size is said.
+        EXPECT_FALSE(first.contains("is_exported"));
+        EXPECT_FALSE(first.contains("body"));
+        EXPECT_GT(j["costs"].value("meta", 0), 0);
+        EXPECT_GT(j["costs"].value("body", 0), 0);
+        EXPECT_FALSE(j["costs"].contains("name"));
     }
 }
 
@@ -1308,7 +1309,7 @@ TEST_F(ExploreIndexTestFixture, RegisterExploreHandlers) {
     McpServer server(config, *indexer_, nullptr);
     size_t before = server.tool_count();
     register_explore_handlers(server, indexer_.get());
-    EXPECT_EQ(server.tool_count(), before + 5);
+    EXPECT_EQ(server.tool_count(), before + 6);
 }
 
 TEST_F(ExploreIndexTestFixture, RegisterIndexHandlers) {

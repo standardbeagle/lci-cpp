@@ -1266,6 +1266,7 @@ bool MasterIndex::clear() {
     postings_index_.clear();
     symbol_location_index_.clear();
     file_content_store_->clear();
+    dictionary_.store(nullptr, std::memory_order_release);
 
     {
         std::lock_guard<std::mutex> lock(snapshot_mu_);

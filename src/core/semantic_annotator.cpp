@@ -15,6 +15,7 @@
 #include <memory>
 #include <sstream>
 
+#include <absl/strings/ascii.h>
 #include <nlohmann/json.hpp>
 #include <re2/re2.h>
 
@@ -248,6 +249,9 @@ bool line_has_annotation(LangId lang, std::string_view trimmed) {
 
 SemanticAnnotator::Patterns SemanticAnnotator::make_patterns() {
     Patterns p;
+    // Text up to the end of the comment. Brackets around it are optional.
+    p.name               = mk(R"(@lci:name(?:\[([^\]]+)\]|[ \t]+(.+)))");
+    p.desc               = mk(R"(@lci:desc(?:\[([^\]]+)\]|[ \t]+(.+)))");
     p.labels             = mk(R"(@lci:labels?\[([^\]]+)\])");
     p.category           = mk(R"(@lci:category\[([^\]]+)\])");
     p.tags               = mk(R"(@lci:tags?\[([^\]]+)\])");
@@ -268,6 +272,7 @@ SemanticAnnotator::SemanticAnnotator() : patterns_(make_patterns()) {}
 void SemanticAnnotator::extract_annotations(
     FileID file_id, std::string_view file_path, std::string_view content,
     const std::vector<Symbol>& symbols) {
+    if (content.find("@lci:") == std::string_view::npos) return;
 
     // Split content into lines
     std::vector<std::string_view> lines;
@@ -328,6 +333,20 @@ void SemanticAnnotator::add_annotation(FileID file_id, SymbolID symbol_id,
     if (annotation.start_line == 0) annotation.start_line = line;
     if (annotation.end_line == 0) annotation.end_line = line;
 
+    // The new one takes the place of the one held, in the indexes too.
+    if (const auto* held = get_annotation(file_id, symbol_id)) {
+        const auto drop = [&](auto& by_word, const std::string& word) {
+            const auto it = by_word.find(word);
+            if (it == by_word.end()) return;
+            std::erase_if(it->second, [&](const AnnotatedSymbol& s) {
+                return s.file_id == file_id && s.symbol_id == symbol_id;
+            });
+            if (it->second.empty()) by_word.erase(it);
+        };
+        for (const auto& label : held->labels) drop(label_index_, label);
+        drop(category_index_, held->category);
+    }
+
     AnnotatedSymbol entry{
         file_id, symbol_id, symbol_name, line, annotation, file_path};
 
@@ -384,13 +403,18 @@ int SemanticAnnotator::populate_from_index(const MasterIndex& index) {
     // labels and category queries return empty.
     int processed = 0;
     const auto& content_store = index.file_content_store();
+    const auto files = index.load_snapshot();
     const auto& ref = index.ref_tracker();
     auto rt_snap = ref.pin();
 
     std::vector<Symbol> file_symbols;  // reused across files (Karpathy: no
                                        // per-file allocator)
-    for (FileID fid : index.get_all_file_ids()) {
-        auto content = content_store.get_content(fid);
+    for (FileID fid : index.find_candidate_files("@lci:", false)) {
+        const auto held = content_store.get_file(fid);
+        std::string on_disk;
+        // A large repository lets go of the contents of its files.
+        if (!held) on_disk = index.reload_evicted_content(*files, fid);
+        const std::string_view content = held ? held->view() : on_disk;
         if (content.empty()) continue;
         auto enhanced = rt_snap->get_file_enhanced_symbols(fid);
         if (enhanced.empty()) continue;
@@ -507,6 +531,8 @@ int SemanticAnnotator::load_manifest(const MasterIndex& index,
         if (ann.labels.empty()) {
             ann.labels = json_string_array(item.value("label", nlohmann::json::array()));
         }
+        ann.name = item.value("display_name", "");
+        ann.desc = item.value("desc", "");
         ann.category = item.value("category", "");
         ann.tags = json_string_map(item.value("tags", nlohmann::json::object()));
         ann.excludes = json_string_array(item.value("exclude", nlohmann::json::array()));
@@ -539,13 +565,36 @@ int SemanticAnnotator::load_manifest(const MasterIndex& index,
             ann.has_memory_hints = true;
         }
 
-        bool has_content = !ann.labels.empty() || !ann.category.empty() ||
+        bool has_content = !ann.name.empty() || !ann.desc.empty() ||
+                           !ann.labels.empty() || !ann.category.empty() ||
                            !ann.tags.empty() || !ann.metrics.empty() ||
                            !ann.attributes.empty() || !ann.excludes.empty() ||
                            !ann.provides.empty() || ann.has_memory_hints;
         if (!has_content) continue;
 
-        add_annotation(match->symbol.file_id, match->id, match->symbol.name,
+        const SymbolID key =
+            annotation_key(match->symbol.file_id, match->symbol.line,
+                           match->symbol.column);
+        // What the comment in the code says and the manifest does not.
+        if (const auto* held = get_annotation(match->symbol.file_id, key)) {
+            if (ann.name.empty()) ann.name = held->name;
+            if (ann.desc.empty()) ann.desc = held->desc;
+            if (ann.labels.empty()) ann.labels = held->labels;
+            if (ann.category.empty()) ann.category = held->category;
+            if (ann.excludes.empty()) ann.excludes = held->excludes;
+            if (ann.tags.empty()) ann.tags = held->tags;
+            if (ann.provides.empty()) ann.provides = held->provides;
+            if (ann.metrics.empty()) ann.metrics = held->metrics;
+            if (ann.attributes.empty()) ann.attributes = held->attributes;
+            if (!ann.has_memory_hints) {
+                ann.loop_weight = held->loop_weight;
+                ann.loop_bounded = held->loop_bounded;
+                ann.call_frequency = held->call_frequency;
+                ann.propagation_weight = held->propagation_weight;
+                ann.has_memory_hints = held->has_memory_hints;
+            }
+        }
+        add_annotation(match->symbol.file_id, key, match->symbol.name,
                        match->symbol.line, match_path, std::move(ann));
         ++resolved;
     }
@@ -680,7 +729,8 @@ SemanticAnnotation* SemanticAnnotator::extract_symbol_annotation(
     }
 
     // Only return if we found content
-    bool has_content = !annotation.labels.empty() ||
+    bool has_content = !annotation.name.empty() || !annotation.desc.empty() ||
+                       !annotation.labels.empty() ||
                        !annotation.category.empty() ||
                        !annotation.tags.empty() ||
                        !annotation.metrics.empty() ||
@@ -692,6 +742,25 @@ SemanticAnnotation* SemanticAnnotator::extract_symbol_annotation(
     return &annotation;
 }
 
+namespace {
+
+/// The text of `@lci:name` or `@lci:desc` on a line, if it has one. The first
+/// one above an element counts.
+void parse_text(re2::StringPiece line, const RE2& pattern, std::string& out) {
+    std::string in_brackets;
+    std::string to_line_end;
+    if (!out.empty() ||
+        !RE2::PartialMatch(line, pattern, &in_brackets, &to_line_end)) {
+        return;
+    }
+    std::string_view text = in_brackets.empty() ? to_line_end : in_brackets;
+    // Another annotation on the line, or the end of the comment.
+    text = text.substr(0, std::min(text.find("@lci:"), text.find("*/")));
+    out = absl::StripAsciiWhitespace(text);
+}
+
+}  // namespace
+
 void SemanticAnnotator::parse_annotation_line(std::string_view line,
                                               SemanticAnnotation& ann) {
     // RE2 operates directly on StringPiece — no std::string copy of `line`.
@@ -699,6 +768,9 @@ void SemanticAnnotator::parse_annotation_line(std::string_view line,
     // owning buffer for the captured tag).
     re2::StringPiece sp(line.data(), line.size());
     std::string cap;
+
+    parse_text(sp, *patterns_.name, ann.name);
+    parse_text(sp, *patterns_.desc, ann.desc);
 
     // Labels
     if (RE2::PartialMatch(sp, *patterns_.labels, &cap)) {

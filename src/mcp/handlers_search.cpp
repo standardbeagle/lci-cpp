@@ -27,6 +27,7 @@
 #include <lci/mcp/schemas/search.h>  // generated: kSEARCH_SCHEMA
 #include <lci/mcp/validation.h>
 #include <lci/scope.h>
+#include <lci/search/element_search.h>
 #include <lci/search/search_engine.h>
 #include <lci/search/search_options.h>
 #include <lci/version.h>  // generated: lci::kVersion
@@ -396,7 +397,7 @@ ToolResult handle_search(const nlohmann::json& params,
         err_json["allowed_params"] = {
             "pattern", "patterns", "max", "max_per_file", "output", "path",
             "filter", "flags", "symbol_types", "languages", "semantic",
-            "include"};
+            "include", "levels"};
         return {dump_json_lossy(err_json), true};
     }
 
@@ -582,6 +583,11 @@ ToolResult handle_search(const nlohmann::json& params,
                 "deps.");
         }
     }
+
+    std::string levels_error;
+    const auto levels =
+        asked_levels(params.value("levels", ""), "", levels_error);
+    if (!levels) return make_error_response("search", levels_error);
 
     // Perform search. `stats` carries the true pre-truncation match count
     // and directory histogram when the engine path runs; the indexer
@@ -901,10 +907,25 @@ ToolResult handle_search(const nlohmann::json& params,
     response["showing"] = shown;
     attach_truncation(response);
 
+    // Plain words mean elements first; the lines that hold the words follow.
+    if (options.semantic && options.case_insensitive && !options.use_regex &&
+        !options.invert_match && !options.word_boundary &&
+        options.pattern_list.empty() &&
+        is_question(pattern)) {
+        auto found = elements_for(indexer, pattern, options, *levels,
+                                  std::min(kElementsShown, max_results));
+        if (!found["elements"].empty()) {
+            response["elements"] = std::move(found["elements"]);
+            if (found.contains("costs")) {
+                response["costs"] = std::move(found["costs"]);
+            }
+        }
+    }
+
     // Empty result: fail loud with actionable guidance instead of a bare
     // zero (Karpathy rule 6). Includes near-miss symbol names so a typo'd
     // or wrongly-cased identifier query self-corrects in one round trip.
-    if (results.empty()) {
+    if (results.empty() && !response.contains("elements")) {
         response["hint"] =
             "0 matches. The index skips build artifacts, minified bundles "
             "and vendored deps (dist/, node_modules/, vendor/, *.min.js) — "

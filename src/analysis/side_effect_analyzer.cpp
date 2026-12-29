@@ -1444,4 +1444,8 @@ void SideEffectAnalyzer::compute_purity_score(SideEffectInfo& info) const {
     }
 }
 
+uint32_t effects_of_callee(std::string_view callee) {
+    return classify_callee_category(callee);
+}
+
 }  // namespace lci

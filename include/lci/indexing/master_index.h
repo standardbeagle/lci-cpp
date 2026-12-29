@@ -77,6 +77,7 @@ struct MasterIndexStats {
 ///   - Supports single-file IndexFile / UpdateFile / RemoveFile with fine-grained locking.
 ///   - Tracks progress atomically (isIndexing, totalFiles, processedFiles).
 ///
+class ProjectDictionary;
 class SideEffectAnalyzer;
 
 /// Thread safety:
@@ -314,6 +315,11 @@ class MasterIndex {
     /// False for an index of contents: the files on the disk are others.
     bool is_of_the_disk() const { return of_the_disk_; }
 
+    /// The words of the project as it is indexed now. The first question after
+    /// a change of the index makes it anew, and those that come meanwhile
+    /// wait for that one; all others read it without a lock.
+    std::shared_ptr<const ProjectDictionary> dictionary() const;
+
     /// Fills the sink for an index that was built from a sibling's: that build
     /// extracts nothing. Parses every file, once; nothing for other indexes.
     void record_missing_side_effects();
@@ -401,6 +407,12 @@ class MasterIndex {
     /// FileSnapshot::file_attrs. For many lookups, prefer
     /// load_snapshot()->attr_of(id).
     PathAttrId get_file_attr(FileID file_id) const;
+
+    /// Whether the project's path rules call this path, absolute or relative to
+    /// the root, a test. The file need not be indexed.
+    bool is_test_path(const std::string& path) const {
+        return attr_registry_.name(classify_file_attr(path, 0)) == "test";
+    }
 
     /// The attribute set in force for this index (shipped ruleset + config).
     const PathAttrRegistry& attr_registry() const { return attr_registry_; }
@@ -522,6 +534,12 @@ class MasterIndex {
     std::atomic<uint64_t> snapshot_publish_count_{0};
     // Odd while a commit publishes its stores; see read_one_generation.
     std::atomic<uint64_t> publish_seq_{0};
+    struct HeldDictionary {
+        uint64_t generation;
+        std::shared_ptr<const ProjectDictionary> words;
+    };
+    mutable AtomicSharedPtr<const HeldDictionary> dictionary_;
+    mutable std::mutex dictionary_mu_;  // Held while one is made.
     // Content ids an incremental write replaced or removed. Their bytes stay
     // readable until the commit that drops them from the index has
     // published; prune_retired_content() then frees them. Writers only,

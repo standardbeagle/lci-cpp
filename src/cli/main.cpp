@@ -4,6 +4,7 @@
 #include <lci/cli/commands.h>
 #include <lci/core/symbol_source.h>
 #include <lci/indexing/pipeline_scanner.h>
+#include <lci/search/element_search.h>
 #include <lci/version.h>
 
 #include <algorithm>
@@ -52,6 +53,11 @@ void restore_arrow_tokens(std::vector<std::string>& v) {
 static constexpr const char* kAtHelp =
     "Read the code of this commit, branch or tag instead of the files on the "
     "disk";
+
+static constexpr const char* kLevelsHelp =
+    "What to say of each symbol, comma-separated: tags, name, signature, "
+    "summary, body, parent, related, meta, or all (every one but body). "
+    "Default: tags,name,signature";
 
 /// An unset variable in `--at "$BASE"` must not read the files on the disk.
 static std::string names_a_ref(const std::string& at) {
@@ -127,6 +133,13 @@ int main(int argc, char* argv[]) {
 
     std::string search_at;
     search_cmd->add_option("--at", search_at, kAtHelp)->check(names_a_ref);
+    std::string search_levels;
+    search_cmd->add_option("--levels", search_levels,
+                           "What to say of each element that plain words "
+                           "mean, comma-separated: tags, name, signature, "
+                           "summary, body, parent, related, meta, or all "
+                           "(every one but body). Default: "
+                           "tags,name,signature");
 
     int search_max_lines = 0;
     search_cmd->add_option("-m,--max-lines", search_max_lines,
@@ -265,6 +278,7 @@ int main(int argc, char* argv[]) {
             .pattern = search_pattern,
             .paths = search_paths,
             .at = search_at,
+            .levels = search_levels,
             .max_lines = search_max_lines,
             .case_insensitive = search_case_insensitive,
             .json_output = search_json,
@@ -861,7 +875,8 @@ int main(int argc, char* argv[]) {
 
     std::vector<std::string> ga_focus;
     ga_cmd->add_option("-f,--focus", ga_focus,
-                       "Focus analysis: duplicates, naming, metrics");
+                       "Focus analysis: duplicates, naming, metrics, words "
+                       "(names against the project's dictionary)");
 
     double ga_threshold = 0.8;
     ga_cmd->add_option("--threshold", ga_threshold,
@@ -924,6 +939,9 @@ int main(int argc, char* argv[]) {
     int sym_max = 50;
     sym_cmd->add_option("-m,--max", sym_max, "Maximum results");
 
+    std::string sym_levels;
+    sym_cmd->add_option("--levels", sym_levels, kLevelsHelp);
+
     bool sym_json = false;
     sym_cmd->add_flag("-j,--json", sym_json, "Output as JSON");
 
@@ -931,7 +949,7 @@ int main(int argc, char* argv[]) {
         std::exit(run_symbols(gflags, sym_kind, sym_exported, sym_file,
                               sym_name, sym_receiver, sym_min_complexity,
                               sym_max_complexity, sym_sort, sym_max,
-                              sym_json));
+                              sym_levels, sym_json));
     });
 
     // -- Inspect subcommand ---------------------------------------------------
@@ -950,16 +968,15 @@ int main(int argc, char* argv[]) {
     insp_cmd->add_option("-f,--file", insp_file,
                          "File path pattern to disambiguate");
 
-    std::string insp_include = "all";
-    insp_cmd->add_option("--include", insp_include,
-                         "Sections to include (comma-separated)");
+    std::string insp_levels;
+    insp_cmd->add_option("--levels,--include", insp_levels, kLevelsHelp);
 
     bool insp_json = false;
     insp_cmd->add_flag("-j,--json", insp_json, "Output as JSON");
 
     insp_cmd->callback([&]() {
         std::exit(run_inspect(gflags, insp_name, insp_type, insp_file,
-                              insp_include, insp_json));
+                              insp_levels, insp_json));
     });
 
     // -- Show subcommand ------------------------------------------------------
@@ -984,12 +1001,84 @@ int main(int argc, char* argv[]) {
     std::string show_at;
     show_cmd->add_option("--at", show_at, kAtHelp)->check(names_a_ref);
 
+    std::string show_levels;
+    show_cmd->add_option("--levels", show_levels,
+                         "Print these of each target instead of its code: "
+                         "tags, name, signature, summary, body, parent, "
+                         "related, meta, or all (every one but body)");
+
     bool show_json = false;
     show_cmd->add_flag("-j,--json", show_json, "Output as JSON");
 
     show_cmd->callback([&]() {
         std::exit(run_show(gflags, show_targets, show_max_lines, show_at,
-                            show_json));
+                            show_levels, show_json));
+    });
+
+    // -- Dict subcommand ------------------------------------------------------
+    auto* dict_cmd = app.add_subcommand(
+        "dict",
+        "Say what this project calls something: its term, the words its names "
+        "use, and the elements meant");
+
+    std::vector<std::string> dict_words;
+    dict_cmd->add_option("word", dict_words, "One word or several")
+        ->required();
+
+    int dict_max = lci::kElementsShown;
+    dict_cmd->add_option("-n,--max", dict_max, "Most elements to name")
+        ->check(CLI::Range(0, 100))
+        ->capture_default_str();
+
+    std::string dict_at;
+    dict_cmd->add_option("--at", dict_at, kAtHelp)->check(names_a_ref);
+
+    std::string dict_levels;
+    dict_cmd->add_option("--levels", dict_levels, kLevelsHelp);
+
+    bool dict_json = false;
+    dict_cmd->add_flag("-j,--json", dict_json, "Output as JSON");
+
+    dict_cmd->callback([&]() {
+        std::string question;
+        for (const auto& word : dict_words) {
+            if (!question.empty()) question += ' ';
+            question += word;
+        }
+        std::exit(run_dict(gflags, question, dict_max, dict_at, dict_levels,
+                           dict_json));
+    });
+
+    // -- Name-check subcommand ------------------------------------------------
+    auto* name_cmd = app.add_subcommand(
+        "name-check",
+        "Check a name against the project's own words before you use it; exit "
+        "code 1 means a finding");
+
+    std::string checked_name;
+    name_cmd->add_option("name", checked_name, "The name")->required();
+
+    std::string name_kind;
+    name_cmd->add_option("--kind", name_kind,
+                         "What it is for: function, method, class, ...");
+
+    std::string name_file;
+    name_cmd->add_option("--file", name_file, "The file it is for");
+
+    int name_max = 5;
+    name_cmd->add_option("-n,--max", name_max, "Most elements to name")
+        ->check(CLI::Range(0, 100))
+        ->capture_default_str();
+
+    std::string name_levels;
+    name_cmd->add_option("--levels", name_levels, kLevelsHelp);
+
+    bool name_json = false;
+    name_cmd->add_flag("-j,--json", name_json, "Output as JSON");
+
+    name_cmd->callback([&]() {
+        std::exit(run_name_check(gflags, checked_name, name_kind, name_file,
+                                 name_max, name_levels, name_json));
     });
 
     // -- Changed subcommand ---------------------------------------------------
@@ -1060,6 +1149,9 @@ int main(int argc, char* argv[]) {
     browse_cmd->add_flag("--stats", browse_stats,
                          "Show file-level statistics");
 
+    std::string browse_levels;
+    browse_cmd->add_option("--levels", browse_levels, kLevelsHelp);
+
     bool browse_json = false;
     browse_cmd->add_flag("-j,--json", browse_json, "Output as JSON");
 
@@ -1067,7 +1159,7 @@ int main(int argc, char* argv[]) {
         std::exit(run_browse(gflags, browse_file, browse_at, browse_kind,
                              browse_exported, browse_sort, browse_max,
                              browse_locals, browse_imports, browse_stats,
-                             browse_json));
+                             browse_levels, browse_json));
     });
 
     // -- Context subcommand ---------------------------------------------------

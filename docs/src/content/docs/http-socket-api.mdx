@@ -69,6 +69,7 @@ additionally accept `GET` with no body. Responses are `application/json`.
 | `POST /inspect-symbol` | Deep inspect one symbol |
 | `POST /browse-file` | Symbol outline for a file. With `"if_content_hash"` (XXH64 of the content, 16 hex digits) it answers with an error when the index holds other content, and else repeats the hash as `content_hash` |
 | `POST /show` | Whole code of functions and types (`lci show`): `{"targets": ["Name", "a.go:10-40"], "max_lines": 200}` answers `{"text", "not_found"}`. Here, in `/search` and in `/browse-file`, `"at": "<commit, branch or tag>"` reads that commit instead of the files on the disk; the answer then names it in `commit` |
+| `POST /dict` | What the project calls something: `{"question": "worktree folder", "max_elements": 10}`, optional `levels`, `paths` and `at`, answers `{"words", "elements", "costs"}`. With `"name"` in place of `"question"`, and optional `kind` and `file`, it checks that name (`lci name-check`) and answers `{"name", "findings", "elements", "costs"}` |
 | `POST /changed` | Functions that differ between two commits (`lci changed`): `{"range": "base..head"}`, `"base...head"` for what `head` did since it left `base`, or `"base"` for the files on the disk, answers `{"functions": [{"change", "file", "name", "line", "lines_before", "lines_after"}], "other_files", "not_compared": [{"file", "reason"}]}`; a reason is `oversize`, `minified_bundle`, `not_in_memory`, `submodule` or `symlink` |
 | `POST /callers` | Resolved call sites for a symbol |
 | `POST /summary` | Project or subtree summary as JSON: size, languages, entry points, modules, prose (see `docs/INTEGRATION.md`) |
@@ -78,6 +79,15 @@ additionally accept `GET` with no body. Responses are `application/json`.
 | `GET /ping` | Liveness check, no body |
 | `GET /status` | Server status, no body |
 | `GET /stats` | Runtime metrics, no body |
+
+`/list-symbols`, `/inspect-symbol`, `/browse-file`, `/show` and `/dict`
+take `"levels": "tags,name,signature,summary,body,parent,related,meta"` in any
+combination: how much to say of each element. `costs` in the answer says how many
+characters the others would add. `/inspect-symbol` with `"rows": true` says of
+each what a list says: no `lines_with_name`, no `last_change`, the first line of a
+signature. Without `levels` the older fields come as before.
+`/search` answers with lines only; ask `/dict` for the elements of a question, as
+`lci search` does.
 
 `/ping` and `/status` report `api_version` (the HTTP API version, `1` since
 `/summary` and `/modules`), and `/status` lists every registered route under

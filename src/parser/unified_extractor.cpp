@@ -598,7 +598,15 @@ bool UnifiedExtractor::is_declaration_node(std::string_view t) {
            t == "class_declaration" || t == "class_definition" ||
            t == "type_declaration" || t == "interface_declaration" ||
            t == "struct_declaration" || t == "enum_declaration" ||
-           t == "const_declaration" || t == "var_declaration";
+           t == "const_declaration" || t == "var_declaration" ||
+           t == "class_specifier" || t == "struct_specifier" ||
+           t == "enum_specifier" || t == "struct_item" || t == "enum_item" ||
+           t == "trait_item" || t == "union_item" || t == "type_item" ||
+           t == "record_declaration" || t == "record_struct_declaration" ||
+           t == "trait_declaration" || t == "object_declaration" ||
+           t == "delegate_declaration" || t == "constructor_declaration" ||
+           t == "property_declaration" || t == "type_alias_declaration" ||
+           t == "alias_declaration";
 }
 
 std::string_view UnifiedExtractor::extract_function_name(

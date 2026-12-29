@@ -1,4 +1,5 @@
-${CORPUS}/a.go:3: function Add [exported] (complexity:1)
-${CORPUS}/b.py:1: function add [exported] (complexity:1)
-${CORPUS}/d.rs:1: function add [exported] (complexity:1)
-${CORPUS}/c.cpp:1: function add [exported] (complexity:1)
+${CORPUS}/a.go:3: function func Add(a, b int) int
+${CORPUS}/b.py:1: function def add(a: int, b: int) -> int:
+${CORPUS}/d.rs:1: function pub fn add(a: i32, b: i32) -> i32
+${CORPUS}/c.cpp:1: function int add(int a, int b)
+... more with --levels, in characters: body 214, meta 387, parent 181, related 100, summary 100

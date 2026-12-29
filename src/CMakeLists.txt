@@ -8,6 +8,7 @@ add_library(lci_lib STATIC
     core/symbol_store.cpp
     core/callers_report.cpp
     core/element_levels.cpp
+    core/project_dictionary.cpp
     core/file_outline.cpp
     core/symbol_filter.cpp
     core/symbol_source.cpp
@@ -45,6 +46,8 @@ add_library(lci_lib STATIC
     search/engine.cpp
     search/search_coordinator.cpp
     search/engine_context.cpp
+    search/element_search.cpp
+    search/file_scope.cpp
     search/word_search.cpp
     semantic/name_splitter.cpp
     semantic/stemmer.cpp
@@ -118,6 +121,7 @@ add_library(lci_lib STATIC
     cli/commands.cpp
     cli/commands_config.cpp
     cli/commands_query.cpp
+    cli/print_element.cpp
     cli/debug.cpp
     cli/memprofile.cpp
     cli/update.cpp
@@ -128,6 +132,7 @@ add_library(lci_lib STATIC
     git/worktree.cpp
     git/commit_files.cpp
     git/analyzer.cpp
+    git/name_check.cpp
     git/serialize.cpp
     git/frequency_analyzer.cpp
 )

@@ -1,0 +1,542 @@
+{
+ "summary": {
+  "cli": {
+   "all": {
+    "questions": 48,
+    "first_3": 31,
+    "first_10": 36
+   },
+   "dev": {
+    "questions": 24,
+    "first_3": 15,
+    "first_10": 18
+   },
+   "test": {
+    "questions": 24,
+    "first_3": 16,
+    "first_10": 18
+   },
+   "agnt": {
+    "questions": 16,
+    "first_3": 12,
+    "first_10": 13
+   },
+   "beagle-term": {
+    "questions": 16,
+    "first_3": 7,
+    "first_10": 10
+   },
+   "flask": {
+    "questions": 16,
+    "first_3": 12,
+    "first_10": 13
+   },
+   "doc": {
+    "questions": 12,
+    "first_3": 9,
+    "first_10": 11
+   },
+   "name": {
+    "questions": 12,
+    "first_3": 12,
+    "first_10": 12
+   },
+   "parent": {
+    "questions": 12,
+    "first_3": 6,
+    "first_10": 9
+   },
+   "synonym": {
+    "questions": 12,
+    "first_3": 4,
+    "first_10": 4
+   }
+  },
+  "mcp": {
+   "all": {
+    "questions": 48,
+    "first_3": 31,
+    "first_10": 36
+   },
+   "dev": {
+    "questions": 24,
+    "first_3": 15,
+    "first_10": 18
+   },
+   "test": {
+    "questions": 24,
+    "first_3": 16,
+    "first_10": 18
+   },
+   "agnt": {
+    "questions": 16,
+    "first_3": 12,
+    "first_10": 13
+   },
+   "beagle-term": {
+    "questions": 16,
+    "first_3": 7,
+    "first_10": 10
+   },
+   "flask": {
+    "questions": 16,
+    "first_3": 12,
+    "first_10": 13
+   },
+   "doc": {
+    "questions": 12,
+    "first_3": 9,
+    "first_10": 11
+   },
+   "name": {
+    "questions": 12,
+    "first_3": 12,
+    "first_10": 12
+   },
+   "parent": {
+    "questions": 12,
+    "first_3": 6,
+    "first_10": 9
+   },
+   "synonym": {
+    "questions": 12,
+    "first_3": 4,
+    "first_10": 4
+   }
+  }
+ },
+ "questions": [
+  {
+   "id": "ag-01",
+   "kind": "name",
+   "split": "dev",
+   "repository": "agnt",
+   "mcp": 1,
+   "cli": 1,
+   "mcp_characters": 15113
+  },
+  {
+   "id": "ag-02",
+   "kind": "name",
+   "split": "test",
+   "repository": "agnt",
+   "mcp": 1,
+   "cli": 1,
+   "mcp_characters": 10713
+  },
+  {
+   "id": "ag-03",
+   "kind": "name",
+   "split": "dev",
+   "repository": "agnt",
+   "mcp": 3,
+   "cli": 3,
+   "mcp_characters": 12170
+  },
+  {
+   "id": "ag-04",
+   "kind": "name",
+   "split": "test",
+   "repository": "agnt",
+   "mcp": 1,
+   "cli": 1,
+   "mcp_characters": 12587
+  },
+  {
+   "id": "ag-05",
+   "kind": "doc",
+   "split": "dev",
+   "repository": "agnt",
+   "mcp": 1,
+   "cli": 1,
+   "mcp_characters": 15307
+  },
+  {
+   "id": "ag-06",
+   "kind": "doc",
+   "split": "test",
+   "repository": "agnt",
+   "mcp": 3,
+   "cli": 3,
+   "mcp_characters": 12238
+  },
+  {
+   "id": "ag-07",
+   "kind": "doc",
+   "split": "dev",
+   "repository": "agnt",
+   "mcp": 1,
+   "cli": 1,
+   "mcp_characters": 14176
+  },
+  {
+   "id": "ag-08",
+   "kind": "doc",
+   "split": "test",
+   "repository": "agnt",
+   "mcp": 1,
+   "cli": 1,
+   "mcp_characters": 13672
+  },
+  {
+   "id": "ag-09",
+   "kind": "synonym",
+   "split": "dev",
+   "repository": "agnt",
+   "mcp": 2,
+   "cli": 2,
+   "mcp_characters": 14990
+  },
+  {
+   "id": "ag-10",
+   "kind": "synonym",
+   "split": "test",
+   "repository": "agnt",
+   "mcp": null,
+   "cli": null,
+   "mcp_characters": 14589
+  },
+  {
+   "id": "ag-11",
+   "kind": "synonym",
+   "split": "dev",
+   "repository": "agnt",
+   "mcp": null,
+   "cli": null,
+   "mcp_characters": 14486
+  },
+  {
+   "id": "ag-12",
+   "kind": "synonym",
+   "split": "test",
+   "repository": "agnt",
+   "mcp": 1,
+   "cli": 1,
+   "mcp_characters": 13508
+  },
+  {
+   "id": "ag-13",
+   "kind": "parent",
+   "split": "dev",
+   "repository": "agnt",
+   "mcp": 1,
+   "cli": 1,
+   "mcp_characters": 13488
+  },
+  {
+   "id": "ag-14",
+   "kind": "parent",
+   "split": "test",
+   "repository": "agnt",
+   "mcp": 1,
+   "cli": 1,
+   "mcp_characters": 15187
+  },
+  {
+   "id": "ag-15",
+   "kind": "parent",
+   "split": "dev",
+   "repository": "agnt",
+   "mcp": 5,
+   "cli": 5,
+   "mcp_characters": 12815
+  },
+  {
+   "id": "ag-16",
+   "kind": "parent",
+   "split": "test",
+   "repository": "agnt",
+   "mcp": 21,
+   "cli": null,
+   "mcp_characters": 11839
+  },
+  {
+   "id": "bt-01",
+   "kind": "name",
+   "split": "dev",
+   "repository": "beagle-term",
+   "mcp": 1,
+   "cli": 1,
+   "mcp_characters": 16847
+  },
+  {
+   "id": "bt-02",
+   "kind": "name",
+   "split": "test",
+   "repository": "beagle-term",
+   "mcp": 1,
+   "cli": 1,
+   "mcp_characters": 17243
+  },
+  {
+   "id": "bt-03",
+   "kind": "name",
+   "split": "dev",
+   "repository": "beagle-term",
+   "mcp": 1,
+   "cli": 1,
+   "mcp_characters": 17148
+  },
+  {
+   "id": "bt-04",
+   "kind": "name",
+   "split": "test",
+   "repository": "beagle-term",
+   "mcp": 1,
+   "cli": 1,
+   "mcp_characters": 13081
+  },
+  {
+   "id": "bt-05",
+   "kind": "doc",
+   "split": "dev",
+   "repository": "beagle-term",
+   "mcp": null,
+   "cli": null,
+   "mcp_characters": 10227
+  },
+  {
+   "id": "bt-06",
+   "kind": "doc",
+   "split": "test",
+   "repository": "beagle-term",
+   "mcp": 1,
+   "cli": 1,
+   "mcp_characters": 17819
+  },
+  {
+   "id": "bt-07",
+   "kind": "doc",
+   "split": "dev",
+   "repository": "beagle-term",
+   "mcp": 4,
+   "cli": 4,
+   "mcp_characters": 14419
+  },
+  {
+   "id": "bt-08",
+   "kind": "doc",
+   "split": "test",
+   "repository": "beagle-term",
+   "mcp": 9,
+   "cli": 9,
+   "mcp_characters": 17340
+  },
+  {
+   "id": "bt-09",
+   "kind": "synonym",
+   "split": "dev",
+   "repository": "beagle-term",
+   "mcp": null,
+   "cli": null,
+   "mcp_characters": 17755
+  },
+  {
+   "id": "bt-10",
+   "kind": "synonym",
+   "split": "test",
+   "repository": "beagle-term",
+   "mcp": null,
+   "cli": null,
+   "mcp_characters": 13961
+  },
+  {
+   "id": "bt-11",
+   "kind": "synonym",
+   "split": "dev",
+   "repository": "beagle-term",
+   "mcp": null,
+   "cli": null,
+   "mcp_characters": 14922
+  },
+  {
+   "id": "bt-12",
+   "kind": "synonym",
+   "split": "test",
+   "repository": "beagle-term",
+   "mcp": null,
+   "cli": null,
+   "mcp_characters": 17363
+  },
+  {
+   "id": "bt-13",
+   "kind": "parent",
+   "split": "dev",
+   "repository": "beagle-term",
+   "mcp": 1,
+   "cli": 1,
+   "mcp_characters": 11768
+  },
+  {
+   "id": "bt-14",
+   "kind": "parent",
+   "split": "test",
+   "repository": "beagle-term",
+   "mcp": null,
+   "cli": null,
+   "mcp_characters": 17863
+  },
+  {
+   "id": "bt-15",
+   "kind": "parent",
+   "split": "dev",
+   "repository": "beagle-term",
+   "mcp": 6,
+   "cli": 6,
+   "mcp_characters": 17942
+  },
+  {
+   "id": "bt-16",
+   "kind": "parent",
+   "split": "test",
+   "repository": "beagle-term",
+   "mcp": 1,
+   "cli": 1,
+   "mcp_characters": 14232
+  },
+  {
+   "id": "fl-01",
+   "kind": "name",
+   "split": "dev",
+   "repository": "flask",
+   "mcp": 1,
+   "cli": 1,
+   "mcp_characters": 8628
+  },
+  {
+   "id": "fl-02",
+   "kind": "name",
+   "split": "test",
+   "repository": "flask",
+   "mcp": 1,
+   "cli": 1,
+   "mcp_characters": 7599
+  },
+  {
+   "id": "fl-03",
+   "kind": "name",
+   "split": "dev",
+   "repository": "flask",
+   "mcp": 2,
+   "cli": 2,
+   "mcp_characters": 11260
+  },
+  {
+   "id": "fl-04",
+   "kind": "name",
+   "split": "test",
+   "repository": "flask",
+   "mcp": 1,
+   "cli": 1,
+   "mcp_characters": 8366
+  },
+  {
+   "id": "fl-05",
+   "kind": "doc",
+   "split": "dev",
+   "repository": "flask",
+   "mcp": 1,
+   "cli": 1,
+   "mcp_characters": 8767
+  },
+  {
+   "id": "fl-06",
+   "kind": "doc",
+   "split": "test",
+   "repository": "flask",
+   "mcp": 1,
+   "cli": 1,
+   "mcp_characters": 7972
+  },
+  {
+   "id": "fl-07",
+   "kind": "doc",
+   "split": "dev",
+   "repository": "flask",
+   "mcp": 1,
+   "cli": 1,
+   "mcp_characters": 6663
+  },
+  {
+   "id": "fl-08",
+   "kind": "doc",
+   "split": "test",
+   "repository": "flask",
+   "mcp": 1,
+   "cli": 1,
+   "mcp_characters": 8716
+  },
+  {
+   "id": "fl-09",
+   "kind": "synonym",
+   "split": "dev",
+   "repository": "flask",
+   "mcp": 1,
+   "cli": 1,
+   "mcp_characters": 4724
+  },
+  {
+   "id": "fl-10",
+   "kind": "synonym",
+   "split": "test",
+   "repository": "flask",
+   "mcp": 1,
+   "cli": 1,
+   "mcp_characters": 7081
+  },
+  {
+   "id": "fl-11",
+   "kind": "synonym",
+   "split": "dev",
+   "repository": "flask",
+   "mcp": 14,
+   "cli": null,
+   "mcp_characters": 11043
+  },
+  {
+   "id": "fl-12",
+   "kind": "synonym",
+   "split": "test",
+   "repository": "flask",
+   "mcp": 19,
+   "cli": null,
+   "mcp_characters": 8223
+  },
+  {
+   "id": "fl-13",
+   "kind": "parent",
+   "split": "dev",
+   "repository": "flask",
+   "mcp": 1,
+   "cli": 1,
+   "mcp_characters": 11523
+  },
+  {
+   "id": "fl-14",
+   "kind": "parent",
+   "split": "test",
+   "repository": "flask",
+   "mcp": 1,
+   "cli": 1,
+   "mcp_characters": 11470
+  },
+  {
+   "id": "fl-15",
+   "kind": "parent",
+   "split": "dev",
+   "repository": "flask",
+   "mcp": 24,
+   "cli": null,
+   "mcp_characters": 10334
+  },
+  {
+   "id": "fl-16",
+   "kind": "parent",
+   "split": "test",
+   "repository": "flask",
+   "mcp": 4,
+   "cli": 4,
+   "mcp_characters": 10306
+  }
+ ]
+}

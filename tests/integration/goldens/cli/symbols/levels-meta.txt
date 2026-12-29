@@ -1,0 +1,9 @@
+${CORPUS}/a.go:3: function Add
+  meta: exported; complexity 1; 2 parameters; 0 incoming and 2 outgoing refs
+${CORPUS}/b.py:1: function add
+  meta: exported; complexity 1; to line 2; 2 parameters; 0 incoming and 7 outgoing refs
+${CORPUS}/d.rs:1: function add
+  meta: exported; complexity 1; 2 parameters; 0 incoming and 0 outgoing refs
+${CORPUS}/c.cpp:1: function add
+  meta: exported; complexity 1; 2 parameters; 0 incoming and 0 outgoing refs
+... more with --levels, in characters: body 214, parent 181, related 100, signature 163, summary 100, tags 148

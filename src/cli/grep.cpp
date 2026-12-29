@@ -39,6 +39,7 @@
 #include "profiling.h"
 #include "query_parser.h"
 #include "rank_options.h"
+#include "print_element.h"
 #include "search_shared.h"
 
 #include <algorithm>
@@ -96,11 +97,23 @@ int render_search_output(const SearchCommandOptions& options,
             {"results", std::move(wrapped)},
             {"mode", "standard"},
         };
+        for (const char* part : {"elements", "costs"}) {
+            if (response.contains(part)) {
+                output[part] = std::move(response[part]);
+            }
+        }
         std::cout << json_text(output) << '\n';
         return 0;
     }
 
     auto results = response.value("results", nlohmann::json::array());
+    if (response.contains("elements") && !response["elements"].empty()) {
+        std::printf("Found %zu elements for these words, best first\n\n",
+                    response["elements"].size());
+        for (const auto& element : response["elements"]) print_element(element);
+        print_costs(response);
+        std::printf("\n");
+    }
     if (options.compact) {
         std::printf("Found %zu matches in %.1fms (compact mode)\n\n",
                     results.size(), elapsed_ms);
