@@ -24,6 +24,18 @@ if(NOT DEFINED CMAKE_CXX_COMPILER_LAUNCHER)
     endif()
 endif()
 
+# The presets keep one FetchContent cache for each preset, shared by every checkout
+# (~/.cache/lci-cpp-deps/<preset>). A dependency's *-subbuild directory keeps the
+# generator that filled it, so a tree with another generator fails to configure
+# against it. Such a tree gets a directory of its own; Makefile trees, and a base
+# directory given by hand, stay where they are.
+if(FETCHCONTENT_BASE_DIR MATCHES "/\\.cache/lci-cpp-deps/[^/]+$"
+   AND NOT CMAKE_GENERATOR STREQUAL "Unix Makefiles")
+    string(MAKE_C_IDENTIFIER "${CMAKE_GENERATOR}" _lci_generator_key)
+    string(TOLOWER "${_lci_generator_key}" _lci_generator_key)
+    set(FETCHCONTENT_BASE_DIR "${FETCHCONTENT_BASE_DIR}-${_lci_generator_key}")
+endif()
+
 # The version has one source, the v* git tag: release CI and the fleet deploy pass
 # -DLCI_VERSION=<x.y.z> from the pushed tag, and any other build reads the newest tag
 # reachable from HEAD. A tree with no tags in reach (shallow CI checkout, source
