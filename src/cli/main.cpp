@@ -1336,6 +1336,11 @@ int main(int argc, char* argv[]) {
         set_fallthrough(sub);
     }
 
+    // Set last: a subcommand takes over the footer that is there when it is added.
+    app.footer(
+        "What to run for which question: "
+        "https://github.com/standardbeagle/lci-cpp/blob/main/docs/I-WANT-TO.md");
+
     // Manual parse + exit-code remap. CLI11's default `ExtrasError` exit
     // is 109; Go's urfave/cli exits 1 on `flag provided but not defined`
     // (see `lci search --enhanced add` against the Go reference binary).
