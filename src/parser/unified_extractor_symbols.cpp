@@ -414,64 +414,6 @@ void UnifiedExtractor::extract_pattern_variables(TSNode pattern) {
     }
 }
 
-// Ruby `CONST = value` -> Constant. Constants are the only file/class-level
-// assignment Ruby exposes as a named, resolvable entity; local assignments
-// (`x = 1`) stay locals and are not indexed.
-void UnifiedExtractor::extract_ruby_constant(TSNode node) {
-    TSNode left = ts_node_child_by_field_name(
-        node, "left", static_cast<uint32_t>(std::strlen("left")));
-    if (ts_node_is_null(left)) {
-        if (ts_node_named_child_count(node) == 0) return;
-        left = ts_node_named_child(node, 0);
-    }
-    if (get_node_type(left) != "constant") return;
-
-    add_declaration(left, left, SymbolType::Constant);
-}
-
-// Ruby `attr_accessor :a, :b` (also `attr_reader`/`attr_writer`): one Method
-// symbol per symbol argument. The call has no `def` body, so without this they
-// are invisible to list_symbols/def even though Ruby defines them.
-void UnifiedExtractor::extract_ruby_attr_accessor(TSNode node) {
-    TSNode method = ts_node_child_by_field_name(
-        node, "method", static_cast<uint32_t>(std::strlen("method")));
-    if (ts_node_is_null(method)) {
-        if (ts_node_named_child_count(node) == 0) return;
-        method = ts_node_named_child(node, 0);
-    }
-    const std::string_view method_name = node_text(method);
-    if (method_name != "attr_accessor" && method_name != "attr_reader" &&
-        method_name != "attr_writer") {
-        return;
-    }
-
-    TSNode args = ts_node_child_by_field_name(
-        node, "arguments", static_cast<uint32_t>(std::strlen("arguments")));
-    if (ts_node_is_null(args)) {
-        for (uint32_t i = 0; i < ts_node_named_child_count(node); ++i) {
-            TSNode c = ts_node_named_child(node, i);
-            if (get_node_type(c) == "argument_list") {
-                args = c;
-                break;
-            }
-        }
-    }
-    if (ts_node_is_null(args)) return;
-
-    uint32_t count = ts_node_named_child_count(args);
-    for (uint32_t i = 0; i < count; ++i) {
-        TSNode arg = ts_node_named_child(args, i);
-        std::string_view type = get_node_type(arg);
-        if (type != "simple_symbol" && type != "symbol") continue;
-        // simple_symbol text includes the leading ':'; drop it.
-        std::string_view name = node_text(arg);
-        if (!name.empty() && name.front() == ':') name = name.substr(1);
-        if (name.empty()) continue;
-        add_symbol(name, SymbolType::Method, ts_node_start_point(arg),
-                   ts_node_end_point(arg));
-    }
-}
-
 void UnifiedExtractor::extract_cpp_fields(TSNode node) {
     const uint32_t count = ts_node_child_count(node);
     for (uint32_t i = 0; i < count; ++i) {
