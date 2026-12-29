@@ -225,8 +225,9 @@ ReferenceTracker::Snapshot::SymbolHandle NameCheck::indexed(
     const std::string path = normalize_rel(named.file_path, root);
     ReferenceTracker::Snapshot::SymbolHandle best;
     for (const auto& sym : symbols_->find_symbols_by_name(named.name)) {
-        if (normalize_rel(index_.get_file_path(sym->symbol.file_id), root) !=
-            path) {
+        if (!ProjectDictionary::holds(*sym) ||
+            normalize_rel(index_.get_file_path(sym->symbol.file_id), root) !=
+                path) {
             continue;
         }
         const auto away = [&](const auto& s) {

@@ -141,6 +141,23 @@ TEST_F(NameCheckTest, CaseOfATestFollowsTheProjectsTests) {
     EXPECT_TRUE(of_case("Drop_Unknown_Throws", "tests/WorktreesTests.cs"));
 }
 
+TEST_F(NameCheckTest, ALocalIsNoElementToCount) {
+    std::string text;
+    for (const char* name : {"Order", "Lease", "Branch", "Worker", "Line",
+                             "Place"}) {
+        text += std::string("void delete") + name + "() {}\n";
+    }
+    write("src/items.cpp",
+          text + "int run() {\n    int removeItem = 0;\n"
+                 "    return removeItem;\n}\n");
+    index();
+    const auto found = NameCheck(*index_).of_words(
+        named("removeItem", "variable", "src/items.cpp", 8));
+    ASSERT_EQ(found.size(), 1u);
+    EXPECT_NE(found[0].issue.find(", 0 other 'remove'"), std::string::npos)
+        << found[0].issue;
+}
+
 TEST_F(NameCheckTest, ACommentThatSaysNothingIsNoFinding) {
     write("src/later.go",
           "package main\n// Not this.\nfunc Handle() {}\n");

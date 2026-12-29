@@ -64,6 +64,10 @@ class ProjectDictionary {
   public:
     explicit ProjectDictionary(const MasterIndex& index);
 
+    /// Whether it is one of the elements that `find` and the counts know:
+    /// everything with a name but locals, modules and namespaces.
+    static bool holds(const EnhancedSymbol& sym);
+
     ElementTags tags_of(const EnhancedSymbol& sym) const;
     ElementSummary summary_of(const EnhancedSymbol& sym) const;
     /// What the author calls the element in `@lci:name`; mostly empty.

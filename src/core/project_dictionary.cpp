@@ -409,11 +409,7 @@ void ProjectDictionary::add_elements(const MasterIndex& index) {
         const auto symbols = symbols_->get_file_enhanced_symbols(fid);
         if (!symbols.empty()) modules_.emplace(fid, module);
         for (const auto& sym : symbols) {
-            if (sym->symbol.is_local || sym->symbol.name.empty() ||
-                sym->symbol.type == SymbolType::Module ||
-                sym->symbol.type == SymbolType::Namespace) {
-                continue;
-            }
+            if (!holds(*sym)) continue;
             counts.clear();
             const auto add = [&](Field field, std::string_view text) {
                 for_each_word(text, [&](std::string_view word) {
@@ -798,6 +794,12 @@ std::vector<FoundElement> ProjectDictionary::find(std::string_view question,
         out.push_back(std::move(found));
     }
     return out;
+}
+
+bool ProjectDictionary::holds(const EnhancedSymbol& sym) {
+    return !sym.symbol.is_local && !sym.symbol.name.empty() &&
+           sym.symbol.type != SymbolType::Module &&
+           sym.symbol.type != SymbolType::Namespace;
 }
 
 ElementTags ProjectDictionary::tags_of(const EnhancedSymbol& sym) const {
