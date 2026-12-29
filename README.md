@@ -58,6 +58,17 @@ lci search "myFunction"
 
 ### From source
 
+On Windows (Visual Studio 2022, CMake 3.27+, vcpkg), use the `windows` preset.
+It links the dependencies into `lci.exe`; vcpkg's default triplet makes DLLs
+that have to travel with it.
+
+```powershell
+cmake --preset windows
+cmake --build --preset windows
+```
+
+The binary is `build\windows\src\Release\lci.exe`. On Linux and macOS:
+
 ```sh
 # Toolchain: GCC 13+ or Clang 17+, CMake 3.27+, vcpkg, Ninja
 cmake --preset release \
