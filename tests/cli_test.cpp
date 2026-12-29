@@ -4969,6 +4969,51 @@ TEST(CliPathFilterTest, InvalidPathRegexFailsTheCommand) {
     std::error_code ec;
     fs::remove_all(root, ec);
 }
+
+// A command can spell the root otherwise than the server that runs for it, and
+// the project can lie in a folder named "tests". Neither makes its files tests.
+TEST(CliGrepExcludeTests, TheSpellingOfTheRootDoesNotMatter) {
+    namespace fs = std::filesystem;
+    const auto lci_bin = lci::test::lci_binary_path();
+    ASSERT_TRUE(fs::exists(lci_bin)) << lci_bin;
+    const auto top = lci::test::unique_temp_dir("lci_grep_root_");
+    const auto root = top / "tests" / "app";
+    fs::create_directories(root);
+    write_corpus_file(root, "src/Worktrees.cs", "class PruneNeedle {}\n");
+    write_corpus_file(root, "checks/WorktreesTests.cs",
+                      "class PruneNeedleTests {}\n");
+
+    const std::string plain = root.string();
+    const std::string dotted = (root / ".").string();
+    for (const auto& [first, second] :
+         {std::pair{plain, dotted}, std::pair{dotted, plain}}) {
+        std::string out;
+        // Starts the server under the first spelling.
+        EXPECT_EQ(run_cli_merged(lci_bin, {"grep", "PruneNeedle", "-r", first},
+                                 out), 0) << out;
+        EXPECT_NE(out.find("WorktreesTests.cs"), std::string::npos) << out;
+        for (const auto& spelling : {first, second}) {
+            EXPECT_EQ(run_cli_merged(lci_bin,
+                                     {"grep", "PruneNeedle", "--exclude-tests",
+                                      "-r", spelling},
+                                     out), 0) << out;
+            EXPECT_NE(out.find("Worktrees.cs"), std::string::npos)
+                << spelling << "\n" << out;
+            EXPECT_EQ(out.find("WorktreesTests.cs"), std::string::npos)
+                << spelling << "\n" << out;
+            EXPECT_EQ(run_cli_merged(lci_bin,
+                                     {"search", "PruneNeedle", "--rank-by",
+                                      "file-type", "--json", "-r", spelling},
+                                     out), 0) << out;
+            EXPECT_NE(out.find("\"score\": 50.0"), std::string::npos)
+                << spelling << "\n" << out;
+        }
+        shutdown_lci_server(lci_bin, root);
+    }
+    std::error_code ec;
+    fs::remove_all(top, ec);
+}
+
 // `lci grep` asked the server for -n rows (500 without it) and only then
 // filtered and counted them: wrong counts, missing files, false "0 matches".
 TEST(CliGrepLimitTest, FiltersAndCountsSeeEveryMatch) {
