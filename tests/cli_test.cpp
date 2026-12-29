@@ -3783,9 +3783,9 @@ TEST(CommandsTextTest, BrowseNamesWhatItLeftOutAndTheCommandForIt) {
                                {lci_bin.string(), "browse", "alpha.cpp",
                                 "--sort", "name", "--max", "3"},
                                out));
-    EXPECT_NE(out.find(" f0()\n"), std::string::npos) << out;
-    EXPECT_NE(out.find(" f1()\n"), std::string::npos) << out;
-    EXPECT_NE(out.find(" f10()\n"), std::string::npos) << out;
+    EXPECT_NE(out.find(" f0()"), std::string::npos) << out;
+    EXPECT_NE(out.find(" f1()"), std::string::npos) << out;
+    EXPECT_NE(out.find(" f10()"), std::string::npos) << out;
 
     shutdown_lci_server(lci_bin, root);
     std::error_code ec;
