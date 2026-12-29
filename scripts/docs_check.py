@@ -158,7 +158,8 @@ def main() -> int:
     ap.add_argument("--update", action="store_true", help="write the pages in place of comparing them")
     args = ap.parse_args()
     wrong = 0
-    with tempfile.TemporaryDirectory(prefix="lci-docs-") as tmp:
+    # In /tmp: with a longer path lci passes over XDG_RUNTIME_DIR, and the index server joins those of the user.
+    with tempfile.TemporaryDirectory(prefix="lci-docs-", dir="/tmp") as tmp:
         program = Program(args.lci, Path(tmp))
         try:
             pages = {REFERENCE: reference(program), EXAMPLES: examples(program, EXAMPLES.read_text())}
