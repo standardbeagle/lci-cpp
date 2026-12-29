@@ -669,7 +669,9 @@ int run_search(const GlobalFlags& flags, const SearchCommandOptions& options) {
                 cfg.attribute_defs, cfg.attributes, attr_error);
             j["results"] = rank_options::apply_rank(
                 std::move(raw), strategy, PathClassifier(attributes),
-                served_root(*client, cfg.project.root));
+                // A full scan's rows have this command's spelling of the root.
+                regex_full_scan ? cfg.project.root
+                                : served_root(*client, cfg.project.root));
         }
     }
 
