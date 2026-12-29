@@ -565,6 +565,33 @@ TEST(FileScannerTest, TrailingWildcardExcludePrunesTheDirectory) {
     EXPECT_FALSE(scanner.directory_pruned("vendorized"));
 }
 
+// Neither walk over the tree, the scan's or the one that looks for nested
+// .gitignore files, may enter an excluded directory: most repos also
+// gitignore node_modules/, which hid that only the scan pruned by excludes.
+TEST(FileScannerTest, ExcludedTreesAreWalkedByNeitherWalk) {
+    auto walked = [](int packages) {
+        TempDir dir;
+        dir.write_file("src/main.go", "package main");
+        dir.write_file("web/app.js", "function app() {}");
+        for (int i = 0; i < packages; ++i) {
+            dir.write_file(
+                "node_modules/pkg" + std::to_string(i) + "/lib/index.js",
+                "module.exports = 1;");
+        }
+        Config cfg = make_default_config();
+        cfg.project.root = dir.path().string();
+        return FileScanner(cfg).scan();
+    };
+    const ScanResult plain = walked(0);
+    const ScanResult heavy = walked(20);
+
+    ASSERT_GT(plain.dirs_walked, 1);
+    ASSERT_GT(plain.gitignore_dirs_walked, 1);
+    EXPECT_EQ(heavy.tasks.size(), plain.tasks.size());
+    EXPECT_EQ(heavy.dirs_walked, plain.dirs_walked);
+    EXPECT_EQ(heavy.gitignore_dirs_walked, plain.gitignore_dirs_walked);
+}
+
 TEST(FileScannerTest, RespectsMaxFileSize) {
     TempDir dir;
     dir.write_file("small.go", "package small");
