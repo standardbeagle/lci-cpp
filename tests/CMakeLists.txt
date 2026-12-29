@@ -109,6 +109,7 @@ set_source_files_properties(
     mcp_server_test.cpp
     semantic_test.cpp
     server_insight_api_test.cpp
+    symbol_contract_test.cpp
     integration/spec_runner.cpp
     PROPERTIES COMPILE_DEFINITIONS "LCI_TESTS_SOURCE_DIR=\"${CMAKE_CURRENT_SOURCE_DIR}\"")
 target_include_directories(lci_tests PRIVATE
