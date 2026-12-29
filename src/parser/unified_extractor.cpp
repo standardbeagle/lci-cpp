@@ -206,6 +206,21 @@ bool is_function_or_type(const Symbol& symbol) {
     }
 }
 
+/// Keeps the entries whose line `lines` marks. `shapes` goes by the index of
+/// `complexity`.
+void keep_measured(std::vector<std::pair<PositionKey, int>>& complexity,
+                   std::vector<FunctionShape>& shapes,
+                   const std::vector<bool>& lines) {
+    std::size_t kept = 0;
+    for (std::size_t i = 0; i < complexity.size(); ++i) {
+        if (!is_marked(lines, complexity[i].first.line)) continue;
+        complexity[kept] = complexity[i];
+        shapes[kept++] = shapes[i];
+    }
+    complexity.resize(kept);
+    shapes.resize(kept);
+}
+
 }  // namespace
 
 // ---------------------------------------------------------------------------
@@ -349,6 +364,7 @@ void UnifiedExtractor::extract(TSTree* tree) {
                      });
         auto declarations = declarations_;
         auto complexity = complexity_;
+        auto shapes = shapes_;
         SideEffectResultMap records;
         if (side_effects_) {
             records = side_effects_->take_results();
@@ -384,11 +400,10 @@ void UnifiedExtractor::extract(TSTree* tree) {
             return !is_marked(taken, entry.first.line + 1);
         });
         declarations_.insert(declarations.begin(), declarations.end());
-        std::erase_if(complexity, [&](const auto& entry) {
-            return !is_marked(taken, entry.first.line);
-        });
+        keep_measured(complexity, shapes, taken);
         complexity_.insert(complexity_.end(), complexity.begin(),
                            complexity.end());
+        shapes_.insert(shapes_.end(), shapes.begin(), shapes.end());
         if (side_effects_) {
             absl::erase_if(records, [&](const auto& entry) {
                 const int line = entry.second.start_line;
@@ -432,9 +447,7 @@ void UnifiedExtractor::keep_only(const std::vector<bool>& lines) {
         return scope.type != ScopeType::File &&
                scope.type != ScopeType::Folder && left_out(scope.start_line);
     });
-    std::erase_if(complexity_, [&](const auto& entry) {
-        return left_out(entry.first.line);
-    });
+    keep_measured(complexity_, shapes_, lines);
     absl::erase_if(declarations_, [&](const auto& entry) {
         return left_out(entry.first.line + 1);
     });
@@ -443,6 +456,7 @@ void UnifiedExtractor::keep_only(const std::vector<bool>& lines) {
     });
     // Of a node and of a function of the tree just left.
     handled_nodes_.clear();
+    else_ifs_.clear();
     local_var_types_.clear();
 }
 
