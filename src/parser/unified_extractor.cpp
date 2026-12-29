@@ -840,27 +840,6 @@ bool UnifiedExtractor::process_scope_node(TSNode node,
         scope_type = ScopeType::Class;
         name = std::string(node_text(n));
 
-    } else if (lang_ == LangId::Zig &&
-               node_type == "variable_declaration") {
-        // Zig: `const A = struct { ... };`. The container is an initializer of a
-        // variable_declaration; name the Class scope after the const identifier
-        // so member fns get an owning-type entry. Plain vars (no struct/union
-        // child) are left to fall through as non-scoping.
-        std::string_view zname;
-        bool is_container = false;
-        uint32_t cc = ts_node_child_count(node);
-        for (uint32_t i = 0; i < cc; ++i) {
-            TSNode c = ts_node_child(node, i);
-            std::string_view ct(ts_node_type(c));
-            if (ct == "identifier" && zname.empty())
-                zname = node_text(c);
-            else if (ct == "struct_declaration" || ct == "union_declaration")
-                is_container = true;
-        }
-        if (!is_container || zname.empty()) return false;
-        scope_type = ScopeType::Class;
-        name = std::string(zname);
-
     } else if (node_type == "function_declaration" ||
                node_type == "function_definition" ||
                node_type == "function_item") {
