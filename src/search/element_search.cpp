@@ -53,6 +53,7 @@ nlohmann::json use_of(const ProjectDictionary& dictionary,
                        {"meaning", term->meaning},
                        {"avoid", term->avoid},
                        {"file", term->file}};
+        if (!term->in_code.empty()) out["term"]["in_code"] = term->in_code;
     }
     const auto names = dictionary.names_for(word, 5);
     if (!names.empty()) out["names_where_comments_say_it"] = other_words(names);

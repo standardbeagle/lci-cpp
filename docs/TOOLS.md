@@ -460,8 +460,11 @@ for one with words of your own.
 **Output**: `{words[], elements[], costs}`. Each of `words`:
 
 - `word`, `elements_named`: how many elements have it in their name
-- `term{name, meaning, avoid[], file}`: when the project's `CONTEXT.md` or
-  `GLOSSARY.md` has it, as the term itself or as a word to avoid
+- `term{name, meaning, in_code[], avoid[], file}`: when the project's glossary
+  has it, as the term itself, as its name in the code or as a word to avoid.
+  The glossary is `glossary.md`, `domain-dictionary.md` or
+  `ubiquitous-language.md`, in any case, at the root or under `docs/`, or
+  `CONTEXT.md` at the root. `in_code` is there when the entry names any
 - `names_where_comments_say_it[]`: words in the names of the elements whose
   comments have this word, with how many `elements`
 - `guesses[]`: words that often mean the same elsewhere, only when the project

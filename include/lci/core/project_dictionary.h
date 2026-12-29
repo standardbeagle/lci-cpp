@@ -45,6 +45,7 @@ struct ElementSummary {
 struct Term {
     std::string name;
     std::string meaning;             // Empty unless the glossary has it.
+    std::vector<std::string> in_code;  // Its names in code, also right.
     std::vector<std::string> avoid;  // Words the glossary says not to use.
     std::string file;                // The glossary; empty when from names.
 };
@@ -81,7 +82,8 @@ class ProjectDictionary {
                                    const Wanted& wanted = {}) const;
 
     const std::vector<Term>& terms() const { return terms_; }
-    /// The glossary's term for a word: its own name or one to avoid.
+    /// The glossary's term for a word: its own name, one in the code or one
+    /// to avoid.
     const Term* term_for(std::string_view word) const;
 
     struct OtherWord {
