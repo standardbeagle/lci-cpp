@@ -200,6 +200,24 @@ TEST_F(SearchCallersFixture, FlagNtLeavesOutACsharpTestFile) {
     EXPECT_EQ(files("nt"), std::vector<std::string>{"src/Worktrees.cs"});
 }
 
+TEST_F(SearchCallersFixture, PatternsNeedNoPattern) {
+    const nlohmann::json params = {{"patterns", "struct,login"}};
+    const auto result = handle_search(params, *indexer_, search_engine_.get());
+    ASSERT_FALSE(result.is_error) << result.text;
+    const auto json = nlohmann::json::parse(result.text);
+    ASSERT_EQ(json["showing"], 2) << result.text;
+    const auto& hits = json["results"][0]["hits"];
+    std::vector<std::string> matched;
+    for (const auto& hit : hits) {
+        for (const auto& match : hit["match"]) {
+            matched.push_back(match.get<std::string>());
+        }
+    }
+    std::sort(matched.begin(), matched.end());
+    EXPECT_EQ(matched, (std::vector<std::string>{"login", "struct"}))
+        << "each hit says which pattern it matched: " << result.text;
+}
+
 }  // namespace
 }  // namespace mcp
 }  // namespace lci

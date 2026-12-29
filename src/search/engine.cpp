@@ -32,6 +32,51 @@ namespace lci {
 
 namespace {
 
+/// Cuts `ranked` to `max` rows shared between the patterns: each place goes to
+/// the pattern with the fewest rows so far (the earlier one on a tie), for its
+/// best row not yet taken, so a pattern with few rows leaves its places to the
+/// others. `matched_by[i]` names the patterns of `ranked[i]`; a row counts for
+/// each of them. The rows kept stay in rank order.
+void share_places_between_patterns(
+    std::vector<SearchResult>& ranked,
+    const std::vector<std::vector<size_t>>& matched_by,
+    size_t pattern_count, size_t max) {
+    if (ranked.size() <= max) return;
+    std::vector<std::vector<size_t>> rows_of(pattern_count);
+    for (size_t row = 0; row < matched_by.size(); ++row) {
+        for (size_t p : matched_by[row]) rows_of[p].push_back(row);
+    }
+
+    std::vector<size_t> next(pattern_count, 0);
+    std::vector<size_t> places(pattern_count, 0);
+    std::vector<char> taken(ranked.size(), 0);
+    for (size_t n = 0; n < max; ++n) {
+        size_t neediest = pattern_count;
+        for (size_t p = 0; p < pattern_count; ++p) {
+            while (next[p] < rows_of[p].size() && taken[rows_of[p][next[p]]]) {
+                ++next[p];
+            }
+            if (next[p] == rows_of[p].size()) continue;
+            if (neediest == pattern_count || places[p] < places[neediest]) {
+                neediest = p;
+            }
+        }
+        // Every row has a pattern and more than `max` rows exist, so one of
+        // the patterns always has a row left.
+        const size_t row = rows_of[neediest][next[neediest]];
+        taken[row] = 1;
+        for (size_t p : matched_by[row]) ++places[p];
+    }
+
+    size_t kept = 0;
+    for (size_t row = 0; row < ranked.size(); ++row) {
+        if (!taken[row]) continue;
+        if (kept != row) ranked[kept] = std::move(ranked[row]);
+        ++kept;
+    }
+    ranked.resize(kept);
+}
+
 /// Symbol kinds a `search X` caller means when they ask for "the definition of
 /// X": a thing with a body or a type, navigable via def/refs/get_context.
 /// Variables, fields, constants and members are excluded: a line that merely
@@ -826,7 +871,7 @@ std::vector<SearchResult> SearchEngine::search(
 
     struct Slot {
         SearchResult result;
-        int pattern_count{1};
+        std::vector<size_t> matched_by;  // indexes into `patterns`
     };
 
     auto append_match = [](std::vector<std::string>& matches,
@@ -889,9 +934,9 @@ std::vector<SearchResult> SearchEngine::search(
             ResultKey k{r.file_id, r.line};
             auto it = acc.find(k);
             if (it == acc.end()) {
-                acc.emplace(std::move(k), Slot{std::move(r), 1});
+                acc.emplace(std::move(k), Slot{std::move(r), {i}});
             } else {
-                ++it->second.pattern_count;
+                it->second.matched_by.push_back(i);
                 const bool all_synonyms =
                     it->second.result.from_synonym && r.from_synonym;
                 if (r.score > it->second.result.score) {
@@ -930,8 +975,8 @@ std::vector<SearchResult> SearchEngine::search(
     auto file_snapshot = identifier_terms.empty() ? nullptr : index_.load_snapshot();
     absl::flat_hash_map<FileID, std::string> reloaded_content;
     for (auto& [_, slot] : acc) {
-        if (slot.pattern_count > 1) {
-            double extra = static_cast<double>(slot.pattern_count - 1) *
+        if (slot.matched_by.size() > 1) {
+            double extra = static_cast<double>(slot.matched_by.size() - 1) *
                            kAdditionalPatternCoverageBoost;
             if (extra > kPatternCoverageBoostCap) {
                 extra = kPatternCoverageBoostCap;
@@ -967,7 +1012,22 @@ std::vector<SearchResult> SearchEngine::search(
 
     if (options.max_results > 0 &&
         static_cast<int>(out.size()) > options.max_results) {
-        out.resize(static_cast<size_t>(options.max_results));
+        const auto max = static_cast<size_t>(options.max_results);
+        if (metadata.empty()) {
+            // The caller asked for each pattern by name. Expanded words are
+            // one question instead, answered in rank order.
+            std::vector<std::vector<size_t>> matched_by;
+            matched_by.reserve(out.size());
+            for (const auto& row : out) {
+                matched_by.push_back(std::move(
+                    acc.find(ResultKey{row.file_id, row.line})
+                        ->second.matched_by));
+            }
+            share_places_between_patterns(out, matched_by, patterns.size(),
+                                          max);
+        } else {
+            out.resize(max);
+        }
     }
     return out;
 }
