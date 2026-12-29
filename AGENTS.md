@@ -1,7 +1,12 @@
 # lci-cpp agent notes
 
 lci (Lightning Code Index): C++ code-intelligence engine. CLI + HTTP-over-Unix-socket + MCP server over
-one in-memory trigram and symbol index, served by a per-root daemon. Rules live in `.claude/rules/`.
+one in-memory trigram and symbol index, with an index server for each root. Rules live in `.claude/rules/`.
+
+## Words
+
+`GLOSSARY.md` says what lci's own words mean and which to avoid. Use its term in code, answers and docs, also when a
+request says another word, and add a term in the change that brings a new concept.
 
 ## Exposure
 
