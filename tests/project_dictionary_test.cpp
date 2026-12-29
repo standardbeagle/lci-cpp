@@ -181,7 +181,7 @@ TEST_F(ProjectDictionaryTest, PathOfDictIsReadInAnySpelling) {
     ASSERT_GT(in_src, 0u);
     for (const std::string& same :
          {std::string("src/"), std::string("./src"), std::string("././src"),
-          std::string("src\\"),
+          std::string(".//src"), std::string("src\\"),
           (root_ / "src").generic_string()}) {
         EXPECT_EQ(found(same), in_src) << same;
     }
@@ -199,7 +199,7 @@ TEST_F(ProjectDictionaryTest, PathOfDictIsReadInAnySpelling) {
     };
     for (const std::string& same :
          {std::string("src/"), std::string("./src"), std::string("././src"),
-          std::string("src\\"),
+          std::string(".//src"), std::string("src\\"),
           (root_ / "src").generic_string()}) {
         EXPECT_EQ(in_paths({same}), in_src) << same;
     }
@@ -263,6 +263,30 @@ TEST_F(ProjectDictionaryTest, McpSearchNamesElementsBeforeLines) {
     ASSERT_TRUE(found.contains("elements"));
     EXPECT_EQ(found["elements"][0]["name"], "FolderFor");
     EXPECT_FALSE(found["results"].empty());
+
+    const json in_src = ask({{"pattern", "worktree folder"}, {"path", "src"}});
+    ASSERT_FALSE(in_src["results"].empty());
+    for (const std::string& same :
+         {std::string("./src/"), std::string("././src"), std::string(".//src"),
+          std::string("src\\"), (root_ / "src").generic_string()}) {
+        EXPECT_EQ(ask({{"pattern", "worktree folder"}, {"path", same}}), in_src)
+            << same;
+    }
+    for (const char* all : {".", "./", "/"}) {
+        EXPECT_EQ(ask({{"pattern", "worktree folder"}, {"path", all}}), found)
+            << all;
+    }
+
+    // Elements without a line that holds the phrase are no empty answer.
+    for (const char* output : {"line", "files", "count", "graph"}) {
+        const json none = ask({{"pattern", "zebra unicorn"},
+                               {"output", output}});
+        EXPECT_TRUE(none.contains("hint")) << output;
+    }
+    const json no_lines = ask({{"pattern", "orders booked"}});
+    ASSERT_EQ(no_lines["total_matches"], 0);
+    ASSERT_TRUE(no_lines.contains("elements"));
+    EXPECT_FALSE(no_lines.contains("hint")) << no_lines["hint"];
 
     // The command line asks the same function through /dict.
     EXPECT_EQ(found["elements"],

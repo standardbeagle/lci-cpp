@@ -126,6 +126,7 @@ TEST_F(NameCheckTest, CaseOfATestFollowsTheProjectsTests) {
           "    public void Drop_Twice_IsFine() { }\n}\n");
     index();
     EXPECT_FALSE(of_case("Drop_Unknown_Throws", "tests/WorktreesTests.cs"));
+    EXPECT_FALSE(of_case("Drop_Unknown_Throws", "tests\\Helper.cs"));
     EXPECT_TRUE(of_case("Drop_Unknown_Throws", "src/Worktrees.cs"));
 
     write("tests/WorktreesTests.cs",
@@ -174,13 +175,24 @@ TEST_F(NameCheckTest, SaysWhatASearchForItsDescriptionShows) {
     }
     text += "// Renews the lease of a branch.\nfunc Handle() {}\n";
     write("src/lease.go", text);
+    write("tests/lease.go", text);
     index();
     NameCheck check(*index_);
-    const auto found =
-        check.of_search(named("Handle", "function", "src/lease.go", 9));
-    ASSERT_TRUE(found);
-    EXPECT_EQ(found->issue_type, NamingIssueType::HardToFind);
-    EXPECT_EQ(found->similar_names.size(), 3u);
+    for (const char* test : {"tests/lease.go", "tests\\lease.go"}) {
+        EXPECT_FALSE(check.of_search(named("Handle", "function", test, 9)))
+            << test;
+    }
+    for (const std::string& file :
+         {std::string("src/lease.go"), std::string("./src/lease.go"),
+          std::string("././src/lease.go"), std::string(".//src/lease.go"),
+          std::string("src\\lease.go"),
+          (root_ / "src/lease.go").generic_string()}) {
+        const auto found =
+            check.of_search(named("Handle", "function", file, 9));
+        ASSERT_TRUE(found) << file;
+        EXPECT_EQ(found->issue_type, NamingIssueType::HardToFind);
+        EXPECT_EQ(found->similar_names.size(), 3u);
+    }
     EXPECT_FALSE(check.of_search(
         named("FolderFor", "method", "src/Worktrees.cs", 4)));
 }
