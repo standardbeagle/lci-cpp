@@ -333,21 +333,11 @@ void UnifiedExtractor::extract(TSTree* tree) {
                                 is_marked(damaged, symbol.line);
                      });
         auto declarations = declarations_;
-        absl::erase_if(declarations, [&](const auto& entry) {
-            return !is_marked(damaged, entry.first.line + 1);
-        });
         auto complexity = complexity_;
-        std::erase_if(complexity, [&](const auto& entry) {
-            return !is_marked(damaged, entry.first.line);
-        });
+        SideEffectResultMap records;
         if (side_effects_) {
-            auto records = side_effects_->take_results();
-            absl::erase_if(records, [&](const auto& entry) {
-                const int line = entry.second.start_line;
-                return !is_marked(first.other_branch, line) &&
-                       !is_marked(damaged, line);
-            });
-            side_effects_->merge_results(std::move(records));
+            records = side_effects_->take_results();
+            side_effects_->merge_results(std::move(other_files));
         }
         keep_only(first.other_branch);
         const std::string_view whole = std::exchange(content_, first.text);
@@ -355,21 +345,41 @@ void UnifiedExtractor::extract(TSTree* tree) {
         content_ = whole;
         lines_.clear();  // views into the text of the first branches
         lines_initialized_ = false;
-        if (side_effects_) side_effects_->merge_results(std::move(other_files));
 
-        // Where this tree has a function or a type, the other misread it.
-        absl::flat_hash_set<int> listed;
-        for (const Symbol& symbol : symbols_) {
-            if (is_function_or_type(symbol)) listed.insert(symbol.line);
-        }
+        // Where this tree has a function or a type, the other misread it, or
+        // has the same one from a later line on.
+        std::erase_if(named, [&](const Symbol& symbol) {
+            return std::any_of(
+                symbols_.begin(), symbols_.end(), [&](const Symbol& listed) {
+                    if (!is_function_or_type(listed)) return false;
+                    return listed.line == symbol.line ||
+                           (listed.type == symbol.type &&
+                            listed.name == symbol.name &&
+                            listed.line < symbol.line &&
+                            symbol.line <= listed.end_line);
+                });
+        });
+        std::vector<bool> kept = first.other_branch;
         for (Symbol& symbol : named) {
-            if (!listed.contains(symbol.line))
-                symbols_.push_back(std::move(symbol));
+            kept[static_cast<std::size_t>(symbol.line - 1)] = true;
+            symbols_.push_back(std::move(symbol));
         }
         // What stands first for a place counts.
+        absl::erase_if(declarations, [&](const auto& entry) {
+            return !is_marked(kept, entry.first.line + 1);
+        });
         declarations_.insert(declarations.begin(), declarations.end());
+        std::erase_if(complexity, [&](const auto& entry) {
+            return !is_marked(kept, entry.first.line);
+        });
         complexity_.insert(complexity_.end(), complexity.begin(),
                            complexity.end());
+        if (side_effects_) {
+            absl::erase_if(records, [&](const auto& entry) {
+                return !is_marked(kept, entry.second.start_line);
+            });
+            side_effects_->merge_results(std::move(records));
+        }
         const auto by_line = [](const auto& a, const auto& b) {
             return a.line < b.line;
         };
