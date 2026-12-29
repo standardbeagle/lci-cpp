@@ -274,7 +274,9 @@ void ElementLevels::write(nlohmann::json& out, const EnhancedSymbol& sym,
         }
         nlohmann::json rest = nlohmann::json::object();
         write_level(rest, sym, path, level,
-                    level == Level::Meta ? Detail::Estimate : detail);
+                    level == Level::Meta || level == Level::Body
+                        ? Detail::Estimate
+                        : detail);
         // Without the braces: the fields join those of the element.
         const size_t size =
             rest.dump(-1, ' ', false, nlohmann::json::error_handler_t::replace)
@@ -314,7 +316,7 @@ void ElementLevels::write_level(nlohmann::json& out, const EnhancedSymbol& sym,
             }
             break;
         case Level::Summary: summary(out, sym); break;
-        case Level::Body: body(out, sym); break;
+        case Level::Body: body(out, sym, detail); break;
         case Level::Parent: parent(out, sym); break;
         case Level::Related: related(out, sym); break;
         case Level::Meta: meta(out, sym, detail); break;
@@ -381,8 +383,10 @@ void ElementLevels::summary(nlohmann::json& out, const EnhancedSymbol& sym) {
     }
 }
 
-void ElementLevels::body(nlohmann::json& out, const EnhancedSymbol& sym) {
-    ElementSource source = element_source(index_, sym, max_body_lines_);
+void ElementLevels::body(nlohmann::json& out, const EnhancedSymbol& sym,
+                         Detail detail) {
+    ElementSource source = element_source(index_, sym, max_body_lines_,
+                                          detail != Detail::Estimate);
     out["body"] = std::move(source.text);
     if (source.lines_left_out > 0) {
         out["body_lines_left_out"] = source.lines_left_out;

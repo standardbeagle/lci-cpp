@@ -23,9 +23,11 @@ struct ElementSource {
     bool stale{};  // The file has changed since it was indexed.
 };
 /// The code of one symbol with the comment and attributes above it, at most
-/// `max_lines` lines of it.
+/// `max_lines` lines of it. `compare_with_disk` reads the file for `stale`;
+/// without it the disk is read only for contents that the index let go of.
 ElementSource element_source(const MasterIndex& index,
-                             const EnhancedSymbol& sym, int max_lines);
+                             const EnhancedSymbol& sym, int max_lines,
+                             bool compare_with_disk = true);
 
 /// Lines that one target of show_source gets when nothing else is asked for.
 inline constexpr int kShowMaxLines = 200;

@@ -77,13 +77,19 @@ struct LineSpan {
 /// The text of an indexed file. It owns the bytes that its lines view.
 class SourceFile {
   public:
-    SourceFile(const MasterIndex& index, FileID id)
+    /// Without `compare_with_disk` the disk is read only for contents that the
+    /// index let go of, and the file is never `stale`.
+    SourceFile(const MasterIndex& index, FileID id,
+               bool compare_with_disk = true)
         : path_(relative_to_root(index.get_file_path(id),
                                  index.config().project.root)),
           held_(index.file_content_store().get_file(id)),
-          on_disk_(index.reload_evicted_content(*index.load_snapshot(), id)) {
+          on_disk_(held_ && !compare_with_disk
+                       ? std::string{}
+                       : index.reload_evicted_content(*index.load_snapshot(),
+                                                      id)) {
         std::string_view rest = held_ ? held_->view() : on_disk_;
-        stale_ = held_ && index.is_of_the_disk() &&
+        stale_ = held_ && compare_with_disk && index.is_of_the_disk() &&
                  held_->view() != on_disk_;
         while (!rest.empty()) {
             const size_t end = rest.find('\n');
@@ -727,9 +733,10 @@ std::string shell_quoted(std::string_view s) {
 }
 
 ElementSource element_source(const MasterIndex& index,
-                             const EnhancedSymbol& sym, int max_lines) {
+                             const EnhancedSymbol& sym, int max_lines,
+                             bool compare_with_disk) {
     ElementSource out;
-    const SourceFile file(index, sym.symbol.file_id);
+    const SourceFile file(index, sym.symbol.file_id, compare_with_disk);
     if (file.line_count() == 0) return out;
     const LineSpan span = span_of(file, sym.symbol);
     out.stale = file.stale_at(sym.symbol, span);

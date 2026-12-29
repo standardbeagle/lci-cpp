@@ -135,7 +135,7 @@ class ElementLevels {
     void tags(nlohmann::json& out, const EnhancedSymbol& sym);
     void types_in_signature(nlohmann::json& out, const EnhancedSymbol& sym);
     void summary(nlohmann::json& out, const EnhancedSymbol& sym);
-    void body(nlohmann::json& out, const EnhancedSymbol& sym);
+    void body(nlohmann::json& out, const EnhancedSymbol& sym, Detail detail);
     void parent(nlohmann::json& out, const EnhancedSymbol& sym);
     void related(nlohmann::json& out, const EnhancedSymbol& sym);
     void meta(nlohmann::json& out, const EnhancedSymbol& sym, Detail detail);
