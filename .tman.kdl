@@ -24,8 +24,8 @@ alias "build" {
 }
 
 // `test` runs testwalk.kdl: the release build, ctest through testwalk's ctest driver (likely
-// failures first, each one reported as it happens), the lifecycle models and their TLA+, and the
-// generated scenarios. Extra args pass through (`tman test --tier unit --fail-fast`). The plain
+// failures first, each one reported as it happens), the lifecycle models and their state pages, and the
+// generated scenarios; TLC is left to `--tier tlc`. Extra args pass through (`tman test --tier unit --fail-fast`). The plain
 // ctest run it replaced is `ctest-only`.
 alias "test" {
     command "sh"
