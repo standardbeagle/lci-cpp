@@ -347,7 +347,7 @@ void UnifiedExtractor::extract(TSTree* tree) {
         lines_initialized_ = false;
 
         // Where this tree has a function or a type, the other misread it, or
-        // has the same one from a later line on.
+        // has the same one from another line on.
         std::erase_if(named, [&](const Symbol& symbol) {
             return std::any_of(
                 symbols_.begin(), symbols_.end(), [&](const Symbol& listed) {
@@ -355,28 +355,30 @@ void UnifiedExtractor::extract(TSTree* tree) {
                     return listed.line == symbol.line ||
                            (listed.type == symbol.type &&
                             listed.name == symbol.name &&
-                            listed.line < symbol.line &&
+                            listed.line <= symbol.end_line &&
                             symbol.line <= listed.end_line);
                 });
         });
-        std::vector<bool> kept = first.other_branch;
+        std::vector<bool> taken(first.other_branch.size());
         for (Symbol& symbol : named) {
-            kept[static_cast<std::size_t>(symbol.line - 1)] = true;
+            taken[static_cast<std::size_t>(symbol.line - 1)] = true;
             symbols_.push_back(std::move(symbol));
         }
         // What stands first for a place counts.
         absl::erase_if(declarations, [&](const auto& entry) {
-            return !is_marked(kept, entry.first.line + 1);
+            return !is_marked(taken, entry.first.line + 1);
         });
         declarations_.insert(declarations.begin(), declarations.end());
         std::erase_if(complexity, [&](const auto& entry) {
-            return !is_marked(kept, entry.first.line);
+            return !is_marked(taken, entry.first.line);
         });
         complexity_.insert(complexity_.end(), complexity.begin(),
                            complexity.end());
         if (side_effects_) {
             absl::erase_if(records, [&](const auto& entry) {
-                return !is_marked(kept, entry.second.start_line);
+                const int line = entry.second.start_line;
+                return !is_marked(first.other_branch, line) &&
+                       !is_marked(taken, line);
             });
             side_effects_->merge_results(std::move(records));
         }
