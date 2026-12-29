@@ -25,8 +25,10 @@ _Avoid_: inverted index
 
 **Certified absence**: the index's proof that a file can't hold a text, so that search may skip it. A file whose words were not all stored is never skipped.
 
-**File attribute**: the one class a file gets from its path, such as `production`, `test` or `vendored`. It decides whether the file is indexed, searched, resolved to and analyzed, and `.lci.kdl` can add more.
-_Avoid_: path attribute, file category
+**File attribute**: the one class a file gets from its path, or from how its content looks, such as `production`, `test` or `vendored`. It decides whether the file is indexed, searched, resolved to and analyzed, and `.lci.kdl` can add more.
+_Avoid_: path attribute
+
+**File category**: what sort of content a file has for the ranking of search results: code, documentation, config or test. It is apart from the file attribute, though both say `test`.
 
 **Shipping code**: the files whose file attribute takes part in the analysis. `code_insight` reports on these unless asked otherwise.
 
@@ -38,7 +40,6 @@ _Avoid_: checkout, working copy
 ## Symbols and what is said of them
 
 **Symbol**: a named thing that the source declares and the index holds: a function, a type, a field, a variable, a module.
-_Avoid_: identifier
 
 **Element**: a symbol that can be found by its words. Those are all symbols but locals, modules and namespaces.
 
@@ -50,7 +51,7 @@ _Avoid_: composite ID
 
 **Definition**: the place where a symbol is declared with its content. `lci def` finds it.
 
-**Declaration without a body**: a prototype, a forward declaration or an overload signature. It has no symbol, so an outline only counts them.
+**Declaration without a body**: a prototype or forward declaration in C and C++, or an overload signature in TypeScript. It has no symbol, so an outline only counts them. In Go, C#, Java, PHP and Kotlin, a method that an interface declares is a symbol like any other.
 
 **Exported**: visible outside its file or module by the rules of its language.
 
@@ -70,7 +71,6 @@ _Avoid_: hit, occurrence
 ## Calls and references
 
 **Reference**: one place in the code that uses a symbol, with how it does so: a call, an import, a type, an inheritance.
-_Avoid_: usage
 
 **Call site**: a line that calls a function.
 _Avoid_: invocation
@@ -102,14 +102,13 @@ _Avoid_: community
 **Module**: a folder of source files, taken as one part of the project. Of a symbol, the kind `module` means one that the source itself calls so.
 _Avoid_: package
 
-**Layer**: the place of a module in the architecture, such as presentation or data. lci guesses it from names and paths.
+**Layer**: the place of a module in the architecture, such as presentation or data. lci guesses it from the names of the symbols.
 
 **Entry point**: a function through which the outside reaches the project: a `main`, a route handler, a public API.
 
 ## Side effects
 
 **Side effect**: anything a function does besides returning a value: a write to its parameters or to shared state, input or output, the network, a throw.
-_Avoid_: impurity
 
 **Purity**: whether a function has side effects, its callees included. Calls that lci can't judge are named beside the answer.
 
@@ -128,7 +127,7 @@ _Avoid_: domain dictionary
 
 **Annotation**: what an author says of a symbol for lci, in an `@lci:` comment or an annotation manifest.
 
-**Label**: a word in an annotation that also spreads to other functions along the call graph, weaker with each step.
+**Label**: a word that an annotation gives a symbol. `critical` and `security` also spread to the functions that call it, up to three calls away.
 
 **Tag**: a word an element is filed under. The author's tags come from an annotation, the computed ones from its name, module, side effects and cluster, and the two are never mixed.
 
@@ -159,6 +158,6 @@ _Avoid_: daemon
 
 **LCF**: LCI Compact Format, the text form of the `code_insight` report, made to cost an AI assistant few tokens.
 
-**Context manifest**: a small file of refs that one agent saves and another one loads to get the same code back.
+**Context manifest**: a small file of context refs that one agent saves and another one loads to get the same code back.
 
-**Ref**: one entry of a context manifest: a file, a symbol or a range of lines, and its role in the task.
+**Context ref**: one entry of a context manifest: a file, a symbol or a range of lines, and its role in the task.
