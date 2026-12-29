@@ -207,13 +207,19 @@ nlohmann::json autosearch_workflow_hint(const std::string& symbol,
 }
 
 
+/// Call tree nodes one answer holds at most, over all its symbols.
+constexpr int kMaxCallTreeNodes = 10000;
+/// Ids one request may ask the call hierarchy of.
+constexpr size_t kMaxHierarchyIds = 100;
+
 // Adds the call hierarchy of `sym` to its context entry: caller and callee
 // names, the lines that hold its name, and the callee tree to `max_depth`
-// levels.
+// levels. `node_budget` is what the trees of one request may still hold
+// together; a tree cut short by it says so in `call_tree_truncated`.
 void attach_call_hierarchy(nlohmann::json& ctx, const EnhancedSymbol& sym,
                            ElementLevels& levels,
                            const ReferenceTracker::Snapshot& snap,
-                           int max_depth) {
+                           int max_depth, int& node_budget) {
     // `callers` above is the INTEGER count and must stay an integer across
     // every mode (MCP-4). The name list is a distinct field so the two never
     // collide.
@@ -226,6 +232,15 @@ void attach_call_hierarchy(nlohmann::json& ctx, const EnhancedSymbol& sym,
     // Recursive call tree to `max_depth` levels. Cycle detection via visited
     // set keyed on SymbolID. A node's children are what its own calls resolve
     // to; a call that resolves to nothing is a leaf under its name.
+    bool truncated = false;
+    const auto take_node = [&] {
+        if (node_budget <= 0) {
+            truncated = true;
+            return false;
+        }
+        --node_budget;
+        return true;
+    };
     std::function<nlohmann::json(const EnhancedSymbol*, int,
                                  absl::flat_hash_set<uint64_t>&)>
         build_tree;
@@ -253,6 +268,7 @@ void attach_call_hierarchy(nlohmann::json& ctx, const EnhancedSymbol& sym,
                 }
             }
             if (targets.empty()) {
+                if (!take_node()) break;
                 kids.push_back(
                     {{"root", callee}, {"children", nlohmann::json::array()}});
                 continue;
@@ -260,6 +276,7 @@ void attach_call_hierarchy(nlohmann::json& ctx, const EnhancedSymbol& sym,
             for (const SymbolID target : targets) {
                 const auto child = snap.get_enhanced_symbol(target);
                 if (child == nullptr) continue;
+                if (!take_node()) break;
                 if (!visited.insert(static_cast<uint64_t>(target)).second) {
                     kids.push_back({{"root", callee},
                                     {"children", nlohmann::json::array()},
@@ -277,6 +294,7 @@ void attach_call_hierarchy(nlohmann::json& ctx, const EnhancedSymbol& sym,
     // max_depth counts callee levels below the root, so the root's own call
     // gets the whole budget.
     ctx["call_tree"] = build_tree(&sym, max_depth, visited);
+    if (truncated) ctx["call_tree_truncated"] = true;
 }
 
 // A mode or section request gets, for its first target, the rich
@@ -540,6 +558,7 @@ ToolResult handle_get_context(const nlohmann::json& params,
     const bool include_call_hierarchy =
         p.value("include_call_hierarchy", false);
     const int max_depth = std::clamp(p.value("max_depth", 1), 1, 10);
+    int call_tree_nodes = kMaxCallTreeNodes;
     const bool want_relationships =
         section_allowed(p, "relationships") || section_allowed(p, "callers");
 
@@ -559,7 +578,8 @@ ToolResult handle_get_context(const nlohmann::json& params,
                 build_object_context(*sym, indexer, *rt_snap, analyzer);
 
             if (include_call_hierarchy && want_relationships) {
-                attach_call_hierarchy(ctx, *sym, levels, *rt_snap, max_depth);
+                attach_call_hierarchy(ctx, *sym, levels, *rt_snap, max_depth,
+                                      call_tree_nodes);
             }
 
             contexts.push_back(std::move(ctx));
@@ -614,10 +634,17 @@ ToolResult handle_get_context(const nlohmann::json& params,
                           analyzer);
     }
     if (include_call_hierarchy && want_relationships) {
+        if (targets.size() > kMaxHierarchyIds) {
+            return make_error_response(
+                "get_context",
+                "include_call_hierarchy takes at most " +
+                    std::to_string(kMaxHierarchyIds) + " ids, got " +
+                    std::to_string(targets.size()));
+        }
         ElementLevels levels(indexer, *rt_snap);
         for (size_t i = 0; i < targets.size(); ++i) {
             attach_call_hierarchy(contexts[i], *targets[i], levels, *rt_snap,
-                                  max_depth);
+                                  max_depth, call_tree_nodes);
         }
     }
 

@@ -1134,6 +1134,26 @@ TEST_F(HandlersFixture, GetContextByIdHonoursModeSectionsAndHierarchy) {
     EXPECT_FALSE(bare["contexts"][0].contains("call_tree"));
 }
 
+// Each id costs a call tree, so their number has a limit, and passing it is an
+// error. Without the hierarchy any number of ids is answered.
+TEST_F(HandlersFixture, GetContextLimitsTheIdsOfACallHierarchy) {
+    const auto oid = first_object_id(*indexer_, "main");
+    ASSERT_FALSE(oid.empty());
+    std::string ids = oid;
+    for (int i = 1; i < 100; ++i) ids += "," + oid;
+    nlohmann::json params{{"id", ids}, {"include_call_hierarchy", true}};
+    EXPECT_FALSE(handle_get_context(params, *indexer_).is_error);
+
+    params["id"] = ids + "," + oid;
+    const auto refused = handle_get_context(params, *indexer_);
+    EXPECT_TRUE(refused.is_error);
+    EXPECT_NE(refused.text.find("at most 100 ids"), std::string::npos)
+        << refused.text;
+
+    params.erase("include_call_hierarchy");
+    EXPECT_FALSE(handle_get_context(params, *indexer_).is_error);
+}
+
 // Valid object ID resolves to a full compact context payload.
 TEST_F(HandlersFixture, GetContextByIdFindsSymbol) {
     auto oid = first_object_id(*indexer_, "main");

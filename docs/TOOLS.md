@@ -246,7 +246,8 @@ omitted at zero; always an integer, never an array), and `purity`
 `include_call_hierarchy` adds `caller_names[]`, `callees[]`, `call_tree`
 (cycle-marked) and `lines_with_name` (indexed lines holding the name, also
 those of a call whose receiver type is unknown and that has no entry in
-`caller_names`); the hierarchy lists are separate keys so `callers` keeps one
+`caller_names`); the trees of one answer hold at most 10000 nodes together, and
+one cut short has `call_tree_truncated`: true; the hierarchy lists are separate keys so `callers` keeps one
 type in every mode. `id` and `name` take the same options; the rich `context`
 is of the first symbol they resolve to.
 
@@ -255,7 +256,7 @@ A rich (mode/section) request adds `context`, `metadata` and `performance`
 filled, including those filled because a requested one reads them}.
 
 **Errors**: neither `id` nor `name`; both `id` and `name`; an unknown `mode` or
-section name; per-id resolution
+section name; `include_call_hierarchy` with more than 100 ids; per-id resolution
 errors collected in `errors[]`; index unavailable.
 
 ---
