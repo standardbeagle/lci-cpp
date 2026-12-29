@@ -319,6 +319,9 @@ TEST(MasterIndexSearchIntegrationTest, ScopesWithoutIndexedMatchFlagsUnindexedPa
     // Indexed file and directory scopes match at least one indexed file.
     EXPECT_TRUE(mi.scopes_without_indexed_match({"pkg/a.go"}).empty());
     EXPECT_TRUE(mi.scopes_without_indexed_match({"pkg"}).empty());
+    EXPECT_TRUE(mi.scopes_without_indexed_match(
+                    {"./pkg/", "././pkg", ".//pkg", ".//pkg/a.go"})
+                    .empty());
 
     // The on-disk-but-unindexed file matches no indexed file -> flagged.
     auto unmatched = mi.scopes_without_indexed_match({"pkg/ghost.go"});
