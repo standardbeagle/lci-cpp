@@ -9,6 +9,7 @@
 #include <lci/analysis/side_effect_analyzer.h>
 
 #include <absl/container/flat_hash_set.h>
+#include <absl/strings/ascii.h>
 #include <tree_sitter/api.h>
 
 #include <algorithm>
@@ -46,7 +47,11 @@ std::string_view directive_word(std::string_view line) {
     at = line.find_first_not_of(kBlank, at + 1);
     if (at == std::string_view::npos) return {};
     std::size_t end = at;
-    while (end < line.size() && line[end] >= 'a' && line[end] <= 'z') ++end;
+    while (end < line.size() &&
+           (absl::ascii_isalnum(static_cast<unsigned char>(line[end])) ||
+            line[end] == '_')) {
+        ++end;
+    }
     return line.substr(at, end - at);
 }
 
@@ -55,16 +60,21 @@ FirstBranches first_branches(std::string_view content, bool joins_lines) {
     FirstBranches out{std::string(content), {}, {}};
     std::vector<bool> past_first;  // for each open `#if`
     int hidden = 0;                // how many of them are past the first
-    bool continued = false;        // the directive goes on in this line
+    bool joined = false;           // the line before goes on in this one
+    bool conditional = false;      // the line belongs to such a directive
     for (std::size_t start = 0; start < content.size();) {
         const std::size_t end =
             std::min(content.find('\n', start), content.size());
         std::string_view line = content.substr(start, end - start);
         if (line.ends_with('\r')) line.remove_suffix(1);
 
+        constexpr std::string_view kByteOrderMark = "\xEF\xBB\xBF";
+        const bool marked = start == 0 && line.starts_with(kByteOrderMark);
         const std::string_view word =
-            continued ? std::string_view{} : directive_word(line);
-        bool conditional = continued;
+            joined ? std::string_view{}
+                   : directive_word(
+                         line.substr(marked ? kByteOrderMark.size() : 0));
+        conditional = joined && conditional;
         if (word == "if" || word == "ifdef" || word == "ifndef") {
             conditional = true;
             past_first.push_back(false);
@@ -74,14 +84,15 @@ FirstBranches first_branches(std::string_view content, bool joins_lines) {
                 if (past_first.back()) --hidden;
                 past_first.pop_back();
             }
-        } else if (word.starts_with("el")) {  // else, elif, elifdef, elifndef
+        } else if (word == "else" || word == "elif" || word == "elifdef" ||
+                   word == "elifndef") {
             conditional = true;
             if (!past_first.empty() && !past_first.back()) {
                 past_first.back() = true;
                 ++hidden;
             }
         }
-        continued = joins_lines && conditional && line.ends_with('\\');
+        joined = joins_lines && line.ends_with('\\');
 
         if (conditional) {
             out.directives.push_back(
