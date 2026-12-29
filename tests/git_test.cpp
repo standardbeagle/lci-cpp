@@ -567,6 +567,44 @@ TEST(GitAnalysis, SymbolsDeletedCountsFunctionRemovedFromExistingFile) {
     fs::remove_all(repo);
 }
 
+// A prototype and its definition are one function, counted where its body is.
+TEST(GitAnalysis, APrototypeIsNoAddedFunction) {
+    namespace fs = std::filesystem;
+    auto stamp = std::to_string(
+        std::chrono::steady_clock::now().time_since_epoch().count());
+    fs::path repo = fs::temp_directory_path() / ("lci_git_proto_" + stamp);
+    fs::create_directories(repo);
+    const std::string commit =
+        "-c user.email=fixture@lci.test -c user.name=lci-fixture "
+        "-c commit.gpgsign=false commit -q -m change";
+    ASSERT_TRUE(lci::test::run_git(repo, "init -q"));
+    std::ofstream(repo / "old.cc") << "void Late();\nint Keep() { return 1; }\n";
+    ASSERT_TRUE(lci::test::run_git(repo, "add -A"));
+    ASSERT_TRUE(lci::test::run_git(repo, commit));
+    std::ofstream(repo / "old.cc")
+        << "void Late();\nint Keep() { return 1; }\nvoid Late() {}\n";
+    std::ofstream(repo / "new.h") << "void Fresh();\nvoid Elsewhere();\n";
+    std::ofstream(repo / "new.cc") << "void Fresh() {}\n";
+    ASSERT_TRUE(lci::test::run_git(repo, "add -A"));
+    ASSERT_TRUE(lci::test::run_git(repo, commit));
+
+    Provider p;
+    ASSERT_TRUE(Provider::create(repo.string(), p));
+    Config cfg = make_default_config();
+    cfg.project.root = repo.string();
+    MasterIndex index(cfg);
+    Analyzer analyzer(p, index);
+    AnalysisParams params = AnalysisParams::defaults();
+    params.scope = AnalysisScope::Commit;
+    AnalysisReport report;
+    ASSERT_TRUE(analyzer.analyze(params, report));
+    // Late and Fresh; the body of Elsewhere is not in the change.
+    EXPECT_EQ(report.summary.symbols_added, 2);
+    EXPECT_EQ(report.summary.symbols_deleted, 0);
+    std::error_code ec;
+    fs::remove_all(repo, ec);
+}
+
 // ANA-15 (added half): symbols_added must count a function added to an
 // already-existing (Modified) file, not just files whose status is Added.
 TEST(GitAnalysis, SymbolsAddedCountsFunctionAddedToExistingFile) {

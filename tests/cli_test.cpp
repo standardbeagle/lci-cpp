@@ -3357,6 +3357,43 @@ TEST(CliDefTest, SaysHowManyDefinitionsAreNotShown) {
     fs::remove_all(root, ec);
 }
 
+TEST(CliDefTest, SaysWhichPlacesOnlyDeclare) {
+    namespace fs = std::filesystem;
+    const auto lci_bin = lci::test::lci_binary_path();
+    ASSERT_TRUE(fs::exists(lci_bin)) << lci_bin;
+    const auto root = lci::test::unique_temp_dir("lci_def_prototype_");
+    fs::create_directories(root);
+    write_corpus_file(root, "a.h", "int Find(int);\nint Seek(int);\n");
+    write_corpus_file(root, "b.cc",
+                      "int Seek(int a) { return a; }\n"
+                      "int Find(int a) { return Seek(a); }\n");
+
+    std::string out;
+    ASSERT_TRUE(run_lci_search(lci_bin, root,
+                               {lci_bin.string(), "def", "Find"}, out));
+    const size_t defined = out.find("b.cc:2 [function] int Find(int a)");
+    const size_t declared =
+        out.find("a.h:1 [function declaration] int Find(int);");
+    EXPECT_NE(defined, std::string::npos) << out;
+    EXPECT_NE(declared, std::string::npos) << out;
+    EXPECT_LT(defined, declared) << out;
+
+    ASSERT_TRUE(run_lci_search(lci_bin, root,
+                               {lci_bin.string(), "browse", "a.h"}, out));
+    EXPECT_NE(out.find("1: function declaration int Find(int);"),
+              std::string::npos)
+        << out;
+    EXPECT_EQ(out.find("without a body"), std::string::npos) << out;
+
+    ASSERT_TRUE(run_lci_search(lci_bin, root,
+                               {lci_bin.string(), "tree", "Find"}, out));
+    EXPECT_NE(out.find("Seek"), std::string::npos) << out;
+
+    shutdown_lci_server(lci_bin, root);
+    std::error_code ec;
+    fs::remove_all(root, ec);
+}
+
 TEST(SearchMetaRegexTest, TextModePrintsTextNotJson) {
     namespace fs = std::filesystem;
     const auto lci_bin =

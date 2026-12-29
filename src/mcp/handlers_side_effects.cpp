@@ -235,7 +235,9 @@ std::vector<FileSymbolData> collect_file_symbol_data(MasterIndex& indexer) {
         file.path = std::move(path);
         file.owner = rt_snap;
         file.symbols.reserve(syms.size());
-        for (const auto& sym : syms) file.symbols.push_back(sym.get());
+        for (const auto& sym : syms) {
+            if (!sym->symbol.is_prototype()) file.symbols.push_back(sym.get());
+        }
         result.push_back(std::move(file));
     }
     return result;
@@ -561,7 +563,8 @@ ToolResult side_effect_symbol_query(const nlohmann::json& params,
                     std::string(relative_to_root(path, root)) + ":" +
                     std::to_string(resolved->symbol.line) +
                     " but has no side-effect record (not a function/method, "
-                    "or the analyzer is unpopulated for this corpus)",
+                    "a declaration without a body, or the analyzer is "
+                    "unpopulated for this corpus)",
                 "try side_effects {\"mode\":\"summary\"}");
         }
         auto item = side_effect_to_json(*info, include_reasons,
