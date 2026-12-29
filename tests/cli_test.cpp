@@ -4008,51 +4008,66 @@ TEST(SymbolsPagingTest, AsksTheServerForNoMoreThanMax) {
         write_corpus_file(root, "part" + std::to_string(f) + ".ts", content);
     }
 
-    auto list = [&](const std::string& sort, int max) {
+    // Only a call without the glob lists this one, first in every sort order.
+    write_corpus_file(root, "a.ts",
+                      "export function a(x: number, y: number): void {}\n");
+
+    struct Listing {
+        std::string glob;  // empty = no --file
+        int total;
+    };
+    const Listing listings[] = {{"", kTotal + 1}, {"part*.ts", kTotal}};
+
+    auto list = [&](const Listing& of, const std::string& sort, int max) {
+        std::vector<std::string> args = {lci_bin.string(), "symbols", "--json",
+                                         "--sort", sort, "-m",
+                                         std::to_string(max)};
+        if (!of.glob.empty()) {
+            args.insert(args.end(), {"--file", of.glob});
+        }
         std::string out;
-        EXPECT_TRUE(run_lci_search(lci_bin, root,
-                                   {lci_bin.string(), "symbols", "--json",
-                                    "--sort", sort, "-m", std::to_string(max)},
-                                   out))
-            << out;
+        EXPECT_TRUE(run_lci_search(lci_bin, root, args, out)) << out;
         return nlohmann::json::parse(out);
     };
 
-    // The rows are the head of the whole sorted list, also past one page.
-    for (const std::string sort : {"name", "line", "params"}) {
-        const auto all = list(sort, kTotal);
-        ASSERT_EQ(all.at("symbols").size(), static_cast<size_t>(kTotal));
-        EXPECT_FALSE(all.at("has_more").get<bool>());
-        for (const int max : {1, 500, 700}) {
-            const auto head = list(sort, max);
-            ASSERT_EQ(head.at("symbols").size(), static_cast<size_t>(max));
-            EXPECT_EQ(head.at("total"), kTotal);
-            EXPECT_EQ(head.at("showing"), max);
-            EXPECT_TRUE(head.at("has_more").get<bool>());
-            for (int i = 0; i < max; ++i) {
-                ASSERT_EQ(head.at("symbols")[i], all.at("symbols")[i])
-                    << sort << " max " << max << " row " << i;
+    for (const Listing& of : listings) {
+        SCOPED_TRACE("--file '" + of.glob + "'");
+        // The rows are the head of the whole sorted list, also past one page.
+        for (const std::string sort : {"name", "line", "params"}) {
+            const auto all = list(of, sort, of.total);
+            ASSERT_EQ(all.at("symbols").size(), static_cast<size_t>(of.total));
+            EXPECT_FALSE(all.at("has_more").get<bool>());
+            for (const int max : {1, 500, 700}) {
+                const auto head = list(of, sort, max);
+                ASSERT_EQ(head.at("symbols").size(), static_cast<size_t>(max));
+                EXPECT_EQ(head.at("total"), of.total);
+                EXPECT_EQ(head.at("showing"), max);
+                EXPECT_TRUE(head.at("has_more").get<bool>());
+                for (int i = 0; i < max; ++i) {
+                    ASSERT_EQ(head.at("symbols")[i], all.at("symbols")[i])
+                        << sort << " max " << max << " row " << i;
+                }
             }
         }
-    }
 
-    // One page against forty. Best of five, by turns, and a ratio: load on the
-    // machine slows both sides.
-    auto timed = [&](int max) {
-        const auto start = std::chrono::steady_clock::now();
-        list("name", max);
-        return std::chrono::duration<double, std::milli>(
-                   std::chrono::steady_clock::now() - start)
-            .count();
-    };
-    double one = timed(1);
-    double all = timed(kTotal);
-    for (int i = 1; i < 5; ++i) {
-        one = std::min(one, timed(1));
-        all = std::min(all, timed(kTotal));
+        // One page against forty. Best of five, by turns, and a ratio: load on
+        // the machine slows both sides.
+        auto timed = [&](int max) {
+            const auto start = std::chrono::steady_clock::now();
+            list(of, "name", max);
+            return std::chrono::duration<double, std::milli>(
+                       std::chrono::steady_clock::now() - start)
+                .count();
+        };
+        double one = timed(1);
+        double all = timed(of.total);
+        for (int i = 1; i < 5; ++i) {
+            one = std::min(one, timed(1));
+            all = std::min(all, timed(of.total));
+        }
+        EXPECT_LT(one * 3, all) << "one row " << one << " ms, all rows " << all
+                                << " ms";
     }
-    EXPECT_LT(one * 3, all) << "one row " << one << " ms, all rows " << all
-                            << " ms";
 
     shutdown_lci_server(lci_bin, root);
     std::error_code ec;
