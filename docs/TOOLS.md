@@ -115,7 +115,7 @@ metadata.
 | Param | Type | Default | Description |
 |-------|------|---------|-------------|
 | `pattern` | string | — | Search pattern (required unless `patterns` set). Literal, or regex with `flags=rx`. Case-insensitive by default. |
-| `patterns` | string | (empty) | Comma-separated patterns for OR search; overrides semantic expansion. |
+| `patterns` | string | (empty) | Several patterns in one call, comma-separated, e.g. `parseConfig,loadConfig,ConfigError` (OR search). Use it instead of one call per pattern. Replaces `pattern` and semantic expansion. A pattern that contains a comma goes in `pattern`. |
 | `max` | integer | 15 | Max results, clamped [1, 100]. |
 | `output` | string | `line` | `line` (1 ctx line), `ctx` (5), `ctx:N`, `full` (10), `files`, `count`, `graph` (compact Graphify-style nodes). |
 | `flags` | string | (empty) | Comma list: `cs` case-sensitive, `wb` word-boundary, `nt` no-tests, `nc` no-comments, `iv` invert, `rx` regex. |
@@ -175,7 +175,8 @@ coverage; the separate-term line receives line coverage only.
 
 Synonym matches remain lower priority than matches on words supplied by the
 caller. `patterns=` is an explicit OR query and does not apply semantic-term or
-identifier-coverage ranking.
+identifier-coverage ranking. Its patterns share `max` evenly, so a common one
+does not push out the others; places that a rare one leaves go to the rest.
 
 **Notable**: case-insensitive by default; regex auto-fallback (0.7 score
 penalty) when a pattern *looks* regex-y; `refs`/`breadcrumbs` only attach to

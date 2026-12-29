@@ -234,7 +234,7 @@ void register_core_handlers(McpServer& server, MasterIndex* indexer,
          "in plain words ('worktree folder') also answers with elements, "
          "the functions and types meant, best first. Note: "
          "JSON parameters, not CLI flags. See 'info search' for details.",
-         {{"pattern", "string", "Search pattern", ""},
+         {{"pattern", "string", "Search pattern. For several, use `patterns`", ""},
           {"max", "integer", "Maximum results (default: 15, max: 100)", ""},
           {"output", "string",
            "Output format: 'line' (default), 'ctx:N' (N context lines), "
@@ -271,7 +271,13 @@ void register_core_handlers(McpServer& server, MasterIndex* indexer,
            "trait->interface (Rust). Prefix and fuzzy matching supported "
            "with warnings.",
            ""},
-          {"patterns", "string", "Multiple patterns", ""},
+          {"patterns", "string",
+           "Several patterns in one call, comma-separated, e.g. "
+           "'parseConfig,loadConfig,ConfigError'. Use instead of one call "
+           "per pattern. Replaces `pattern`; each hit says which one it "
+           "matched and they share `max` evenly. A pattern that contains a "
+           "comma goes in `pattern`",
+           ""},
           {"max_per_file", "integer", "Max per file", ""},
           {"semantic", "boolean", "Enable semantic", ""},
           {"languages", "array",
@@ -280,7 +286,7 @@ void register_core_handlers(McpServer& server, MasterIndex* indexer,
            "Case-insensitive with aliases (e.g., 'ts' for TypeScript, 'cs' "
            "for C#).",
            "string"}},
-         {"pattern"}},
+         {}},
         [indexer, search_engine](const nlohmann::json& p) -> ToolResult {
             if (!indexer) {
                 return make_unavailable_response(

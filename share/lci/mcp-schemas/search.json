@@ -13,7 +13,7 @@
         "patterns": {
             "type": "string",
             "maxLength": 100000,
-            "description": "Comma-separated multi-pattern OR search. At least one of {pattern, patterns} must be a non-empty string (enforced by the handler, not the schema)."
+            "description": "Several patterns in one call, comma-separated, e.g. 'parseConfig,loadConfig,ConfigError' (OR search). Replaces `pattern`; the patterns share `max` evenly. At least one of {pattern, patterns} must be a non-empty string (enforced by the handler, not the schema)."
         },
         "max": {
             "type": "number",
