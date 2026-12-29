@@ -22,7 +22,7 @@ for footprint comparisons with other tools.
 | `lci --test-run` (hidden global) | `src/cli/main.cpp:82`, helper at `:499`, dispatch `:987` | Emits the file list the indexer would consume; same scanner as `list`. |
 | `lci --profile-cpu PATH` / `--profile-memory PATH` (hidden global) | `src/cli/main.cpp:88`, `:91`, pre-parse at `:1015-1034` | gperftools; fail fast when built without `LCI_ENABLE_GPERFTOOLS` (`src/cli/profiling.cpp:37`, `:65`). |
 | `lci search --cpu-profile/--mem-profile/--compare-search` | `src/cli/main.cpp:228-238`, `src/cli/search.cpp:147`, `:278` | Per-search profile scope. `--compare-search` prints a note that the legacy path is gone. |
-| `lci debug info [-v] [--incremental]` (alias `dbg i`) | `src/cli/main.cpp:716` -> `src/cli/debug.cpp:77` | Root, socket, ready/indexing state, file/symbol counts, threads, RSS, search stats. |
+| `lci debug info [-v] [--incremental]` (alias `dbg i`) | `src/cli/main.cpp:716` -> `src/cli/debug.cpp:77` | Root, socket, ready/indexing state, file/symbol counts, threads, RSS. |
 | `lci debug validate` | `src/cli/main.cpp:741` -> `src/cli/debug.cpp:154` | Fail-fast stub, exit 1: no server-side consistency check exists. |
 | `lci debug deps` / `lci debug graph` | `src/cli/main.cpp:754`, `:792` -> `src/cli/debug.cpp:170`, `:174` | Fail-fast stubs, exit 1: symbol-linker engine deleted (S9). |
 | `lci debug export -o FILE` | `src/cli/main.cpp:767` -> `src/cli/debug.cpp:180` | Writes status+stats JSON to a file. |

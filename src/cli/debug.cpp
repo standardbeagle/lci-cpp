@@ -119,10 +119,6 @@ int run_debug_info(const GlobalFlags& flags, bool verbose, bool incremental) {
             std::printf("Threads: unavailable\n");
         }
         std::printf("RSS: %.1f MB\n", snap.stats.memory_rss_mb);
-        std::printf("Searches: %lld\n",
-                    static_cast<long long>(snap.stats.search_count));
-        std::printf("Avg search time: %.2f ms\n",
-                    snap.stats.avg_search_time_ms);
     } else {
         std::printf("Stats: unavailable (index not ready)\n");
     }

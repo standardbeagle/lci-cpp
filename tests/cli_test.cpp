@@ -3966,6 +3966,14 @@ TEST(CliDebugInfoTest, NeverPrintsFabricatedZerosAgainstPopulatedIndex) {
     // appear against a populated index.
     EXPECT_EQ(out.find("Total Symbols: 0"), std::string::npos) << out;
     EXPECT_EQ(out.find("0 files processed"), std::string::npos) << out;
+    // The server counts no searches, so neither text report gives a number.
+    EXPECT_EQ(out.find("Searches:"), std::string::npos) << out;
+    EXPECT_EQ(out.find("search time"), std::string::npos) << out;
+    ASSERT_TRUE(run_lci_search(lci_bin, root,
+                               {lci_bin.string(), "status", "--verbose"}, out))
+        << out;
+    EXPECT_NE(out.find("Detailed Information"), std::string::npos) << out;
+    EXPECT_EQ(out.find("Search Statistics"), std::string::npos) << out;
 
     shutdown_lci_server(lci_bin, root);
     std::error_code ec;
