@@ -955,6 +955,76 @@ class Svc {
     EXPECT_TRUE(other_call_foreign);
 }
 
+// The same shape in every language: a loop holding `if (a && b && c)`, an
+// else-if with an if inside it, and an else. Cognitive: loop 1, if 2, the one
+// `&&` run 1, else-if 1, inner if 3, else 1 = 9; three levels deep.
+TEST(CognitiveComplexity, SameScoreInEveryGrammar) {
+    struct Case {
+        const char* name;
+        Language lang;
+        const char* ext;
+        const char* src;
+    };
+    const Case cases[] = {
+        {"go", Language::Go, ".go",
+         "package p\nfunc f(a, b, c, d, e bool) {\n for a {\n  if a && b && c "
+         "{\n  } else if d {\n   if e {\n   }\n  } else {\n  }\n }\n}\n"},
+        {"js", Language::JavaScript, ".js",
+         "function f(a, b, c, d, e) {\n while (a) {\n  if (a && b && c) {\n  "
+         "} else if (d) {\n   if (e) {}\n  } else {}\n }\n}\n"},
+        {"ts", Language::TypeScript, ".ts",
+         "function f(a: any, d: any, e: any) {\n do {\n  if (a && a && a) {\n "
+         " } else if (d) {\n   if (e) {}\n  } else {}\n } while (a);\n}\n"},
+        {"python", Language::Python, ".py",
+         "def f(a, b, c, d, e):\n    while a:\n        if a and b and c:\n     "
+         "       pass\n        elif d:\n            if e:\n                "
+         "pass\n        else:\n            pass\n"},
+        {"rust", Language::Rust, ".rs",
+         "fn f(a: bool, d: bool, e: bool) {\n loop {\n  if a && a && a {\n  } "
+         "else if d {\n   if e {}\n  } else {}\n }\n}\n"},
+        {"java", Language::Java, ".java",
+         "class C {\n void f(boolean a, boolean d, boolean e, int[] xs) {\n  "
+         "for (int x : xs) {\n   if (a && a && a) {\n   } else if (d) {\n    "
+         "if (e) {}\n   } else {}\n  }\n }\n}\n"},
+        {"csharp", Language::CSharp, ".cs",
+         "class C {\n void F(bool a, bool d, bool e) {\n  while (a) {\n   if "
+         "(a && a && a) {\n   } else if (d) {\n    if (e) {}\n   } else {}\n  "
+         "}\n }\n}\n"},
+        {"php elseif", Language::PHP, ".php",
+         "<?php\nfunction f($a, $d, $e) {\n while ($a) {\n  if ($a && $a && "
+         "$a) {\n  } elseif ($d) {\n   if ($e) {}\n  } else {}\n }\n}\n"},
+        {"php else if", Language::PHP, ".php",
+         "<?php\nfunction f($a, $d, $e) {\n while ($a) {\n  if ($a && $a && "
+         "$a) {\n  } else if ($d) {\n   if ($e) {}\n  } else {}\n }\n}\n"},
+        {"ruby", Language::Ruby, ".rb",
+         "def f(a, d, e)\n  while a\n    if a && a && a\n      x\n    elsif d\n"
+         "      if e\n        x\n      end\n    else\n      x\n    end\n  "
+         "end\nend\n"},
+        {"kotlin", Language::Kotlin, ".kt",
+         "fun f(a: Boolean, d: Boolean, e: Boolean) {\n while (a) {\n  if (a "
+         "&& a && a) {\n  } else if (d) {\n   if (e) {}\n  } else {}\n }\n}\n"},
+        {"cpp", Language::Cpp, ".cpp",
+         "void f(bool a, bool d, bool e) {\n while (a) {\n  if (a && a && a) "
+         "{\n  } else if (d) {\n   if (e) {}\n  } else {}\n }\n}\n"},
+        {"zig", Language::Zig, ".zig",
+         "fn f(a: bool, d: bool, e: bool) void {\n while (a) {\n  if (a and a "
+         "and a) {\n  } else if (d) {\n   if (e) {}\n  } else {}\n }\n}\n"},
+    };
+    for (const Case& c : cases) {
+        auto tree = parse(c.lang, c.src);
+        ASSERT_NE(tree, nullptr) << c.name;
+        UnifiedExtractor ue;
+        const std::string path = std::string("case") + c.ext;  // kept: a view
+        ue.init(c.src, 1, c.ext, path);
+        ue.extract(tree.get());
+        const auto r = ue.get_results();
+        ASSERT_EQ(r.complexity.size(), 1u) << c.name;
+        ASSERT_EQ(r.shapes.size(), 1u) << c.name;
+        EXPECT_EQ(r.shapes[0].cognitive, 9) << c.name;
+        EXPECT_EQ(r.shapes[0].max_nesting, 3) << c.name;
+    }
+}
+
 }  // namespace
 
 // ===========================================================================

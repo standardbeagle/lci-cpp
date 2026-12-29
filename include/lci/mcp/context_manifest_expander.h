@@ -245,7 +245,8 @@ class ExpansionEngine {
         FormatType format, ExpansionTally& tally);
 
     /// Extracts only the doc comments from source.
-    void extract_documentation(HydratedRef& ref);
+    void extract_documentation(const ContextRef& ref, HydratedRef& hydrated,
+                               const std::string& project_root);
 
     /// Replaces source with just the signature line.
     void extract_signature_only(HydratedRef& ref);

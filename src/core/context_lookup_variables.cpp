@@ -9,7 +9,6 @@
 //   trap 4  — VariableInfo.type is the REAL type string (EnhancedSymbol
 //             type_info) for globals and class variables, but the symbol-KIND
 //             string for locals and parameters.
-//   trap 5  — return_values is ALWAYS [] (getReturnValues is a pinned stub).
 //   trap 6d — getFunctionParameters uses Go's self-referential scope match; it
 //             is replicated verbatim with a TODO marker.
 //   trap 1  — Go map iteration is unordered; every emitted bucket is
@@ -297,8 +296,6 @@ void fill_variable_context(CodeObjectContext& ctx, const Snapshot& snap) {
 
     if (oid.type == SymbolType::Function || oid.type == SymbolType::Method) {
         ctx.variable_context.parameters = get_function_parameters(snap, oid);
-        // trap 5: return_values is ALWAYS [] — getReturnValues is a pinned
-        // stub in Go and is not ported. Leave the bucket default-empty.
     }
 }
 
