@@ -1,9 +1,10 @@
 // testwalk (0.2.0 or later): lci's tests and its lifecycle models in one run, the likeliest failures
 // first, each failure reported the moment it is found with the command that reproduces it.
 //
-//   tman test                         every tier (the .tman.kdl alias)
+//   tman test                         every tier but tlc (the .tman.kdl alias)
 //   testwalk --tier unit --fail-fast
-//   testwalk --tier models            the model checks and the TLA+, no build
+//   testwalk --tier models            the model checks, no build
+//   testwalk --tier tlc               TLC on the models and the TLA+, no build; needs docker
 //   testwalk fast                     only the model checks a change reaches, in seconds
 //   testwalk hook install             run `testwalk fast --staged` before every commit
 //
@@ -19,11 +20,7 @@ tier "unit" {
   driver "ctest" "build/release" "-LE" "benchmark"
 }
 
-// The models: each statewalk lifecycle model checked and model-checked with TLC, and the
-// hand-written TLA+ of the index under a watcher, reindexing and concurrent queries
-// (IndexConsistency.tla, instantiated by MC.tla), one test per configuration. The pre-fix
-// configurations keep the designs before the F1 and F2 fixes, to show the invariants catch them:
-// they must still break, and fail here the day they stop.
+// The models: each statewalk lifecycle model checked.
 tier "models" {
   statewalk "check" "models/statewalk/server-lifecycle.kdl"
   statewalk "check" "models/statewalk/freshness-unwatched.kdl"
@@ -37,6 +34,23 @@ tier "models" {
   statewalk "check" "models/races/shutdown-wait-race.kdl"
   statewalk "check" "models/races/shutdown-right-root.kdl"
   statewalk "check" "models/races/worktree-copy-race.kdl"
+}
+
+// The state page beside each model in models/statewalk, compared with the diagram its model gives now.
+tier "state-pages" {
+  watch "models/statewalk/**" "models/state_pages.py"
+  fast #true
+  run "python3" "models/state_pages.py" "--check"
+  reports "none"
+}
+
+// TLC: each statewalk lifecycle model, and the hand-written TLA+ of the index under a watcher,
+// reindexing and concurrent queries (IndexConsistency.tla, instantiated by MC.tla), one test per
+// configuration. The pre-fix configurations keep the designs before the F1 and F2 fixes, to show
+// the invariants catch them: they must still break, and fail here the day they stop. Too long for
+// every run: models.yml runs it at the merge.
+tier "tlc" {
+  named-only
   statewalk "tlc" "models/statewalk/server-lifecycle.kdl"
   statewalk "tlc" "models/statewalk/freshness-unwatched.kdl"
   statewalk "tlc" "models/statewalk/freshness-watched.kdl"
