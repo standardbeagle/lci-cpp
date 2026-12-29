@@ -6,7 +6,6 @@
 #include <string>
 #include <vector>
 
-#include <absl/container/flat_hash_map.h>
 #include <absl/container/flat_hash_set.h>
 
 #include <lci/analysis/clone_detector.h>
@@ -16,8 +15,6 @@
 #include <lci/core/semantic_annotator.h>
 #include <lci/git/analyzer.h>
 #include <lci/indexing/master_index.h>
-#include <lci/language_map.h>
-#include <lci/mcp/handlers_analysis.h>
 #include <lci/symbol.h>
 
 namespace lci {
@@ -306,481 +303,17 @@ ToolResult build_annotate_report(const InsightContext& ctx) {
 }
 
 ToolResult build_deadcode_report(const InsightContext& ctx) {
-    const auto& params = ctx.params;
-    auto& indexer = ctx.indexer;
-    SemanticAnnotator* sem_annotator = ctx.sem_annotator;
     const AttributeScope& scope = ctx.scope;
-    const std::string& project_root = ctx.project_root;
     std::ostringstream out;
-    // @lci: annotations curate dead-code: static reachability cannot
-    // see dynamic dispatch, function-value registration, reflection,
-    // or external library consumers, so ambiguous candidates are
-    // resolved by author/agent annotations. Disposition per symbol:
-    //   Suppress  -> exclude[deadcode], or a used-label
-    //                (api/public/entry/used/keep/dynamic/reflected/
-    //                 export), or category api/endpoint/entry.
-    //   Confirmed -> label 'dead' (agent has verified it; always
-    //                listed, never suppressed).
-    enum class Disp { None, Suppress, Confirmed };
-    auto disposition = [&](FileID fid, int line, int column) -> Disp {
-        if (sem_annotator == nullptr) return Disp::None;
-        const auto* a = sem_annotator->get_annotation(
-            fid, SemanticAnnotator::annotation_key(fid, line, column));
-        if (a == nullptr) return Disp::None;
-        for (const auto& l : a->labels) {
-            if (l == "dead" || l == "unused") return Disp::Confirmed;
-        }
-        for (const auto& ex : a->excludes)
-            if (ex == "deadcode") return Disp::Suppress;
-        static constexpr std::string_view kUsed[] = {
-            "api", "public", "entry", "used", "keep",
-            "dynamic", "reflected", "export", "exported"};
-        for (const auto& l : a->labels)
-            for (auto u : kUsed)
-                if (l == u) return Disp::Suppress;
-        if (a->category == "api" || a->category == "endpoint" ||
-            a->category == "entry")
-            return Disp::Suppress;
-        return Disp::None;
-    };
-    const bool flow = params.value("flow", false);
-    // Flow worklist rows: everything ambiguous an agent should mark.
-    struct FlowItem {
-        std::string kind;    // UNUSED TYPE / DEAD EXPORT / ...
-        std::string name;
-        std::string location;
-        std::string reason;  // why static analysis is unsure
-    };
-    std::vector<FlowItem> flow_items;
-
-    // Exported symbols nothing in the corpus references. Static
-    // reachability only: reflection, dynamic dispatch, and
-    // external consumers of a published library are invisible, so
-    // these are removal CANDIDATES, not verdicts. Methods are
-    // excluded (interface/trait implementations are called
-    // through their interface and would flood this with false
-    // positives).
-    absl::flat_hash_set<std::string_view> entry_names;
-    entry_names.insert("main");
-    for (const auto& ep : indexer.config().insight.entry_points) {
-        entry_names.insert(ep);
-    }
-    struct DeadExport {
-        std::string name;
-        std::string path;
-        int line;
-        std::string type;
-        int dynamic;  // same-name dynamic-dispatch call sites
-    };
-    std::vector<DeadExport> dead;
-    int exported_total = 0;
-    {
-        auto snap = indexer.load_snapshot();
-        auto rt_snap = indexer.ref_tracker().pin();
-        // One pass over the snapshot; the per-candidate loop below
-        // does O(1) lookups instead of a full ref scan per symbol
-        // (O(candidates x refs) before — karpathy #7).
-        auto same_name = SameNameCallGrouping::build(*rt_snap);
-        auto fids = indexer.get_all_file_ids();
-        std::sort(fids.begin(), fids.end());
-        // Constructors are invoked through their TYPE, not by a
-        // name reference — a function whose name matches any
-        // class/struct in the corpus is a constructor pattern and
-        // would flood this list (1,327 "dead" exports on the self
-        // repo before this filter, ctors/dtors everywhere).
-        absl::flat_hash_set<std::string_view> type_names;
-        for (auto fid : fids) {
-            for (const auto& sym :
-                 rt_snap->get_file_enhanced_symbols(fid)) {
-                if (sym == nullptr) continue;
-                auto t = sym->symbol.type;
-                if (t == SymbolType::Class || t == SymbolType::Struct)
-                    type_names.insert(sym->symbol.name);
-            }
-        }
-        for (auto fid : fids) {
-            auto attr = static_cast<size_t>(snap->attr_of(fid));
-            if (attr >= scope.allowed.size() ||
-                !scope.allowed[attr])
-                continue;
-            std::string rel = git::normalize_rel(
-                indexer.get_file_path(fid), project_root);
-            for (const auto& sym :
-                 rt_snap->get_file_enhanced_symbols(fid)) {
-                if (sym == nullptr || !sym->is_exported) continue;
-                auto t = sym->symbol.type;
-                if (t != SymbolType::Function &&
-                    t != SymbolType::Class &&
-                    t != SymbolType::Struct)
-                    continue;
-                const auto& nm = sym->symbol.name;
-                // Ctors (name == a type), dtors, and operator
-                // overloads are reached without name references; a
-                // receiver-carrying "function" is an inline class
-                // member (C++ header methods extract as Function)
-                // and gets the same method exclusion.
-                bool class_scoped = false;
-                for (const auto& sc : sym->scope_chain) {
-                    if (sc.type == ScopeType::Class ||
-                        sc.type == ScopeType::Struct) {
-                        class_scoped = true;
-                        break;
-                    }
-                }
-                if (t == SymbolType::Function &&
-                    (nm.starts_with("~") ||
-                     nm.starts_with("operator") ||
-                     type_names.contains(nm) || class_scoped))
-                    continue;
-                ++exported_total;
-                Disp d = disposition(fid, sym->symbol.line,
-                                      sym->symbol.column);
-                if (d == Disp::Suppress) continue;
-                bool confirmed = d == Disp::Confirmed;
-                if (!confirmed && sym->incoming_ref_count > 0) continue;
-                if (!confirmed && entry_names.contains(nm)) continue;
-                int dyn = same_name.lookup(sym->symbol.name).dynamic;
-                dead.push_back({sym->symbol.name, rel,
-                                static_cast<int>(sym->symbol.line),
-                                std::string(to_string(t)), dyn});
-                if (flow && !confirmed) {
-                    std::string reason =
-                        "exported, zero references — may be a "
-                        "public API or dynamically used";
-                    if (dyn > 0)
-                        reason += "; name dynamically dispatched " +
-                                  std::to_string(dyn) +
-                                  "x — if reached that way, tag "
-                                  "@lci:labels[dynamic]";
-                    flow_items.push_back(
-                        {"DEAD EXPORT", sym->symbol.name,
-                         rel + ":" +
-                             std::to_string(sym->symbol.line),
-                         std::move(reason)});
-                }
-            }
-        }
-    }
-    std::sort(dead.begin(), dead.end(),
-              [](const DeadExport& a, const DeadExport& b) {
-                  if (a.path != b.path) return a.path < b.path;
-                  return a.line < b.line;
-              });
+    const bool flow = ctx.params.value("flow", false);
+    const DeadCode found = find_dead_code(ctx, flow);
     int max_results = static_cast<int>(ctx.cap(30));
     out << "LCF/1.0\nmode=detailed\nattributes=" << scope.label
         << "\nsub=deadcode" << (flow ? " view=annotation_flow" : "")
         << "\ntier=2\ntokens=100\n---\n";
-    if (!flow)
-    out << "== DEAD EXPORTS ==\n"
-        << "exported=" << exported_total << " unreferenced="
-        << dead.size()
-        << " (static reachability only — reflection, dynamic "
-           "dispatch, and external library consumers are not "
-           "visible; methods excluded)\n";
-    size_t lim = std::min(dead.size(),
-                          static_cast<size_t>(max_results));
-    if (!flow)
-    for (size_t i = 0; i < lim; ++i) {
-        out << "  " << dead[i].type << " " << dead[i].name << " ("
-            << dead[i].path << ":" << dead[i].line << ")";
-        if (dead[i].dynamic > 0)
-            out << " [name dynamically dispatched "
-                << dead[i].dynamic << "x — may be reached that way]";
-        out << "\n";
-    }
-    if (!flow && dead.size() > lim) {
-        out << "  ... and " << dead.size() - lim
-            << " more (raise max_results)\n";
-    }
-
-    // fallow-depth passes over the same snapshot: unused private
-    // callables, unused types, unused files. All CANDIDATES under
-    // the same static-reachability caveat.
-    {
-        auto snap = indexer.load_snapshot();
-        auto rt_snap = indexer.ref_tracker().pin();
-        // One pass over the snapshot; the per-candidate loops below
-        // do O(1) lookups instead of a full ref scan per symbol.
-        auto same_name = SameNameCallGrouping::build(*rt_snap);
-        auto fids = indexer.get_all_file_ids();
-        std::sort(fids.begin(), fids.end());
-
-        // Names declared by any interface method spec are dispatched
-        // dynamically; a private method with such a name may be an
-        // implementation and must not be called dead.
-        absl::flat_hash_set<std::string_view> iface_method_names;
-        for (auto fid : fids) {
-            for (const auto& sym :
-                 rt_snap->get_file_enhanced_symbols(fid)) {
-                if (sym != nullptr && sym->symbol.declaration_only)
-                    iface_method_names.insert(sym->symbol.name);
-            }
-        }
-
-        struct DeadEntry {
-            std::string name;
-            std::string path;
-            int line;
-            std::string type;
-            int dynamic{};  // same-name dynamic-dispatch call sites
-        };
-        std::vector<DeadEntry> dead_private;
-        std::vector<DeadEntry> dead_types;
-        struct DeadFile {
-            std::string path;
-            int symbols;
-        };
-        std::vector<DeadFile> dead_files;
-        struct FileUnit {
-            std::string path;
-            int symbols;
-            bool external_use;
-            bool entry;
-        };
-        std::vector<FileUnit> file_units;
-
-        for (auto fid : fids) {
-            auto attr = static_cast<size_t>(snap->attr_of(fid));
-            if (attr >= scope.allowed.size() || !scope.allowed[attr])
-                continue;
-            std::string rel = git::normalize_rel(
-                indexer.get_file_path(fid), project_root);
-            auto syms = rt_snap->get_file_enhanced_symbols(fid);
-            int graph_syms = 0;
-            bool any_external_use = false;
-            bool has_entry = false;
-            for (const auto& sym : syms) {
-                if (sym == nullptr) continue;
-                const auto& nm = sym->symbol.name;
-                auto t = sym->symbol.type;
-                bool callable = t == SymbolType::Function ||
-                                t == SymbolType::Method;
-                bool type_like = t == SymbolType::Class ||
-                                 t == SymbolType::Struct ||
-                                 t == SymbolType::Interface ||
-                                 t == SymbolType::Type ||
-                                 t == SymbolType::Enum;
-                if (!callable && !type_like) continue;
-                if (sym->symbol.declaration_only) continue;
-                if (sym->symbol.test_scaffold) continue;
-                ++graph_syms;
-                if (entry_names.contains(nm) || nm == "init")
-                    has_entry = true;
-                // Cross-file incoming use for the file-level pass.
-                if (!any_external_use &&
-                    sym->incoming_ref_count > 0) {
-                    for (const auto& r : rt_snap->get_symbol_references(
-                             sym->id, "incoming")) {
-                        if (r.file_id != fid) {
-                            any_external_use = true;
-                            break;
-                        }
-                    }
-                }
-                // A type's declaration line references its own name
-                // (type-position ref) — discount self-references
-                // before judging it unused.
-                int real_incoming = 0;
-                if (sym->incoming_ref_count > 0) {
-                    if (callable) {
-                        real_incoming = sym->incoming_ref_count;
-                    } else {
-                        for (const auto& r :
-                             rt_snap->get_symbol_references(
-                                 sym->id, "incoming")) {
-                             if (r.source_symbol == sym->id) continue;
-                             // Skip the symbol's own name occurrence
-                             // on its declaration line.
-                             if (r.file_id == fid &&
-                                 r.line == sym->symbol.line)
-                                 continue;
-                            ++real_incoming;
-                        }
-                    }
-                }
-                Disp da = disposition(fid, sym->symbol.line,
-                                       sym->symbol.column);
-                if (da == Disp::Suppress) continue;
-                bool confirmed_dead = da == Disp::Confirmed;
-                if (!confirmed_dead) {
-                    if (real_incoming > 0) continue;
-                    if (entry_names.contains(nm) || nm == "init")
-                        continue;
-                    if (nm.starts_with("~") ||
-                        nm.starts_with("__") ||
-                        nm.starts_with("operator"))
-                        continue;
-                }
-                int ln = static_cast<int>(sym->symbol.line);
-                if (callable && !sym->is_exported) {
-                    if (!confirmed_dead &&
-                        iface_method_names.contains(nm))
-                        continue;
-                    int dynp = same_name.lookup(nm).dynamic;
-                    dead_private.push_back(
-                        {nm, rel, ln, std::string(to_string(t)),
-                         dynp});
-                    if (flow && !confirmed_dead) {
-                        std::string reason =
-                            "unexported, zero static references — "
-                            "may be a function value, callback, or "
-                            "dynamically dispatched";
-                        if (dynp > 0)
-                            reason += "; name dynamically dispatched " +
-                                      std::to_string(dynp) +
-                                      "x — if reached that way, tag "
-                                      "@lci:labels[dynamic]";
-                        flow_items.push_back(
-                            {"UNUSED PRIVATE", nm,
-                             rel + ":" + std::to_string(ln),
-                             std::move(reason)});
-                    }
-                } else if (type_like) {
-                    int dynt = same_name.lookup(nm).dynamic;
-                    dead_types.push_back(
-                        {nm, rel, ln, std::string(to_string(t)),
-                         dynt});
-                    if (flow && !confirmed_dead) {
-                        std::string reason =
-                            "no indexed reference — may be used in "
-                            "a template-argument, field, receiver, "
-                            "or namespaced position not yet credited";
-                        if (dynt > 0)
-                            reason += "; name dynamically dispatched " +
-                                      std::to_string(dynt) +
-                                      "x — if reached that way, tag "
-                                      "@lci:labels[dynamic]";
-                        flow_items.push_back(
-                            {"UNUSED TYPE", nm,
-                             rel + ":" + std::to_string(ln),
-                             std::move(reason)});
-                    }
-                }
-            }
-            // C-family files are excluded from the FILE-level pass:
-            // the declaration/implementation split (often several
-            // impl files and multi-class headers per unit) divides
-            // the use evidence, and stem pairing cannot reassemble
-            // it reliably — reference_tracker.cpp read as unused
-            // while its header is used everywhere. Symbol-level
-            // passes above still cover C++.
-            auto fam = language_info_for_path(rel).family;
-            if (graph_syms > 0 && fam != LangFamily::kCFamily) {
-                file_units.push_back(
-                    {rel, graph_syms, any_external_use, has_entry});
-            }
-        }
-        // Header/impl pairing: a C++ impl file's use evidence lives
-        // on its header's declarations (reference_tracker.cpp reads
-        // as unused while reference_tracker.h is used everywhere).
-        // Group by parent-dir-basename + stem and judge the UNIT.
-        {
-            auto unit_key = [](const std::string& rel) {
-                std::string_view v = rel;
-                auto dot = v.rfind('.');
-                if (dot != std::string_view::npos) v = v.substr(0, dot);
-                auto s1 = v.rfind('/');
-                if (s1 == std::string_view::npos)
-                    return std::string(v);
-                auto s2 = v.rfind('/', s1 - 1);
-                return std::string(
-                    s2 == std::string_view::npos ? v
-                                                 : v.substr(s2 + 1));
-            };
-            absl::flat_hash_map<std::string, std::pair<bool, bool>>
-                unit_state;  // key -> (any_use, any_entry)
-            for (const auto& fu : file_units) {
-                auto& st = unit_state[unit_key(fu.path)];
-                st.first |= fu.external_use;
-                st.second |= fu.entry;
-            }
-            for (const auto& fu : file_units) {
-                const auto& st = unit_state[unit_key(fu.path)];
-                if (!st.first && !st.second)
-                    dead_files.push_back({fu.path, fu.symbols});
-            }
-        }
-        auto sort_entries = [](std::vector<DeadEntry>& v) {
-            std::sort(v.begin(), v.end(),
-                      [](const DeadEntry& a, const DeadEntry& b) {
-                          if (a.path != b.path) return a.path < b.path;
-                          return a.line < b.line;
-                      });
-        };
-        sort_entries(dead_private);
-        sort_entries(dead_types);
-        std::sort(dead_files.begin(), dead_files.end(),
-                  [](const DeadFile& a, const DeadFile& b) {
-                      if (a.symbols != b.symbols)
-                          return a.symbols > b.symbols;
-                      return a.path < b.path;
-                  });
-
-        auto emit_list = [&](const char* header,
-                             const std::vector<DeadEntry>& v,
-                             const char* caveat) {
-            if (v.empty()) return;
-            out << header << "\n" << "count=" << v.size();
-            if (caveat[0] != '\0') out << " (" << caveat << ")";
-            out << "\n";
-            size_t l =
-                std::min(v.size(), static_cast<size_t>(max_results));
-            for (size_t i = 0; i < l; ++i) {
-                out << "  " << v[i].type << " " << v[i].name << " ("
-                    << v[i].path << ":" << v[i].line << ")";
-                if (v[i].dynamic > 0)
-                    out << " [name dynamically dispatched "
-                        << v[i].dynamic
-                        << "x — may be reached that way]";
-                out << "\n";
-            }
-            if (v.size() > l)
-                out << "  ... and " << v.size() - l << " more\n";
-        };
-        if (!flow)
-            emit_list("== UNUSED PRIVATE ==", dead_private,
-                      "unexported callables with zero static "
-                      "references — REVIEW candidates; function-value "
-                      "and dynamic-dispatch uses are not counted, so "
-                      "annotate the real ones (see annotation flow)");
-        if (!flow)
-            emit_list("== UNUSED TYPES ==", dead_types,
-                      "types with no indexed reference — REVIEW "
-                      "candidates; template-argument/field/receiver/"
-                      "namespaced uses may not be counted");
-        if (flow) {
-            for (const auto& df : dead_files)
-                flow_items.push_back(
-                    {"UNUSED FILE", df.path, df.path,
-                     "no symbol referenced from another file and no "
-                     "entry point — a language import mechanism "
-                     "(@import/require/extensionless) may not be "
-                     "resolved"});
-        }
-        if (!flow && !dead_files.empty()) {
-            out << "== UNUSED FILES ==\n"
-                << "count=" << dead_files.size()
-                << " (no symbol referenced from any other file and "
-                   "no entry point; deletion candidates)\n";
-            size_t l = std::min(dead_files.size(),
-                                static_cast<size_t>(max_results));
-            for (size_t i = 0; i < l; ++i) {
-                out << "  " << dead_files[i].path << " ("
-                    << dead_files[i].symbols << " syms)\n";
-            }
-            if (dead_files.size() > l)
-                out << "  ... and " << dead_files.size() - l
-                    << " more\n";
-        }
-    }
     if (flow) {
-        std::sort(flow_items.begin(), flow_items.end(),
-                  [](const FlowItem& a, const FlowItem& b) {
-                      if (a.kind != b.kind) return a.kind < b.kind;
-                      return a.location < b.location;
-                  });
         out << "== ANNOTATION FLOW ==\n"
-            << "target=deadcode pending=" << flow_items.size()
+            << "target=deadcode pending=" << found.to_annotate.size()
             << "\n"
             << "how=for each row, decide: if the element IS used "
                "(dynamic dispatch, function value, reflection, public "
@@ -794,22 +327,90 @@ ToolResult build_deadcode_report(const InsightContext& ctx) {
                "@lci:labels[dynamic] (dispatched/reflected) | "
                "@lci:labels[entry] (entry point) | "
                "@lci:labels[dead] (confirmed dead)\n";
-        size_t fl = std::min(flow_items.size(),
+        size_t fl = std::min(found.to_annotate.size(),
                              static_cast<size_t>(max_results));
         for (size_t i = 0; i < fl; ++i) {
-            const auto& it = flow_items[i];
+            const auto& it = found.to_annotate[i];
             out << "  " << it.kind << " " << it.name << " ("
                 << it.location << ")\n"
                 << "    reason=" << it.reason << "\n"
                 << "    if-used: @lci:exclude[deadcode]   "
                    "if-dead: @lci:labels[dead]\n";
         }
-        if (flow_items.size() > fl)
-            out << "  ... and " << flow_items.size() - fl
+        if (found.to_annotate.size() > fl)
+            out << "  ... and " << found.to_annotate.size() - fl
                 << " more (raise max_results)\n";
-        if (flow_items.empty())
+        if (found.to_annotate.empty())
             out << "(nothing pending — every candidate is either "
                    "annotated or resolved)\n";
+        return ToolResult{finalize_lcf(out), false};
+    }
+    out << "== DEAD EXPORTS ==\n"
+        << "exported=" << found.exported_total << " unreferenced="
+        << found.exports.size()
+        << " (static reachability only — reflection, dynamic "
+           "dispatch, and external library consumers are not "
+           "visible; methods excluded)\n";
+    size_t lim = std::min(found.exports.size(),
+                          static_cast<size_t>(max_results));
+    for (size_t i = 0; i < lim; ++i) {
+        out << "  " << found.exports[i].type << " "
+            << found.exports[i].name << " ("
+            << found.exports[i].path << ":" << found.exports[i].line << ")";
+        if (found.exports[i].dynamic > 0)
+            out << " [name dynamically dispatched "
+                << found.exports[i].dynamic << "x — may be reached that way]";
+        out << "\n";
+    }
+    if (found.exports.size() > lim) {
+        out << "  ... and " << found.exports.size() - lim
+            << " more (raise max_results)\n";
+    }
+
+    auto emit_list = [&](const char* header,
+                         const std::vector<DeadSymbol>& v,
+                         const char* caveat) {
+        if (v.empty()) return;
+        out << header << "\n" << "count=" << v.size();
+        if (caveat[0] != '\0') out << " (" << caveat << ")";
+        out << "\n";
+        size_t l =
+            std::min(v.size(), static_cast<size_t>(max_results));
+        for (size_t i = 0; i < l; ++i) {
+            out << "  " << v[i].type << " " << v[i].name << " ("
+                << v[i].path << ":" << v[i].line << ")";
+            if (v[i].dynamic > 0)
+                out << " [name dynamically dispatched "
+                    << v[i].dynamic
+                    << "x — may be reached that way]";
+            out << "\n";
+        }
+        if (v.size() > l)
+            out << "  ... and " << v.size() - l << " more\n";
+    };
+    emit_list("== UNUSED PRIVATE ==", found.privates,
+              "unexported callables with zero static "
+              "references — REVIEW candidates; function-value "
+              "and dynamic-dispatch uses are not counted, so "
+              "annotate the real ones (see annotation flow)");
+    emit_list("== UNUSED TYPES ==", found.types,
+              "types with no indexed reference — REVIEW "
+              "candidates; template-argument/field/receiver/"
+              "namespaced uses may not be counted");
+    if (!found.files.empty()) {
+        out << "== UNUSED FILES ==\n"
+            << "count=" << found.files.size()
+            << " (no symbol referenced from any other file and "
+               "no entry point; deletion candidates)\n";
+        size_t l = std::min(found.files.size(),
+                            static_cast<size_t>(max_results));
+        for (size_t i = 0; i < l; ++i) {
+            out << "  " << found.files[i].path << " ("
+                << found.files[i].symbols << " syms)\n";
+        }
+        if (found.files.size() > l)
+            out << "  ... and " << found.files.size() - l
+                << " more\n";
     }
     return ToolResult{finalize_lcf(out), false};
 }
