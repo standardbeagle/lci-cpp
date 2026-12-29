@@ -256,6 +256,7 @@ void UnifiedExtractor::process_js_reference(TSNode node,
 void UnifiedExtractor::process_js_type_relationships(
     TSNode node, std::string_view node_type) {
     if (node_type != "class_declaration" &&
+        node_type != "abstract_class_declaration" &&
         node_type != "class_definition") {
         return;
     }
