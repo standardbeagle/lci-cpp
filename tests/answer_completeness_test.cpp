@@ -72,7 +72,7 @@ class AnswerCompletenessTest : public ::testing::Test {
     static std::set<std::string> exported(const nlohmann::json& answer) {
         std::set<std::string> out;
         for (const auto& s : answer["symbols"]) {
-            if (s.value("is_exported", false)) out.insert(s["name"]);
+            if (s.at("is_exported").get<bool>()) out.insert(s["name"]);
         }
         return out;
     }
@@ -161,7 +161,9 @@ record Local(string Id);
 public interface IThing { void Move(); int Size { get; } }
 )");
     index();
-    auto answer = browse({{"file", "Service.cs"}, {"max", 1000}});
+    auto answer = browse({{"file", "Service.cs"},
+                          {"max", 1000},
+                          {"levels", "name,meta"}});
     const Names all = names(answer);
     const Names shown = exported(answer);
     for (const char* name : {"Service", "Open", "Name", "Changed", "Run",
@@ -186,14 +188,14 @@ TEST_F(AnswerCompletenessTest, CSharpMembersWithoutModifierArePrivate) {
           "    partial void OnChanged() { }\n}\n");
     index();
     int constructors = 0;
-    const auto ctor = browse({{"file", "Ctor.cs"}});
+    const auto ctor = browse({{"file", "Ctor.cs"}, {"levels", "name,meta"}});
     for (const auto& s : ctor["symbols"]) {
         if (s["type"] == "class") continue;
         ++constructors;
-        EXPECT_FALSE(s.value("is_exported", false)) << s.dump();
+        EXPECT_FALSE(s.at("is_exported").get<bool>()) << s.dump();
     }
     EXPECT_EQ(constructors, 1);
-    auto part = browse({{"file", "Part.cs"}});
+    auto part = browse({{"file", "Part.cs"}, {"levels", "name,meta"}});
     EXPECT_TRUE(names(part).count("OnChanged"));
     EXPECT_FALSE(exported(part).count("OnChanged"));
 }
@@ -205,7 +207,8 @@ TEST_F(AnswerCompletenessTest, PrivateFieldsOfOtherLanguagesAreNotExported) {
           "public class B {\n  private int secret;\n  public int open;\n}\n");
     index();
     for (const char* file : {"a.ts", "B.java"}) {
-        const Names shown = exported(browse({{"file", file}}));
+        const Names shown = exported(
+            browse({{"file", file}, {"levels", "name,meta"}}));
         EXPECT_FALSE(shown.count("secret")) << file;
         EXPECT_TRUE(shown.count("open")) << file;
     }
@@ -629,7 +632,8 @@ TEST_F(AnswerCompletenessTest, InspectCountsCallsOfItsOwnLanguage) {
           "    public void First() { Find().Save(); }\n}\n");
     write("editor.ts", "export function Save() { return 1; }\n");
     index();
-    auto result = mcp::handle_inspect_symbol({{"name", "Save"}}, *index_);
+    auto result = mcp::handle_inspect_symbol(
+        {{"name", "Save"}, {"levels", "name,meta"}}, *index_);
     ASSERT_FALSE(result.is_error) << result.text;
     const auto answer = nlohmann::json::parse(result.text);
     int seen = 0;
