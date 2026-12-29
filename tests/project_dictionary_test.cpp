@@ -181,7 +181,7 @@ TEST_F(ProjectDictionaryTest, PathOfDictIsReadInAnySpelling) {
     ASSERT_GT(in_src, 0u);
     for (const std::string& same :
          {std::string("src/"), std::string("./src"), std::string("././src"),
-          std::string("src\\"),
+          std::string(".//src"), std::string("src\\"),
           (root_ / "src").generic_string()}) {
         EXPECT_EQ(found(same), in_src) << same;
     }
@@ -199,7 +199,7 @@ TEST_F(ProjectDictionaryTest, PathOfDictIsReadInAnySpelling) {
     };
     for (const std::string& same :
          {std::string("src/"), std::string("./src"), std::string("././src"),
-          std::string("src\\"),
+          std::string(".//src"), std::string("src\\"),
           (root_ / "src").generic_string()}) {
         EXPECT_EQ(in_paths({same}), in_src) << same;
     }
