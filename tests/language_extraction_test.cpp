@@ -15,6 +15,8 @@
 #include <sstream>
 #include <string>
 #include <string_view>
+#include <tuple>
+#include <utility>
 #include <vector>
 
 namespace lci::parser {
@@ -1925,6 +1927,199 @@ TEST(LanguageExtractionTest, CppOneLinerFunctionsOnSameLineDoNotCollide) {
            "got "
         << results.size()
         << " -- the second one-liner's column-0 key clobbered the first's";
+}
+
+// ---------------------------------------------------------------------------
+// C, C++ and C#: an `#if` inside a declaration
+// ---------------------------------------------------------------------------
+
+int count_named(const ExtractionResults& r, std::string_view name) {
+    return static_cast<int>(
+        std::count_if(r.symbols.begin(), r.symbols.end(),
+                      [&](const Symbol& s) { return s.name == name; }));
+}
+
+// After serilog's ILogger: a default body, or none.
+TEST(LanguageExtractionTest, CSharpInterfaceWithBodiesUnderIf) {
+    constexpr std::string_view src =
+        "public interface ILogger\n"                                  // 1
+        "{\n"                                                         // 2
+        "    ILogger ForContext(string name)\n"                       // 3
+        "#if FEATURE_DEFAULT_INTERFACE\n"                             // 4
+        "        => new Logger().ForContext(name)\n"                  // 5
+        "#endif\n"                                                    // 6
+        "    ;\n"                                                     // 7
+        "    void Write(string text)\n"                               // 8
+        "#if FEATURE_DEFAULT_INTERFACE\n"                             // 9
+        "    {\n"                                                     // 10
+        "        Send(text);\n"                                       // 11
+        "    }\n"                                                     // 12
+        "#else\n"                                                     // 13
+        "    ;\n"                                                     // 14
+        "#endif\n"                                                    // 15
+        "    void Flush();\n"                                         // 16
+        "}\n";
+    auto r = extract(Language::CSharp, ".cs", src, "ILogger.cs");
+
+    const Symbol* logger = find_symbol(r, "ILogger");
+    ASSERT_NE(logger, nullptr);
+    EXPECT_EQ(logger->type, SymbolType::Interface);
+    EXPECT_EQ(logger->line, 1);
+    EXPECT_EQ(logger->end_line, 17);
+    const std::pair<std::string_view, int> methods[] = {
+        {"ForContext", 3}, {"Write", 8}, {"Flush", 16}};
+    for (const auto& [name, line] : methods) {
+        const Symbol* method = find_symbol(r, name);
+        ASSERT_NE(method, nullptr) << name;
+        EXPECT_EQ(method->type, SymbolType::Method) << name;
+        EXPECT_EQ(method->line, line) << name;
+        EXPECT_EQ(count_named(r, name), 1) << name;
+    }
+    EXPECT_TRUE(std::any_of(
+        r.references.begin(), r.references.end(), [](const Reference& ref) {
+            return ref.line == 11 && ref.referenced_name.ends_with("Send");
+        }));
+}
+
+// After serilog's LevelOverrideMap and Matching.
+TEST(LanguageExtractionTest, CSharpParameterAndAttributeUnderIf) {
+    constexpr std::string_view src =
+        "class Map\n"                          // 1
+        "{\n"                                  // 2
+        "    public void Find(\n"              // 3
+        "#if FEATURE_SPAN\n"                   // 4
+        "        ReadOnlySpan<char> name,\n"   // 5
+        "#else\n"                              // 6
+        "        string name,\n"               // 7
+        "#endif\n"                             // 8
+        "        int level)\n"                 // 9
+        "    {\n"                              // 10
+        "    }\n"                              // 11
+        "#if FEATURE_TRIM\n"                   // 12
+        "    [Unconditional(\"a\")]\n"         // 13
+        "#endif\n"                             // 14
+        "    public void Clear() { }\n"        // 15
+        "}\n";
+    auto r = extract(Language::CSharp, ".cs", src, "Map.cs");
+
+    const Symbol* map = find_symbol(r, "Map");
+    ASSERT_NE(map, nullptr);
+    EXPECT_EQ(map->type, SymbolType::Class);
+    EXPECT_EQ(map->end_line, 16);
+    const Symbol* find = find_symbol(r, "Find");
+    ASSERT_NE(find, nullptr);
+    EXPECT_EQ(find->type, SymbolType::Method);
+    EXPECT_EQ(find->line, 3);
+    EXPECT_EQ(find->end_line, 11);
+    const Symbol* clear = find_symbol(r, "Clear");
+    ASSERT_NE(clear, nullptr);
+    EXPECT_EQ(clear->type, SymbolType::Method);
+    EXPECT_EQ(clear->line, 15);
+}
+
+// After ninja's disk_interface.cc and util.cc.
+TEST(LanguageExtractionTest, CppBodiesUnderIf) {
+    constexpr std::string_view src =
+        "Disk::Disk()\n"                             // 1
+        "#ifdef _WIN32\n"                            // 2
+        ": cache_(false) {\n"                        // 3
+        "  Probe();\n"                               // 4
+        "}\n"                                        // 5
+        "#else\n"                                    // 6
+        "{}\n"                                       // 7
+        "#endif\n"                                   // 8
+        "\n"                                         // 9
+        "int Disk::Stat(const char* path) const {\n" // 10
+        "#ifdef LARGE\n"                             // 11
+        "  if (stat64(path) < 0) {\n"                // 12
+        "#else\n"                                    // 13
+        "  if (stat(path) < 0) {\n"                  // 14
+        "#endif\n"                                   // 15
+        "    return -1;\n"                           // 16
+        "  }\n"                                      // 17
+        "  return 0;\n"                              // 18
+        "}\n"                                        // 19
+        "void After() {}\n";                         // 20
+    auto r = extract(Language::Cpp, ".cc", src, "disk.cc");
+
+    const std::tuple<std::string_view, int, int> functions[] = {
+        {"Disk::Disk", 1, 5}, {"Disk::Stat", 10, 19}, {"After", 20, 20}};
+    for (const auto& [name, line, end_line] : functions) {
+        const Symbol* function = find_symbol(r, name);
+        ASSERT_NE(function, nullptr) << name;
+        EXPECT_EQ(function->line, line) << name;
+        EXPECT_EQ(function->end_line, end_line) << name;
+        EXPECT_EQ(count_named(r, name), 1) << name;
+    }
+}
+
+// The branches after the first keep what the grammar reads in them, once, in
+// the order of the text.
+TEST(LanguageExtractionTest, CppOtherBranchesKeepTheirSymbols) {
+    constexpr std::string_view src =
+        "#ifdef _WIN32\n"              // 1
+        "void OnlyWindows() {}\n"      // 2
+        "#elif defined(__APPLE__)\n"   // 3
+        "void OnlyApple() {}\n"        // 4
+        "#else\n"                      // 5
+        "#if 1\n"                      // 6
+        "void OnlyUnix() { Sync(); }\n"  // 7
+        "#endif\n"                     // 8
+        "#endif\n"                     // 9
+        "int Read(int f)\n"            // 10
+        "#ifdef _WIN32\n"              // 11
+        "{ return 1; }\n"              // 12
+        "#else\n"                      // 13
+        "{ return 2; }\n"              // 14
+        "#endif\n"                     // 15
+        "void Last() {}\n";            // 16
+    auto r = extract(Language::Cpp, ".cc", src, "io.cc");
+
+    std::vector<std::string> functions;
+    for (const auto& s : r.symbols) {
+        if (s.type == SymbolType::Function) functions.push_back(s.name);
+    }
+    EXPECT_EQ(functions,
+              (std::vector<std::string>{"OnlyWindows", "OnlyApple", "OnlyUnix",
+                                        "Read", "Last"}));
+    EXPECT_EQ(std::count_if(r.references.begin(), r.references.end(),
+                            [](const Reference& ref) {
+                                return ref.referenced_name == "Sync";
+                            }),
+              1);
+    EXPECT_EQ(std::count_if(r.scopes.begin(), r.scopes.end(),
+                            [](const ScopeInfo& s) {
+                                return s.type == ScopeType::File;
+                            }),
+              1);
+}
+
+TEST(LanguageExtractionTest, CSharpTypesWithoutABody) {
+    constexpr std::string_view src =
+        "namespace N;\n"                         // 1
+        "class Empty;\n"                         // 2
+        "public class A : B;\n"                  // 3
+        "abstract class C<T>(int x) : D(x) where T : E;\n"  // 4
+        "interface I;\n"                         // 5
+        "struct S;\n"                            // 6
+        "class After\n"                          // 7
+        "{\n"                                    // 8
+        "    class Inner;\n"                     // 9
+        "    void Run() { }\n"                   // 10
+        "}\n";
+    auto r = extract(Language::CSharp, ".cs", src, "Empty.cs");
+
+    const std::tuple<std::string_view, SymbolType, int> types[] = {
+        {"Empty", SymbolType::Class, 2}, {"A", SymbolType::Class, 3},
+        {"C", SymbolType::Class, 4},     {"I", SymbolType::Interface, 5},
+        {"S", SymbolType::Struct, 6},    {"After", SymbolType::Class, 7},
+        {"Inner", SymbolType::Class, 9}, {"Run", SymbolType::Method, 10}};
+    for (const auto& [name, type, line] : types) {
+        const Symbol* symbol = find_symbol(r, name);
+        ASSERT_NE(symbol, nullptr) << name;
+        EXPECT_EQ(symbol->type, type) << name;
+        EXPECT_EQ(symbol->line, line) << name;
+    }
 }
 
 }  // namespace
