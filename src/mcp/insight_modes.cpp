@@ -91,18 +91,13 @@ PuritySummary tally_purity(
 
 namespace {
 
-// Shared analysis for the engine-backed modes (overview/unified/
-// statistics). The engine's overview pipeline computes the health
-// dashboard (complexity, smells, problematic symbols); modules, purity,
-// coupling/cohesion and quality are layered on from the dedicated
-// analyzers, mirroring Go's Server.buildOverview/Statistics path.
+// What overview and unified both render. The unified-only analyses (Louvain
+// modules, coupling, quality) run in build_unified_report, so an overview
+// call never pays for them.
 struct EngineData {
     CodebaseIntelligenceEngine::Result result;
-    ModuleAnalysis modules;        // directory map -> == REPOSITORY MAP ==
-    ModuleAnalysis graph_modules;  // Louvain communities -> == MODULES ==
+    ModuleAnalysis modules;  // directory map -> == REPOSITORY MAP ==
     PuritySummary purity;
-    CouplingAnalyzer::CouplingResult coupling;
-    QualityMetrics quality;
     NamingReport naming;
 };
 
@@ -129,39 +124,10 @@ EngineData gather_engine(const InsightContext& ctx) {
                               static_cast<int>(files_data.size()),
                               symbol_count);
     d.modules = ModuleAnalyzer().analyze(files_data, project_root);
-    {
-        const auto& ref = indexer.ref_tracker();
-        d.graph_modules = ModuleAnalyzer().analyze_graph(
-            files_data, project_root, [&ref](SymbolID id) {
-                return ref.get_callee_symbols(id);
-            });
-    }
     absl::flat_hash_set<std::string_view> scope_paths;
     scope_paths.reserve(files_data.size());
     for (const auto& fd : files_data) scope_paths.insert(fd.path);
     d.purity = tally_purity(analyzer, &scope_paths);
-    d.coupling = CouplingAnalyzer().analyze(
-        files_data, project_root, [&indexer](SymbolID id) {
-            return indexer.ref_tracker().get_outgoing_target_symbols(id);
-        });
-    // Replace ModuleAnalyzer's placeholder per-module coupling (a 0.30
-    // constant inherited from Go) with the real per-package coupling
-    // from CouplingAnalyzer. Both key modules by getPackageName, so the
-    // names line up. Recompute the aggregate average from real values.
-    // == MODULES == now renders graph_modules (real per-community edge
-    // metrics); the directory grouping in d.modules feeds only the
-    // repository map, which prints no coupling.
-    if (d.result.response.health_dashboard) {
-        d.quality = HealthAnalyzer::calculate_quality_from_complexity(
-            d.result.response.health_dashboard->complexity);
-        // Same files-based debt as build_statistics, read straight from
-        // the dashboard the engine already computed through its
-        // registry-aware HealthAnalyzer — recomputing with a bare
-        // HealthAnalyzer() would silently ignore the project's
-        // `.lci.kdl` test attributes.
-        d.quality.technical_debt_ratio =
-            d.result.response.health_dashboard->technical_debt.ratio;
-    }
     d.naming = NamingAnalyzer().analyze(
         files_data, indexer.config().synonyms, project_root,
         [&indexer](FileID fid) -> std::string_view {
@@ -291,14 +257,31 @@ ToolResult build_unified_report(const InsightContext& ctx) {
         emit_cycles(out, sig.cycles, sig.recursion);
         emit_layer_violations(out, sig.layer_violations);
     }
-    emit_modules(out, d.graph_modules);
+    {
+        // Louvain communities as modules, dirs as labels.
+        const auto& ref = indexer.ref_tracker();
+        emit_modules(out, ModuleAnalyzer().analyze_graph(
+                              files_data, project_root, [&ref](SymbolID id) {
+                                  return ref.get_callee_symbols(id);
+                              }));
+    }
     emit_dependencies(out, compute_import_dependencies(
                                indexer, files_data, project_root));
     emit_dynamic(out, indexer, files_data, project_root, analyzer);
     if (hd) {
-        emit_statistics(out, hd->complexity, d.coupling.coupling,
-                        d.coupling.cohesion, d.quality,
-                        d.purity.purity_ratio);
+        auto coupling = CouplingAnalyzer().analyze(
+            files_data, project_root, [&indexer](SymbolID id) {
+                return indexer.ref_tracker().get_outgoing_target_symbols(id);
+            });
+        QualityMetrics quality =
+            HealthAnalyzer::calculate_quality_from_complexity(hd->complexity);
+        // Same files-based debt as build_statistics, read straight from the
+        // dashboard the engine already computed through its registry-aware
+        // HealthAnalyzer — recomputing with a bare HealthAnalyzer() would
+        // silently ignore the project's `.lci.kdl` test attributes.
+        quality.technical_debt_ratio = hd->technical_debt.ratio;
+        emit_statistics(out, hd->complexity, coupling.coupling,
+                        coupling.cohesion, quality, d.purity.purity_ratio);
     }
     emit_vocabulary(out, d.naming);
     if (objids) emit_object_ids_hint(out);
