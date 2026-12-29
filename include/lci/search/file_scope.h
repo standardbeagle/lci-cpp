@@ -11,6 +11,10 @@
 
 namespace lci {
 
+/// A path of a request as it is below the root: `./src/`, `src\\` and
+/// `<root>/src` are `src`; `.` and the root are empty, which means all.
+std::string plain_scope(std::string scope, std::string_view root);
+
 /// The files a search is about: the path, filter, include and exclude options
 /// of a request, read once so that each file costs no allocation. Keeps views
 /// into the options and the root.

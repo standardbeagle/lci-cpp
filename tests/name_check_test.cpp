@@ -176,11 +176,17 @@ TEST_F(NameCheckTest, SaysWhatASearchForItsDescriptionShows) {
     write("src/lease.go", text);
     index();
     NameCheck check(*index_);
-    const auto found =
-        check.of_search(named("Handle", "function", "src/lease.go", 9));
-    ASSERT_TRUE(found);
-    EXPECT_EQ(found->issue_type, NamingIssueType::HardToFind);
-    EXPECT_EQ(found->similar_names.size(), 3u);
+    for (const std::string& file :
+         {std::string("src/lease.go"), std::string("./src/lease.go"),
+          std::string("././src/lease.go"), std::string(".//src/lease.go"),
+          std::string("src\\lease.go"),
+          (root_ / "src/lease.go").generic_string()}) {
+        const auto found =
+            check.of_search(named("Handle", "function", file, 9));
+        ASSERT_TRUE(found) << file;
+        EXPECT_EQ(found->issue_type, NamingIssueType::HardToFind);
+        EXPECT_EQ(found->similar_names.size(), 3u);
+    }
     EXPECT_FALSE(check.of_search(
         named("FolderFor", "method", "src/Worktrees.cs", 4)));
 }
