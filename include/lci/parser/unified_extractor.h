@@ -329,6 +329,12 @@ class UnifiedExtractor {
     void process_kotlin_reference(TSNode node, std::string_view node_type);
     void process_ruby_reference(TSNode node, std::string_view node_type);
     void process_zig_reference(TSNode node, std::string_view node_type);
+    void process_c_family_reference(TSNode node, std::string_view node_type);
+    /// Adds a call through a receiver, as "Type.method" where its type is known.
+    void add_qualified_call(Reference cref, std::string_view recv_text,
+                            std::string_view method_text);
+    void seed_method_types(TSNode node);
+    void add_constructor_call(TSNode node);
     Reference create_reference(TSNode node, ReferenceType ref_type,
                                RefStrength strength);
     // Call reference on the callee-name node with the call site's argument

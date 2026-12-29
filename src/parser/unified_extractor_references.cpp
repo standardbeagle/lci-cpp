@@ -17,18 +17,6 @@ namespace lci::parser {
 
 namespace {
 
-// Receiver spellings that mean "the current object" across the supported
-// languages; a call through one of these can be direct recursion.
-bool is_self_receiver(std::string_view recv) {
-    // NOT super/base: a call through the parent class is delegation to a
-    // DIFFERENT class's method, never direct recursion (fastapi's
-    // `super().__call__` inside `__call__` reported as recursion).
-    return recv.empty() || recv == "this" || recv == "self" ||
-           recv == "cls" || recv == "$this" || recv == "Self" ||
-           recv == "static" || recv == "me" || recv == "Me" ||
-           recv == "*this" || recv == "(*this)";
-}
-
 TSNode pick_cpp_reference_leaf(TSNode node) {
     if (ts_node_is_null(node)) return node;
 
@@ -77,29 +65,6 @@ bool is_cpp_type_declaration_name_context(TSNode node) {
            parent_type == "namespace_definition";
 }
 
-// First named child of the given type, or a null node. Used to recover names
-std::string go_bare_type(std::string_view t) {
-    size_t i = 0;
-    while (i < t.size() &&
-           (t[i] == '*' || t[i] == '&' || t[i] == '[' || t[i] == ']'))
-        ++i;
-    t = t.substr(i);
-    if (auto d = t.rfind('.'); d != std::string_view::npos) t = t.substr(d + 1);
-    return std::string(t);
-}
-
-// Bare JS/TS type from an annotation/type node: strips ": ", generics
-// (Foo<Bar> -> Foo), array suffix (Foo[] -> Foo), and qualifier (ns.Foo -> Foo).
-std::string js_bare_type(std::string_view t) {
-    while (!t.empty() && (t.front() == ':' || t.front() == ' '))
-        t.remove_prefix(1);
-    if (auto a = t.find('<'); a != std::string_view::npos) t = t.substr(0, a);
-    if (auto b = t.find('['); b != std::string_view::npos) t = t.substr(0, b);
-    while (!t.empty() && (t.back() == ' ')) t.remove_suffix(1);
-    if (auto d = t.rfind('.'); d != std::string_view::npos) t = t.substr(d + 1);
-    return std::string(t);
-}
-
 // Bare Python type from an annotation: strips quotes (string annotations),
 // subscripts (List[Foo] -> List), and module qualifier (mod.Foo -> Foo).
 std::string py_bare_type(std::string_view t) {
@@ -121,6 +86,43 @@ bool is_explicit_type_receiver(std::string_view text) {
     else
         ++start;
     return start < text.size() && text[start] >= 'A' && text[start] <= 'Z';
+}
+
+}  // namespace
+
+// Receiver spellings that mean "the current object" across the supported
+// languages; a call through one of these can be direct recursion.
+bool is_self_receiver(std::string_view recv) {
+    // NOT super/base: a call through the parent class is delegation to a
+    // DIFFERENT class's method, never direct recursion (fastapi's
+    // `super().__call__` inside `__call__` reported as recursion).
+    return recv.empty() || recv == "this" || recv == "self" ||
+           recv == "cls" || recv == "$this" || recv == "Self" ||
+           recv == "static" || recv == "me" || recv == "Me" ||
+           recv == "*this" || recv == "(*this)";
+}
+
+// Bare Go type name from a decorated type token: "*chi.Mux"/"[]Mux" -> "Mux".
+std::string go_bare_type(std::string_view t) {
+    size_t i = 0;
+    while (i < t.size() &&
+           (t[i] == '*' || t[i] == '&' || t[i] == '[' || t[i] == ']'))
+        ++i;
+    t = t.substr(i);
+    if (auto d = t.rfind('.'); d != std::string_view::npos) t = t.substr(d + 1);
+    return std::string(t);
+}
+
+// Bare JS/TS type from an annotation/type node: strips ": ", generics
+// (Foo<Bar> -> Foo), array suffix (Foo[] -> Foo), and qualifier (ns.Foo -> Foo).
+std::string js_bare_type(std::string_view t) {
+    while (!t.empty() && (t.front() == ':' || t.front() == ' '))
+        t.remove_prefix(1);
+    if (auto a = t.find('<'); a != std::string_view::npos) t = t.substr(0, a);
+    if (auto b = t.find('['); b != std::string_view::npos) t = t.substr(0, b);
+    while (!t.empty() && (t.back() == ' ')) t.remove_suffix(1);
+    if (auto d = t.rfind('.'); d != std::string_view::npos) t = t.substr(d + 1);
+    return std::string(t);
 }
 
 std::string explicit_receiver_type(std::string_view text) {
@@ -152,8 +154,6 @@ bool is_declared_type_receiver(const std::vector<Symbol>& symbols,
     return false;
 }
 
-}  // namespace
-
 void UnifiedExtractor::process_reference_node(TSNode node,
                                               std::string_view node_type) {
     if (lang_ == LangId::Go) {
@@ -177,168 +177,173 @@ void UnifiedExtractor::process_reference_node(TSNode node,
     } else if (lang_ == LangId::Zig) {
         process_zig_reference(node, node_type);
     } else if (family_ == LangFamily::kCFamily) {
-        // Local type env (SCIP base case): this -> enclosing class; `T x;` /
-        // `T x = ...` declarations. C++ method calls already resolve by bare
-        // name (pick_cpp_reference_leaf returns the field), so this only adds
-        // the receiver-type qualification that disambiguates same-named methods.
-        if (node_type == "function_definition") {
-            local_var_types_.clear();
-            std::string cls = enclosing_class_name();
-            if (!cls.empty()) local_var_types_["this"] = cls;
-        } else if (node_type == "declaration") {
-            TSNode ty = ts_node_child_by_field_name(node, "type",
-                                                    static_cast<uint32_t>(4));
-            TSNode dcl = ts_node_child_by_field_name(
-                node, "declarator", static_cast<uint32_t>(10));
-            if (!ts_node_is_null(ty) && !ts_node_is_null(dcl)) {
-                std::string tn = go_bare_type(node_text(ty));
-                // Peel wrapping declarators down to the identifier:
-                // `A* a = new A()` is init_declarator > pointer_declarator >
-                // identifier, `A** a` nests pointer_declarator, etc. The `*`/`&`
-                // live on the declarator, not the type, so `tn` stays "A".
-                while (!ts_node_is_null(dcl)) {
-                    std::string_view dt(ts_node_type(dcl));
-                    if (dt == "init_declarator" || dt == "pointer_declarator" ||
-                        dt == "reference_declarator" ||
-                        dt == "array_declarator") {
-                        dcl = inner_declarator(dcl);
-                    } else {
-                        break;
-                    }
-                }
-                if (!ts_node_is_null(dcl) && !tn.empty() &&
-                    std::string_view(ts_node_type(dcl)) == "identifier")
-                    local_var_types_[std::string(node_text(dcl))] = tn;
-            }
-        }
+        process_c_family_reference(node, node_type);
+    }
+}
 
-        if (node_type == "new_expression") {
-            TSNode type = ts_node_child_by_field_name(
-                node, "type", static_cast<uint32_t>(4));
-            if (!ts_node_is_null(type)) {
-                std::string owner = go_bare_type(node_text(type));
-                Reference cref = create_call_reference(type, node);
-                cref.referenced_name = owner + "." + owner;
-                references_.push_back(std::move(cref));
-            }
-        } else if (node_type == "call_expression") {
-            TSNode func = ts_node_child_by_field_name(
-                node, "function",
-                static_cast<uint32_t>(std::strlen("function")));
-            if (!ts_node_is_null(func)) {
-                Reference cref = create_call_reference(pick_cpp_reference_leaf(func), node);
-                const char* ft = ts_node_type(func);
-                if (ft && (std::string_view(ft) == "qualified_identifier" ||
-                           std::string_view(ft) == "scoped_identifier")) {
-                    // `Widget::compute(...)`: type the call as
-                    // "Widget.compute" so it resolves to the method whose
-                    // owning type is Widget (same mechanism as typed local
-                    // receivers), and credit the TYPE itself with a
-                    // type-position usage — qualified static calls left the
-                    // class with zero incoming refs.
-                    TSNode scope = ts_node_child_by_field_name(
-                        func, "scope", static_cast<uint32_t>(5));
-                    TSNode nm = ts_node_child_by_field_name(
-                        func, "name", static_cast<uint32_t>(4));
-                    if (!ts_node_is_null(scope) && !ts_node_is_null(nm)) {
-                        std::string scope_text = std::string(node_text(scope));
-                        auto sep = scope_text.rfind("::");
-                        std::string owner = sep == std::string::npos
-                                                ? scope_text
-                                                : scope_text.substr(sep + 2);
-                        std::string_view nm_type(ts_node_type(nm));
-                        if (!owner.empty() &&
-                            nm_type != "qualified_identifier" &&
-                            nm_type != "scoped_identifier") {
-                            cref.referenced_name =
-                                owner + "." + cref.referenced_name;
-                            Reference tref = create_reference(
-                                scope, ReferenceType::Usage,
-                                RefStrength::Loose);
-                            tref.referenced_name = owner;
-                            tref.type_position = true;
-                            references_.push_back(std::move(tref));
-                        }
-                    }
-                } else if (ft && std::string_view(ft) == "field_expression") {
-                    TSNode arg = ts_node_child_by_field_name(
-                        func, "argument", static_cast<uint32_t>(8));
-                    TSNode fld = ts_node_child_by_field_name(
-                        func, "field", static_cast<uint32_t>(5));
-                    if (!ts_node_is_null(arg) && !ts_node_is_null(fld)) {
-                        auto recv = node_text(arg);
-                        auto lv = local_var_types_.find(recv);
-                        if (lv != local_var_types_.end() &&
-                            !lv->second.empty()) {
-                            cref.referenced_name =
-                                lv->second + "." + std::string(node_text(fld));
-                        } else if (!is_self_receiver(recv)) {
-                            cref.foreign_receiver = true;
-                        }
-                    }
-                }
-                references_.push_back(std::move(cref));
-            }
-        } else if ((node_type == "type_identifier" ||
-                    node_type == "qualified_identifier" ||
-                    node_type == "scoped_identifier") &&
-                   !is_cpp_type_declaration_name_context(node)) {
-            TSNode leaf = pick_cpp_reference_leaf(node);
-            Reference uref = create_reference(leaf, ReferenceType::Usage,
-                                              RefStrength::Loose);
-            // Keep the innermost scope qualifier on a nested-type use so
-            // resolution can disambiguate: Outer::Inner -> "Outer.Inner"
-            // matches the Inner whose scope_chain contains Outer, not a
-            // same-named standalone type (ReferenceTracker::Snapshot vs a
-            // minor Snapshot). Only the immediate scope is used; deeper
-            // qualification (A::B::C) still resolves on the leaf.
-            if (node_type == "qualified_identifier" ||
-                node_type == "scoped_identifier") {
-                TSNode scope = ts_node_child_by_field_name(
-                    node, "scope", static_cast<uint32_t>(std::strlen("scope")));
-                if (!ts_node_is_null(scope)) {
-                    std::string_view sv = node_text(scope);
-                    // Bare last segment of the scope (ns::Outer -> Outer).
-                    if (auto cc = sv.rfind("::"); cc != std::string_view::npos)
-                        sv = sv.substr(cc + 2);
-                    std::string_view leaf_name = node_text(leaf);
-                    if (!sv.empty() && !leaf_name.empty())
-                        uref.referenced_name =
-                            std::string(sv) + "." + std::string(leaf_name);
+void UnifiedExtractor::process_c_family_reference(
+    TSNode node, std::string_view node_type) {
+    // Local type env (SCIP base case): this -> enclosing class; `T x;` /
+    // `T x = ...` declarations. C++ method calls already resolve by bare
+    // name (pick_cpp_reference_leaf returns the field), so this only adds
+    // the receiver-type qualification that disambiguates same-named methods.
+    if (node_type == "function_definition") {
+        local_var_types_.clear();
+        std::string cls = enclosing_class_name();
+        if (!cls.empty()) local_var_types_["this"] = cls;
+    } else if (node_type == "declaration") {
+        TSNode ty = ts_node_child_by_field_name(node, "type",
+                                                static_cast<uint32_t>(4));
+        TSNode dcl = ts_node_child_by_field_name(
+            node, "declarator", static_cast<uint32_t>(10));
+        if (!ts_node_is_null(ty) && !ts_node_is_null(dcl)) {
+            std::string tn = go_bare_type(node_text(ty));
+            // Peel wrapping declarators down to the identifier:
+            // `A* a = new A()` is init_declarator > pointer_declarator >
+            // identifier, `A** a` nests pointer_declarator, etc. The `*`/`&`
+            // live on the declarator, not the type, so `tn` stays "A".
+            while (!ts_node_is_null(dcl)) {
+                std::string_view dt(ts_node_type(dcl));
+                if (dt == "init_declarator" || dt == "pointer_declarator" ||
+                    dt == "reference_declarator" ||
+                    dt == "array_declarator") {
+                    dcl = inner_declarator(dcl);
+                } else {
+                    break;
                 }
             }
-            // A bare type_identifier (declaration `Foo x;`, parameter type,
-            // base specifier) is a TYPE position: resolution must consider
-            // type symbols only, or a declared constructor makes the name
-            // ambiguous and no edge is built (the C++ dead-export class).
-            if (node_type == "type_identifier" ||
-                std::string_view(ts_node_type(leaf)) == "type_identifier") {
-                uref.type_position = true;
-            }
-            references_.push_back(std::move(uref));
-        } else if (node_type == "identifier") {
-            // Function-value use: a bare identifier naming a function passed
-            // as a value — reg(handler), &handler, auto f = handler. Emit a
-            // Usage ref so the function shows callers and is not judged dead.
-            if (handled_nodes_.contains(reinterpret_cast<uintptr_t>(node.id)))
-                return;
-            std::string_view id = node_text(node);
-            if (id.empty() || local_var_types_.contains(id))
-                return;
-            TSNode parent = ts_node_parent(node);
-            if (ts_node_is_null(parent)) return;
-            std::string_view pt = ts_node_type(parent);
-            bool value_pos = pt == "argument_list" ||
-                             pt == "init_declarator" ||
-                             pt == "return_statement" ||
-                             pt == "pointer_expression" ||   // &handler
-                             pt == "unary_expression" ||
-                             pt == "assignment_expression" ||
-                             pt == "initializer_list";
-            if (value_pos)
-                references_.push_back(create_reference(
-                    node, ReferenceType::Usage, RefStrength::Loose));
+            if (!ts_node_is_null(dcl) && !tn.empty() &&
+                std::string_view(ts_node_type(dcl)) == "identifier")
+                local_var_types_[std::string(node_text(dcl))] = tn;
         }
+    }
+
+    if (node_type == "new_expression") {
+        TSNode type = ts_node_child_by_field_name(
+            node, "type", static_cast<uint32_t>(4));
+        if (!ts_node_is_null(type)) {
+            std::string owner = go_bare_type(node_text(type));
+            Reference cref = create_call_reference(type, node);
+            cref.referenced_name = owner + "." + owner;
+            references_.push_back(std::move(cref));
+        }
+    } else if (node_type == "call_expression") {
+        TSNode func = ts_node_child_by_field_name(
+            node, "function",
+            static_cast<uint32_t>(std::strlen("function")));
+        if (!ts_node_is_null(func)) {
+            Reference cref = create_call_reference(pick_cpp_reference_leaf(func), node);
+            const char* ft = ts_node_type(func);
+            if (ft && (std::string_view(ft) == "qualified_identifier" ||
+                       std::string_view(ft) == "scoped_identifier")) {
+                // `Widget::compute(...)`: type the call as
+                // "Widget.compute" so it resolves to the method whose
+                // owning type is Widget (same mechanism as typed local
+                // receivers), and credit the TYPE itself with a
+                // type-position usage — qualified static calls left the
+                // class with zero incoming refs.
+                TSNode scope = ts_node_child_by_field_name(
+                    func, "scope", static_cast<uint32_t>(5));
+                TSNode nm = ts_node_child_by_field_name(
+                    func, "name", static_cast<uint32_t>(4));
+                if (!ts_node_is_null(scope) && !ts_node_is_null(nm)) {
+                    std::string scope_text = std::string(node_text(scope));
+                    auto sep = scope_text.rfind("::");
+                    std::string owner = sep == std::string::npos
+                                            ? scope_text
+                                            : scope_text.substr(sep + 2);
+                    std::string_view nm_type(ts_node_type(nm));
+                    if (!owner.empty() &&
+                        nm_type != "qualified_identifier" &&
+                        nm_type != "scoped_identifier") {
+                        cref.referenced_name =
+                            owner + "." + cref.referenced_name;
+                        Reference tref = create_reference(
+                            scope, ReferenceType::Usage,
+                            RefStrength::Loose);
+                        tref.referenced_name = owner;
+                        tref.type_position = true;
+                        references_.push_back(std::move(tref));
+                    }
+                }
+            } else if (ft && std::string_view(ft) == "field_expression") {
+                TSNode arg = ts_node_child_by_field_name(
+                    func, "argument", static_cast<uint32_t>(8));
+                TSNode fld = ts_node_child_by_field_name(
+                    func, "field", static_cast<uint32_t>(5));
+                if (!ts_node_is_null(arg) && !ts_node_is_null(fld)) {
+                    auto recv = node_text(arg);
+                    auto lv = local_var_types_.find(recv);
+                    if (lv != local_var_types_.end() &&
+                        !lv->second.empty()) {
+                        cref.referenced_name =
+                            lv->second + "." + std::string(node_text(fld));
+                    } else if (!is_self_receiver(recv)) {
+                        cref.foreign_receiver = true;
+                    }
+                }
+            }
+            references_.push_back(std::move(cref));
+        }
+    } else if ((node_type == "type_identifier" ||
+                node_type == "qualified_identifier" ||
+                node_type == "scoped_identifier") &&
+               !is_cpp_type_declaration_name_context(node)) {
+        TSNode leaf = pick_cpp_reference_leaf(node);
+        Reference uref = create_reference(leaf, ReferenceType::Usage,
+                                          RefStrength::Loose);
+        // Keep the innermost scope qualifier on a nested-type use so
+        // resolution can disambiguate: Outer::Inner -> "Outer.Inner"
+        // matches the Inner whose scope_chain contains Outer, not a
+        // same-named standalone type (ReferenceTracker::Snapshot vs a
+        // minor Snapshot). Only the immediate scope is used; deeper
+        // qualification (A::B::C) still resolves on the leaf.
+        if (node_type == "qualified_identifier" ||
+            node_type == "scoped_identifier") {
+            TSNode scope = ts_node_child_by_field_name(
+                node, "scope", static_cast<uint32_t>(std::strlen("scope")));
+            if (!ts_node_is_null(scope)) {
+                std::string_view sv = node_text(scope);
+                // Bare last segment of the scope (ns::Outer -> Outer).
+                if (auto cc = sv.rfind("::"); cc != std::string_view::npos)
+                    sv = sv.substr(cc + 2);
+                std::string_view leaf_name = node_text(leaf);
+                if (!sv.empty() && !leaf_name.empty())
+                    uref.referenced_name =
+                        std::string(sv) + "." + std::string(leaf_name);
+            }
+        }
+        // A bare type_identifier (declaration `Foo x;`, parameter type,
+        // base specifier) is a TYPE position: resolution must consider
+        // type symbols only, or a declared constructor makes the name
+        // ambiguous and no edge is built (the C++ dead-export class).
+        if (node_type == "type_identifier" ||
+            std::string_view(ts_node_type(leaf)) == "type_identifier") {
+            uref.type_position = true;
+        }
+        references_.push_back(std::move(uref));
+    } else if (node_type == "identifier") {
+        // Function-value use: a bare identifier naming a function passed
+        // as a value — reg(handler), &handler, auto f = handler. Emit a
+        // Usage ref so the function shows callers and is not judged dead.
+        if (handled_nodes_.contains(reinterpret_cast<uintptr_t>(node.id)))
+            return;
+        std::string_view id = node_text(node);
+        if (id.empty() || local_var_types_.contains(id))
+            return;
+        TSNode parent = ts_node_parent(node);
+        if (ts_node_is_null(parent)) return;
+        std::string_view pt = ts_node_type(parent);
+        bool value_pos = pt == "argument_list" ||
+                         pt == "init_declarator" ||
+                         pt == "return_statement" ||
+                         pt == "pointer_expression" ||   // &handler
+                         pt == "unary_expression" ||
+                         pt == "assignment_expression" ||
+                         pt == "initializer_list";
+        if (value_pos)
+            references_.push_back(create_reference(
+                node, ReferenceType::Usage, RefStrength::Loose));
     }
 }
 
@@ -922,20 +927,17 @@ void UnifiedExtractor::process_python_reference(TSNode node,
     }
 }
 
-// Shared by the class-based-language handlers below: emit a Call ref on the
+// Shared by the handlers of the class-based languages: emit a Call ref on the
 // method-name node, qualified to "Type.M" when the receiver's type is known
 // (receiver text resolved through local_var_types_, e.g. `this`/`self` or a
 // typed local). Unknown receivers degrade to the bare method name.
-namespace {
-void qualify_and_push(std::vector<Reference>& out, Reference cref,
-                      const absl::flat_hash_map<std::string, std::string>& env,
-                      const std::vector<Symbol>& symbols,
-                      std::string_view recv_text, std::string_view method_text) {
-    auto it = env.find(recv_text);
-    if (it != env.end() && !it->second.empty()) {
-        cref.referenced_name =
-            it->second + "." + std::string(method_text);
-    } else if (is_declared_type_receiver(symbols, recv_text)) {
+void UnifiedExtractor::add_qualified_call(Reference cref,
+                                          std::string_view recv_text,
+                                          std::string_view method_text) {
+    auto it = local_var_types_.find(recv_text);
+    if (it != local_var_types_.end() && !it->second.empty()) {
+        cref.referenced_name = it->second + "." + std::string(method_text);
+    } else if (is_declared_type_receiver(symbols_, recv_text)) {
         cref.referenced_name = explicit_receiver_type(recv_text) + "." +
                                std::string(method_text);
     } else if (!is_self_receiver(recv_text)) {
@@ -943,9 +945,44 @@ void qualify_and_push(std::vector<Reference>& out, Reference cref,
         // resolution must not guess a target from the bare name alone.
         cref.foreign_receiver = true;
     }
-    out.push_back(std::move(cref));
+    references_.push_back(std::move(cref));
 }
-}  // namespace
+
+// Java and C#: this -> enclosing class; parameters `T x`.
+void UnifiedExtractor::seed_method_types(TSNode node) {
+    local_var_types_.clear();
+    std::string cls = enclosing_class_name();
+    if (!cls.empty()) local_var_types_["this"] = cls;
+    TSNode params = ts_node_child_by_field_name(
+        node, "parameters", static_cast<uint32_t>(10));
+    if (!ts_node_is_null(params)) {
+        uint32_t n = ts_node_named_child_count(params);
+        for (uint32_t i = 0; i < n; ++i) {
+            TSNode p = ts_node_named_child(params, i);
+            TSNode ty = ts_node_child_by_field_name(
+                p, "type", static_cast<uint32_t>(4));
+            TSNode nm = ts_node_child_by_field_name(
+                p, "name", static_cast<uint32_t>(4));
+            if (!ts_node_is_null(ty) && !ts_node_is_null(nm)) {
+                std::string tn = js_bare_type(node_text(ty));
+                if (!tn.empty())
+                    local_var_types_[std::string(node_text(nm))] = tn;
+            }
+        }
+    }
+}
+
+// Java and C#: `new T(...)` calls T.T.
+void UnifiedExtractor::add_constructor_call(TSNode node) {
+    TSNode type = ts_node_child_by_field_name(
+        node, "type", static_cast<uint32_t>(4));
+    if (!ts_node_is_null(type)) {
+        std::string owner = js_bare_type(node_text(type));
+        Reference cref = create_call_reference(type, node);
+        cref.referenced_name = owner + "." + owner;
+        references_.push_back(std::move(cref));
+    }
+}
 
 void UnifiedExtractor::process_java_reference(TSNode node,
                                               std::string_view node_type) {
@@ -953,26 +990,7 @@ void UnifiedExtractor::process_java_reference(TSNode node,
     // `T x = new T()` locals (the declared type is authoritative either way).
     if (node_type == "method_declaration" ||
         node_type == "constructor_declaration") {
-        local_var_types_.clear();
-        std::string cls = enclosing_class_name();
-        if (!cls.empty()) local_var_types_["this"] = cls;
-        TSNode params = ts_node_child_by_field_name(
-            node, "parameters", static_cast<uint32_t>(10));
-        if (!ts_node_is_null(params)) {
-            uint32_t n = ts_node_named_child_count(params);
-            for (uint32_t i = 0; i < n; ++i) {
-                TSNode p = ts_node_named_child(params, i);
-                TSNode ty = ts_node_child_by_field_name(
-                    p, "type", static_cast<uint32_t>(4));
-                TSNode nm = ts_node_child_by_field_name(
-                    p, "name", static_cast<uint32_t>(4));
-                if (!ts_node_is_null(ty) && !ts_node_is_null(nm)) {
-                    std::string tn = js_bare_type(node_text(ty));
-                    if (!tn.empty())
-                        local_var_types_[std::string(node_text(nm))] = tn;
-                }
-            }
-        }
+        seed_method_types(node);
         return;
     }
     if (node_type == "local_variable_declaration") {
@@ -993,14 +1011,7 @@ void UnifiedExtractor::process_java_reference(TSNode node,
     }
 
     if (node_type == "object_creation_expression") {
-        TSNode type = ts_node_child_by_field_name(
-            node, "type", static_cast<uint32_t>(4));
-        if (!ts_node_is_null(type)) {
-            std::string owner = js_bare_type(node_text(type));
-            Reference cref = create_call_reference(type, node);
-            cref.referenced_name = owner + "." + owner;
-            references_.push_back(std::move(cref));
-        }
+        add_constructor_call(node);
     } else if (node_type == "method_invocation") {
         TSNode name = ts_node_child_by_field_name(node, "name",
                                                   static_cast<uint32_t>(4));
@@ -1011,8 +1022,7 @@ void UnifiedExtractor::process_java_reference(TSNode node,
                                                  static_cast<uint32_t>(6));
         std::string_view recv = ts_node_is_null(obj) ? std::string_view("this")
                                                       : node_text(obj);
-        qualify_and_push(references_, std::move(cref), local_var_types_, symbols_,
-                         recv, node_text(name));
+        add_qualified_call(std::move(cref), recv, node_text(name));
     }
 }
 
@@ -1020,26 +1030,7 @@ void UnifiedExtractor::process_csharp_reference(TSNode node,
                                                 std::string_view node_type) {
     if (node_type == "method_declaration" ||
         node_type == "constructor_declaration") {
-        local_var_types_.clear();
-        std::string cls = enclosing_class_name();
-        if (!cls.empty()) local_var_types_["this"] = cls;
-        TSNode params = ts_node_child_by_field_name(
-            node, "parameters", static_cast<uint32_t>(10));
-        if (!ts_node_is_null(params)) {
-            uint32_t n = ts_node_named_child_count(params);
-            for (uint32_t i = 0; i < n; ++i) {
-                TSNode p = ts_node_named_child(params, i);
-                TSNode ty = ts_node_child_by_field_name(
-                    p, "type", static_cast<uint32_t>(4));
-                TSNode nm = ts_node_child_by_field_name(
-                    p, "name", static_cast<uint32_t>(4));
-                if (!ts_node_is_null(ty) && !ts_node_is_null(nm)) {
-                    std::string tn = js_bare_type(node_text(ty));
-                    if (!tn.empty())
-                        local_var_types_[std::string(node_text(nm))] = tn;
-                }
-            }
-        }
+        seed_method_types(node);
         return;
     }
     if (node_type == "variable_declaration") {
@@ -1080,14 +1071,7 @@ void UnifiedExtractor::process_csharp_reference(TSNode node,
     }
 
     if (node_type == "object_creation_expression") {
-        TSNode type = ts_node_child_by_field_name(
-            node, "type", static_cast<uint32_t>(4));
-        if (!ts_node_is_null(type)) {
-            std::string owner = js_bare_type(node_text(type));
-            Reference cref = create_call_reference(type, node);
-            cref.referenced_name = owner + "." + owner;
-            references_.push_back(std::move(cref));
-        }
+        add_constructor_call(node);
     } else if (node_type == "invocation_expression") {
         TSNode func = ts_node_child_by_field_name(node, "function",
                                                   static_cast<uint32_t>(8));
@@ -1102,13 +1086,9 @@ void UnifiedExtractor::process_csharp_reference(TSNode node,
                 create_call_reference(nm, node);
             std::string_view recv =
                 ts_node_is_null(ex) ? std::string_view("this") : node_text(ex);
-            qualify_and_push(references_, std::move(cref), local_var_types_,
-                             symbols_, recv, node_text(nm));
+            add_qualified_call(std::move(cref), recv, node_text(nm));
         } else if (std::string_view(ts_node_type(func)) == "identifier") {
-            qualify_and_push(
-                references_,
-                create_call_reference(func, node),
-                local_var_types_, symbols_, "this", node_text(func));
+            add_qualified_call(create_call_reference(func, node), "this", node_text(func));
         }
     }
 }
@@ -1196,8 +1176,7 @@ void UnifiedExtractor::process_rust_reference(TSNode node,
                 create_call_reference(fld, node);
             std::string_view recv =
                 ts_node_is_null(val) ? std::string_view() : node_text(val);
-            qualify_and_push(references_, std::move(cref), local_var_types_,
-                             symbols_, recv, node_text(fld));
+            add_qualified_call(std::move(cref), recv, node_text(fld));
         } else if (std::string_view(ts_node_type(func)) == "identifier") {
             references_.push_back(
                 create_call_reference(func, node));
@@ -1261,8 +1240,7 @@ void UnifiedExtractor::process_php_reference(TSNode node,
             create_call_reference(nm, node);
         std::string_view recv =
             ts_node_is_null(obj) ? std::string_view() : node_text(obj);
-        qualify_and_push(references_, std::move(cref), local_var_types_, symbols_,
-                         recv, node_text(nm));
+        add_qualified_call(std::move(cref), recv, node_text(nm));
     } else if (node_type == "scoped_call_expression") {
         // `self::m()` / `static::m()` / `ClassName::m()` / `parent::m()`.
         // These previously emitted NO call reference at all, so PHP static
@@ -1435,13 +1413,9 @@ void UnifiedExtractor::process_kotlin_reference(TSNode node,
                 references_.push_back(std::move(cref));
                 return;
             }
-            qualify_and_push(references_, std::move(cref), local_var_types_,
-                             symbols_, rt, node_text(m));
+            add_qualified_call(std::move(cref), rt, node_text(m));
         } else if (ft == "simple_identifier") {
-            qualify_and_push(
-                references_,
-                create_call_reference(first, node),
-                local_var_types_, symbols_, "this", node_text(first));
+            add_qualified_call(create_call_reference(first, node), "this", node_text(first));
         }
     }
 }
@@ -1508,8 +1482,7 @@ void UnifiedExtractor::process_ruby_reference(TSNode node,
             references_.push_back(std::move(cref));
             return;
         }
-        qualify_and_push(references_, std::move(cref), local_var_types_, symbols_,
-                         rt, node_text(mm));
+        add_qualified_call(std::move(cref), rt, node_text(mm));
     }
 }
 
@@ -1643,8 +1616,7 @@ void UnifiedExtractor::process_zig_reference(TSNode node,
                 references_.push_back(std::move(cref));
                 return;
             }
-            qualify_and_push(references_, std::move(cref), local_var_types_,
-                             symbols_, node_text(obj), node_text(mem));
+            add_qualified_call(std::move(cref), node_text(obj), node_text(mem));
         } else if (std::string_view(ts_node_type(func)) == "identifier") {
             references_.push_back(
                 create_call_reference(func, node));

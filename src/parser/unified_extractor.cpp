@@ -19,17 +19,6 @@ namespace lci::parser {
 
 namespace {
 
-// Bare Go type name from a decorated type token: "*chi.Mux"/"[]Mux" -> "Mux".
-std::string go_bare_type(std::string_view t) {
-    size_t i = 0;
-    while (i < t.size() &&
-           (t[i] == '*' || t[i] == '&' || t[i] == '[' || t[i] == ']'))
-        ++i;
-    t = t.substr(i);
-    if (auto d = t.rfind('.'); d != std::string_view::npos) t = t.substr(d + 1);
-    return std::string(t);
-}
-
 /// True when a C/C++ class/struct/enum specifier carries a body — i.e. it
 /// is a DEFINITION. Bodyless specifiers are forward declarations or type
 /// usage (`struct Foo x;`) and must not create symbols.
