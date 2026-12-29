@@ -179,6 +179,30 @@ TEST_F(ProjectDictionaryTest, TheRightNameComesBeforeAWordToAvoid) {
     EXPECT_EQ(first("client output"), "ClientOutput");
 }
 
+TEST_F(ProjectDictionaryTest, ARightNameOfSeveralWordsComesFirstToo) {
+    write("src/Session.cs",
+          "public class SessionHost { public void SubscribeToOutput() { } }\n"
+          "public class Web { public void RemoteSessionOutput() { } }\n");
+    write("GLOSSARY.md",
+          "**Detachable session**: goes on when nobody is attached.\n"
+          "In the code: `session-host`\n"
+          "_Avoid_: remote session\n");
+    index();
+    EXPECT_EQ(first("session host output"), "SubscribeToOutput");
+    EXPECT_EQ(first("detachable session output"), "SubscribeToOutput");
+}
+
+TEST_F(ProjectDictionaryTest, ASentenceAboutTheCodeGivesNoNames) {
+    write("GLOSSARY.md",
+          "**Session**: one run of a tool.\n"
+          "In the codebase, `Client` opens a session.\n");
+    index();
+    const json term = word("session")["term"];
+    EXPECT_FALSE(term.contains("in_code"));
+    EXPECT_EQ(term["meaning"],
+              "one run of a tool. In the codebase, `Client` opens a session.");
+}
+
 TEST_F(ProjectDictionaryTest, AGlossaryHasOneOfItsUsualNames) {
     std::filesystem::create_directories(root_ / "docs");
     write("Glossary.md", "**Lease**: who may work on it.\n");

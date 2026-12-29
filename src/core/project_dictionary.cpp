@@ -178,11 +178,11 @@ std::vector<std::string> code_names_in(std::string_view text) {
     int brackets = 0;
     for (size_t i = 0; i < text.size(); ++i) {
         if (text[i] == '(') ++brackets;
-        if (text[i] == ')') --brackets;
+        if (text[i] == ')' && brackets > 0) --brackets;
         if (text[i] != '`') continue;
         const size_t end = text.find('`', i + 1);
         if (end == std::string_view::npos) break;
-        if (brackets <= 0 && end > i + 1) {
+        if (brackets == 0 && end > i + 1) {
             names.emplace_back(text.substr(i + 1, end - i - 1));
         }
         i = end;
@@ -224,8 +224,10 @@ std::vector<Term> terms_in(std::string_view text, const std::string& file) {
         }
         constexpr std::string_view kInTheCode = "in the code";
         if (in_term && absl::StartsWithIgnoreCase(bare, kInTheCode)) {
-            auto names = code_names_in(bare.substr(kInTheCode.size()));
-            if (!names.empty()) {
+            const std::string_view rest = bare.substr(kInTheCode.size());
+            const size_t after = rest.find_first_not_of("_*");
+            auto names = code_names_in(rest);
+            if (!names.empty() && rest[after] == ':') {
                 std::move(names.begin(), names.end(),
                           std::back_inserter(terms.back().in_code));
                 continue;
@@ -315,6 +317,12 @@ constexpr float kOwnWord = 1.0F;
 constexpr float kGlossary = 0.9F;
 constexpr float kComments = 0.35F;
 constexpr float kBuiltIn = 0.4F;
+
+/// How much the words to avoid for `term` count when `asked` is said. Who asks
+/// by a right name means them less often than who says one of them.
+float avoided_weight(const Term& term, std::string_view asked) {
+    return term.is_called(asked) ? kComments : kGlossary;
+}
 
 }  // namespace
 
@@ -696,9 +704,7 @@ std::vector<ProjectDictionary::Meaning> ProjectDictionary::meanings_of(
                 add(stem_of(w), kGlossary);
             });
         }
-        // Who asks by a right name means a word to avoid less often than who
-        // says one.
-        const float avoided = term->is_called(word) ? kComments : kGlossary;
+        const float avoided = avoided_weight(*term, word);
         for (const auto& other : term->avoid) {
             for_each_word(other, [&](std::string_view w) {
                 add(stem_of(w), avoided);
@@ -758,7 +764,7 @@ std::vector<ProjectDictionary::Reading> ProjectDictionary::readings_of(
             const Term* term = term_for(phrase);
             if (term == nullptr) continue;
             const std::string key = stems_of(phrase);
-            const auto say = [&](const std::string& name) {
+            const auto say = [&](const std::string& name, float weight) {
                 if (out.size() >= kMostReadings || stems_of(name) == key) return;
                 std::vector<std::string> other(said.begin(),
                                                said.begin() + from);
@@ -766,11 +772,14 @@ std::vector<ProjectDictionary::Reading> ProjectDictionary::readings_of(
                     other.emplace_back(word);
                 });
                 other.insert(other.end(), said.begin() + to + 1, said.end());
-                read(other, kGlossary);
+                read(other, weight);
             };
-            say(term->name);
-            for (const auto& name : term->in_code) say(name);
-            for (const auto& name : term->avoid) say(name);
+            say(term->name, kGlossary);
+            for (const auto& name : term->in_code) say(name, kGlossary);
+            for (const auto& name : term->avoid) {
+                if (term->is_called(name)) continue;
+                say(name, avoided_weight(*term, phrase));
+            }
         }
     }
     return out;
