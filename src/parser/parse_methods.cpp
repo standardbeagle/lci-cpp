@@ -9,19 +9,6 @@
 namespace lci::parser {
 
 // ---------------------------------------------------------------------------
-// Language-specific parse dispatch methods.
-//
-// The UnifiedExtractor uses direct AST traversal (visit_node) rather than
-// tree-sitter query compilation. This is functionally equivalent to the Go
-// implementation's query-based approach but avoids the overhead of query
-// pattern compilation. Each language's node types are matched in
-// process_symbol_node and dispatched to the appropriate extract_* method.
-//
-// This file adds extraction methods for languages not fully covered by
-// the core unified_extractor.cpp: Java, C#, PHP, Kotlin, Zig, Ruby.
-// ---------------------------------------------------------------------------
-
-// ---------------------------------------------------------------------------
 // Java extraction
 // ---------------------------------------------------------------------------
 
@@ -224,13 +211,5 @@ void UnifiedExtractor::extract_preproc_include(TSNode node) {
     }
     add_import(path, node);
 }
-
-// ---------------------------------------------------------------------------
-// Rust import extraction
-// ---------------------------------------------------------------------------
-
-// ---------------------------------------------------------------------------
-// Kotlin extraction
-// ---------------------------------------------------------------------------
 
 }  // namespace lci::parser

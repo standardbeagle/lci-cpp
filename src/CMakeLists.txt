@@ -30,6 +30,7 @@ add_library(lci_lib STATIC
     parser/unified_extractor_side_effects.cpp
     parser/unified_extractor_catch_sites.cpp
     parser/unified_extractor_types.cpp
+    parser/unified_extractor_go.cpp
     config/gitignore.cpp
     indexing/binary_detector.cpp
     indexing/generated_artifacts.cpp

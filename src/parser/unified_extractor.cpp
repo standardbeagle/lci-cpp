@@ -920,23 +920,6 @@ bool UnifiedExtractor::process_scope_node(TSNode node,
     return true;
 }
 
-std::string_view UnifiedExtractor::extract_go_type_name(TSNode node) {
-    uint32_t count = ts_node_child_count(node);
-    for (uint32_t i = 0; i < count; ++i) {
-        TSNode child = ts_node_child(node, i);
-        if (get_node_type(child) == "type_spec") {
-            uint32_t spec_count = ts_node_child_count(child);
-            for (uint32_t j = 0; j < spec_count; ++j) {
-                TSNode spec_child = ts_node_child(child, j);
-                if (get_node_type(spec_child) == "type_identifier") {
-                    return node_text(spec_child);
-                }
-            }
-        }
-    }
-    return {};
-}
-
 // ---------------------------------------------------------------------------
 // Symbol / block / import extraction
 // ---------------------------------------------------------------------------
@@ -1280,10 +1263,5 @@ void UnifiedExtractor::process_symbol_node(TSNode node,
         }
     }
 }
-
-// ---------------------------------------------------------------------------
-// Individual symbol extractors
-// ---------------------------------------------------------------------------
-
 
 }  // namespace lci::parser

@@ -416,114 +416,6 @@ void UnifiedExtractor::extract_class(TSNode node) {
     add_declaration(node, name_node, symbol_type, block_type);
 }
 
-void UnifiedExtractor::extract_type_declaration(TSNode node) {
-    // `type ( ... )` declares several types at once. The scan used to stop at
-    // the first type_spec, so every member after it vanished, and the one it
-    // kept was stamped with the DECLARATION's span — pointing a reader at
-    // `type (` for a type well below it. Each spec is its own symbol with its
-    // own span; a single-line `type Foo struct{}` has exactly one and is
-    // unaffected.
-    uint32_t count = ts_node_child_count(node);
-    for (uint32_t i = 0; i < count; ++i) {
-        TSNode spec = ts_node_child(node, i);
-        if (get_node_type(spec) != "type_spec") continue;
-
-        // By field: in `type Key string` the type is a type_identifier too.
-        const TSNode name_node = field(spec, "name");
-        SymbolType sym_type = SymbolType::Type;
-        BlockType blk_type = BlockType::Other;
-        TSNode iface_node{};
-        TSNode struct_node{};
-        uint32_t spec_count = ts_node_child_count(spec);
-        for (uint32_t j = 0; j < spec_count; ++j) {
-            TSNode sc = ts_node_child(spec, j);
-            std::string_view sct = get_node_type(sc);
-            if (sct == "struct_type") {
-                sym_type = SymbolType::Struct;
-                blk_type = BlockType::Struct;
-                struct_node = sc;
-            } else if (sct == "interface_type") {
-                sym_type = SymbolType::Interface;
-                blk_type = BlockType::Interface;
-                iface_node = sc;
-            }
-        }
-
-        const Symbol* type =
-            add_declaration(spec, name_node, sym_type, blk_type);
-        if (type == nullptr) continue;
-        // A copy: the methods of an interface are added to the same vector.
-        const std::string name = type->name;
-
-        // Go struct field types: record (StructName, field, bareType) so a
-        // field-access method call (e.App.Method(), App is a field of e's
-        // type) can resolve cross-file through the field's type.
-        if (!ts_node_is_null(struct_node)) {
-            uint32_t sc2 = ts_node_named_child_count(struct_node);
-            for (uint32_t k = 0; k < sc2; ++k) {
-                TSNode fdl = ts_node_named_child(struct_node, k);
-                if (get_node_type(fdl) != "field_declaration_list") continue;
-                uint32_t fn = ts_node_named_child_count(fdl);
-                for (uint32_t m = 0; m < fn; ++m) {
-                    TSNode fd = ts_node_named_child(fdl, m);
-                    if (get_node_type(fd) != "field_declaration") continue;
-                    TSNode fnm = ts_node_child_by_field_name(
-                        fd, "name", static_cast<uint32_t>(4));
-                    TSNode fty = ts_node_child_by_field_name(
-                        fd, "type", static_cast<uint32_t>(4));
-                    if (ts_node_is_null(fnm) || ts_node_is_null(fty)) continue;
-                    // Bare field type: strip leading *, &, [], and the pkg.
-                    // qualifier (core.App -> App), matching go_bare_type.
-                    std::string_view tv = node_text(fty);
-                    size_t bi = 0;
-                    while (bi < tv.size() &&
-                           (tv[bi] == '*' || tv[bi] == '&' ||
-                            tv[bi] == '[' || tv[bi] == ']'))
-                        ++bi;
-                    tv = tv.substr(bi);
-                    if (auto d = tv.rfind('.'); d != std::string_view::npos)
-                        tv = tv.substr(d + 1);
-                    std::string bt(tv);
-                    if (!bt.empty())
-                        field_types_.push_back(
-                            {name, std::string(node_text(fnm)), bt});
-                }
-            }
-        }
-
-        // Interface method DECLARATIONS are symbols: an interface-typed call
-        // (`app.Bootstrap()` on `app App`) names the spec, and without a
-        // symbol for it every interface-mediated call dropped silently
-        // (~20% refs recall, 2026-08-30 battery audit). The interface also
-        // contributes an Interface scope so the spec's receiver-type match
-        // works (`App.Bootstrap` -> the spec under scope App).
-        if (!ts_node_is_null(iface_node)) {
-            ScopeInfo iface_scope;
-            iface_scope.type = ScopeType::Interface;
-            iface_scope.name = name;
-            iface_scope.start_line = line_of(spec);
-            iface_scope.end_line =
-                static_cast<int>(ts_node_end_point(spec).row) + 1;
-            scopes_.push_back(std::move(iface_scope));
-
-            uint32_t mc = ts_node_named_child_count(iface_node);
-            for (uint32_t m = 0; m < mc; ++m) {
-                TSNode elem = ts_node_named_child(iface_node, m);
-                std::string_view et = get_node_type(elem);
-                if (et != "method_elem" && et != "method_spec") continue;
-                TSNode mn = ts_node_child_by_field_name(
-                    elem, "name", static_cast<uint32_t>(4));
-                if (ts_node_is_null(mn)) continue;
-                Symbol& method =
-                    add_symbol(node_text(mn), SymbolType::Method,
-                               ts_node_start_point(elem), ts_node_end_point(elem));
-                method.parameter_count = count_parameter_names(elem);
-                method.declaration_only = true;
-            }
-        }
-    }
-}
-
 void UnifiedExtractor::extract_type_alias(TSNode node) {
     TSNode name_node = field(node, "name");
     // Kotlin's `type_alias` is fieldless: the name is a type_identifier child.
@@ -785,59 +677,6 @@ void UnifiedExtractor::extract_ruby_attr_accessor(TSNode node) {
     }
 }
 
-void UnifiedExtractor::extract_go_variable(TSNode node,
-                                           std::string_view node_type) {
-    const bool is_const = node_type == "const_declaration";
-    const std::string_view spec_type = is_const ? "const_spec" : "var_spec";
-    const SymbolType st =
-        is_const ? SymbolType::Constant : SymbolType::Variable;
-
-    // A grouped declaration — `var ( ... )` — nests its specs inside a list
-    // node, so they are NOT direct children the way a single-line `var x = 1`
-    // spec is. Scanning only depth 1 dropped every grouped name: gin's
-    // binding/form_mapping.go indexed nothing before line 32, losing the
-    // three package-level errors above it, while references to them still
-    // resolved. Descend instead of matching the wrapper by name, which keeps
-    // this working if the grammar renames or re-nests the list.
-    std::vector<TSNode> stack{node};
-    std::vector<TSNode> specs;
-    while (!stack.empty()) {
-        TSNode n = stack.back();
-        stack.pop_back();
-        uint32_t count = ts_node_child_count(n);
-        for (uint32_t i = 0; i < count; ++i) {
-            TSNode child = ts_node_child(n, i);
-            std::string_view ct = get_node_type(child);
-            if (ct == spec_type) {
-                specs.push_back(child);
-            } else if (!ts_node_is_named(child) || ct.find("list") !=
-                                                       std::string_view::npos) {
-                // Punctuation and the spec-list wrapper; nothing else can
-                // hold a spec, so the walk stays shallow.
-                stack.push_back(child);
-            }
-        }
-    }
-    // Source order: the stack walk visits children back to front.
-    std::sort(specs.begin(), specs.end(), [](TSNode a, TSNode b) {
-        return ts_node_start_byte(a) < ts_node_start_byte(b);
-    });
-
-    for (TSNode spec : specs) {
-        // Each name carries its OWN span. The declaration's span covers the
-        // whole block, which would point a reader at `var (` for a symbol
-        // well below it.
-        TSPoint start = ts_node_start_point(spec);
-        TSPoint end = ts_node_end_point(spec);
-        uint32_t spec_count = ts_node_child_count(spec);
-        for (uint32_t j = 0; j < spec_count; ++j) {
-            TSNode sc = ts_node_child(spec, j);
-            if (get_node_type(sc) != "identifier") continue;
-            add_symbol(node_text(sc), st, start, end);
-        }
-    }
-}
-
 void UnifiedExtractor::extract_constructor(TSNode node) {
     const TSPoint start = declaration_start(node);
     const TSPoint end = ts_node_end_point(node);
@@ -862,26 +701,6 @@ void UnifiedExtractor::extract_cpp_fields(TSNode node) {
         TSNode id = declarator_identifier(ts_node_child(node, i));
         add_declaration(id, id, SymbolType::Field);
     }
-}
-
-// `type Service struct { Base; *Clock; http.Handler }`: an embedded field has
-// a type and no name, and is called by the last name of its type.
-void UnifiedExtractor::extract_go_embedded_field(TSNode node) {
-    TSNode type = ts_node_child_by_field_name(
-        node, "type", static_cast<uint32_t>(std::strlen("type")));
-    if (ts_node_is_null(type)) return;
-    if (get_node_type(type) == "generic_type") {
-        type = ts_node_child_by_field_name(
-            type, "type", static_cast<uint32_t>(std::strlen("type")));
-        if (ts_node_is_null(type)) return;
-    }
-    if (get_node_type(type) == "qualified_type") {
-        type = ts_node_child_by_field_name(
-            type, "name", static_cast<uint32_t>(std::strlen("name")));
-        if (ts_node_is_null(type)) return;
-    }
-    if (get_node_type(type) != "type_identifier") return;
-    add_declaration(type, type, SymbolType::Field);
 }
 
 void UnifiedExtractor::extract_field(TSNode node) {
@@ -943,19 +762,6 @@ void UnifiedExtractor::extract_js_import(TSNode node) {
     // Remove surrounding quotes
     if (path.size() >= 2 &&
         (path.front() == '"' || path.front() == '\'')) {
-        path = path.substr(1, path.size() - 2);
-    }
-    add_import(path, node);
-}
-
-void UnifiedExtractor::extract_go_import(TSNode node) {
-    TSNode path_node = ts_node_child_by_field_name(
-        node, "path", static_cast<uint32_t>(std::strlen("path")));
-    if (ts_node_is_null(path_node)) return;
-
-    std::string_view path = node_text(path_node);
-    // Remove surrounding quotes
-    if (path.size() >= 2 && path.front() == '"') {
         path = path.substr(1, path.size() - 2);
     }
     add_import(path, node);
@@ -1111,11 +917,6 @@ std::string UnifiedExtractor::extract_doc_comment(TSNode node) {
 }
 
 // ---------------------------------------------------------------------------
-// Reference extraction
-// ---------------------------------------------------------------------------
-
-
-// ---------------------------------------------------------------------------
 // Complexity tracking
 // ---------------------------------------------------------------------------
 
@@ -1183,7 +984,6 @@ void UnifiedExtractor::count_complexity_point(TSNode node,
         }
     }
 }
-
 
 // ---------------------------------------------------------------------------
 // C/C++ locals + parameters
