@@ -1,8 +1,8 @@
 # MCP Tools Reference
 
-`lci mcp` runs a Model Context Protocol server over stdio. It exposes **15
-tools** to AI assistants. This document describes each tool exactly as
-implemented.
+What each tool of `lci mcp` answers. To start from a question, read
+[I want to ...](I-WANT-TO.md); [REFERENCE.md](REFERENCE.md) lists the options of
+every command and tool as the program states them.
 
 ## Conventions
 
@@ -65,27 +65,59 @@ words still work: `doc` is summary, `scope` is parent, `callers`, `callees` and
 `type_hierarchy` are related, `refs` and `flags` are meta, `annotations` is
 tags.
 
+The options that say how much an answer holds have other words elsewhere:
+
+| Tool | Option | Values, from little to much |
+|------|--------|-----------------------------|
+| `list_symbols`, `inspect_symbol`, `browse_file`, `show`, `dict`, `elements` of `search` | `levels` | the table above |
+| `search` | `output` | `count`, `files`, `line` (default), `ctx`, `ctx:N`, `full`; `graph` is another form |
+| `search` | `include` | adds to strong matches: `object_ids`, `breadcrumbs`, `refs`, `signature`. `safety` and `deps` are accepted and add nothing: only designed |
+| `get_context` | `mode` | `quick`, none (default), `full`; `relationships`, `semantic`, `usage`, `variables` pick one part |
+| `get_context` | `include_sections` | `relationships`, `variables`, `semantic`, `structure`, `usage`, `ai` |
+| `context` (load) | `format` | `outline`, `signatures`, `full` (default) |
+| `code_insight` | `mode` | `overview` (default), `unified`; `statistics`, `structure`, `detailed`, `git_analyze`, `git_hotspots` are reports of their own |
+| `index_stats` | `mode` | `summary` (default), `health`, `detailed`; `progress` |
+
+## Where the command line and MCP differ
+
+| Question | Command | MCP tool | Difference |
+|----------|---------|----------|------------|
+| Search by one word | `lci search` | `search` | The command finds the text as it is written. MCP also tries synonyms, unless `semantic` is false. |
+| Search by several words | `lci search` | `search` | Both name the functions and types meant (`elements`). For the lines, the command wants the whole text; MCP also takes lines with one of the words. |
+| Case | `lci search` | `search` | The command heeds it unless `-i`; MCP ignores it unless `flags=cs`. |
+| Regex | `lci search -E` | `search` with `flags=rx` | MCP also tries a pattern that looks like one. |
+| Check a name | `lci name-check NAME` | `dict` with `name` | None in the answer; the command exits with 1 on a finding. |
+| Faults in a change | `lci git-analyze` | `git_analysis` | None: both look at staged changes unless given a scope. |
+| What a change affects | none | `code_insight`, `analysis=impact` | Starts from all uncommitted changes. |
+| Changed functions, code at a commit | `lci changed`, `--at` | none | |
+| Side effects, labels, the report on the project | none | `side_effects`, `semantic_annotations`, `code_insight` | |
+| Files by path | `lci list` (all of them) | `find_files` | |
+
 ## Tool index
 
-| Tool | Output | Purpose |
-|------|--------|---------|
-| [`info`](#info) | JSON | Per-tool help + server version |
-| [`search`](#search) | JSON | Semantic + literal + regex content search |
-| [`find_files`](#find_files) | JSON | File-path search (fuzzy / glob) |
-| [`get_context`](#get_context) | JSON | Detailed context for object IDs or names, with call hierarchy + purity |
-| [`context`](#context) | JSON | Save / load code-context manifests for agent handoff |
-| [`list_symbols`](#list_symbols) | JSON | Enumerate + filter symbols (the "ls" for code) |
-| [`inspect_symbol`](#inspect_symbol) | JSON | Deep inspect one symbol |
-| [`browse_file`](#browse_file) | JSON | Symbol outline for a file |
-| [`show`](#show) | text | Whole code of functions and types, by name or line range |
-| [`dict`](#dict) | JSON | What this project calls something, and the elements meant |
-| [`callers`](#callers) | JSON | Resolved call sites for a symbol |
-| [`index_stats`](#index_stats) | JSON | Index status + health |
-| [`debug_info`](#debug_info) | JSON | Deep diagnostics |
-| [`semantic_annotations`](#semantic_annotations) | JSON | Query `@lci:` labels / categories |
-| [`side_effects`](#side_effects) | JSON | Function purity + side-effect analysis |
-| [`code_insight`](#code_insight) | LCF | Codebase intelligence (overview / stats / structure / git) |
-| [`git_analysis`](#git_analysis) | JSON | Git change analysis (duplicates / naming / metrics) |
+| Tool | Output | Purpose | Since |
+|------|--------|---------|-------|
+| [`info`](#info) | JSON | Per-tool help + server version | 0.6.0 |
+| [`search`](#search) | JSON | Semantic + literal + regex content search | 0.6.0 |
+| [`find_files`](#find_files) | JSON | File-path search (fuzzy / glob) | 0.6.0 |
+| [`get_context`](#get_context) | JSON | Detailed context for object IDs or names, with call hierarchy + purity | 0.6.0 |
+| [`context`](#context) | JSON | Save / load code-context manifests for agent handoff | 0.6.0 |
+| [`list_symbols`](#list_symbols) | JSON | Enumerate + filter symbols (the "ls" for code) | 0.6.0 |
+| [`inspect_symbol`](#inspect_symbol) | JSON | Deep inspect one symbol | 0.6.0 |
+| [`browse_file`](#browse_file) | JSON | Symbol outline for a file | 0.6.0 |
+| [`show`](#show) | text | Whole code of functions and types, by name or line range | after 0.10.6 |
+| [`dict`](#dict) | JSON | What this project calls something, and the elements meant | after 0.10.6 |
+| [`callers`](#callers) | JSON | Resolved call sites for a symbol | 0.10.0 |
+| [`index_stats`](#index_stats) | JSON | Index status + health | 0.6.0 |
+| [`debug_info`](#debug_info) | JSON | Deep diagnostics | 0.6.0 |
+| [`semantic_annotations`](#semantic_annotations) | JSON | Query `@lci:` labels / categories | 0.6.0 |
+| [`side_effects`](#side_effects) | JSON | Function purity + side-effect analysis | 0.6.0 |
+| [`code_insight`](#code_insight) | LCF | Codebase intelligence (overview / stats / structure / git) | 0.6.0 |
+| [`git_analysis`](#git_analysis) | JSON | Git change analysis (duplicates / naming / metrics) | 0.6.0 |
+
+Everything here is built. `0.6.0` stands for that version or an older one, "after 0.10.6" for the next release.
+`levels`, the `elements` of `search` and `@lci:name`/`@lci:desc` came after 0.10.6; `analysis=errors` and
+`analysis=resources` of `code_insight` are a beta that is off until `.lci.kdl` says `insight { error_report "on" }`.
 
 ---
 
@@ -95,10 +127,10 @@ Help for a specific tool, or server version. Case-insensitive `tool` arg.
 
 | Param | Type | Default | Description |
 |-------|------|---------|-------------|
-| `tool` | string | (empty) | `version`, `search`, `get_context`, `find_files`, `index_stats`, or omitted for an overview |
+| `tool` | string | (empty) | The name of a tool, `version`, or omitted for an overview |
 
 - `tool=version` → `{name, server_name, server_version, mcp_version, capabilities}`.
-- `tool=<name>` → `{name, description, parameters, example(s)}`.
+- `tool=<name>` → `{name, description, parameters, parameter_aliases?}`.
 - omitted → `{available_tools[], quick_start, server, tagline, why_use_lci[]}`.
 
 No errors; unknown tool names fall back to the overview.
@@ -119,7 +151,7 @@ metadata.
 | `max` | integer | 15 | Max results, clamped [1, 100]. |
 | `output` | string | `line` | `line` (1 ctx line), `ctx` (5), `ctx:N`, `full` (10), `files`, `count`, `graph` (compact Graphify-style nodes). |
 | `flags` | string | (empty) | Comma list: `cs` case-sensitive, `wb` word-boundary, `nt` no-tests, `nc` no-comments, `iv` invert, `rx` regex. |
-| `include` | string | (empty) | Add-ons for strong matches (score ≥ 0.5): `breadcrumbs`, `refs`, `object_ids`/`ids`, `safety`, `deps`. Unknown token → error. |
+| `include` | string | (empty) | Add-ons for strong matches (score ≥ 0.5): `breadcrumbs`, `refs`, `object_ids`/`ids`, `signature`. `safety` and `deps` are accepted and add nothing. Unknown token → error. |
 | `symbol_types` | string | (empty) | Comma list filter, e.g. `function,class`. |
 | `max_per_file` | integer | 0 | Cap matches per file (0 = no cap). |
 | `semantic` | boolean | true | Split-term and synonym fan-out when `patterns` is empty. Split terms match case-insensitively so `export dialog` finds `ExportDialog`. |
@@ -172,6 +204,12 @@ and `export const unrelated`, `search {"pattern":"export dialog"}` returns
 the file containing `ExportDialog` first. The compound matches both split
 terms case-insensitively and receives both line coverage and identifier
 coverage; the separate-term line receives line coverage only.
+
+The order is one of lines, not a promise that the right function is among them:
+words that stand neither in the line nor in a synonym of lci's list find
+nothing, and `max` cuts the list. `elements` is the part that looks at names,
+comments and parents; [its rate](../benchmarks/findability/README.md) is 31 of
+48 questions with the right one among the first three.
 
 Synonym matches remain lower priority than matches on words supplied by the
 caller. `patterns=` is an explicit OR query and does not apply semantic-term or
