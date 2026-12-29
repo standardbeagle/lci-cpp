@@ -99,6 +99,22 @@
             }
         },
         {
+            "name": "windows",
+            "inherits": "release",
+            "displayName": "Release (Windows, MSVC + vcpkg static-md)",
+            "description": "The linkage the release ships. x64-windows-static-md links the vcpkg dependencies into lci.exe and keeps the dynamic CRT. The default x64-windows triplet makes them DLLs that no package holds.",
+            "condition": {
+                "type": "equals",
+                "lhs": "${hostSystemName}",
+                "rhs": "Windows"
+            },
+            "cacheVariables": {
+                "VCPKG_TARGET_TRIPLET": "x64-windows-static-md",
+                "CMAKE_TOOLCHAIN_FILE": "$env{VCPKG_ROOT}/scripts/buildsystems/vcpkg.cmake",
+                "FETCHCONTENT_BASE_DIR": "$env{LOCALAPPDATA}/lci-cpp-deps/${presetName}"
+            }
+        },
+        {
             "name": "vcpkg",
             "inherits": "release",
             "displayName": "Release with vcpkg",
@@ -130,6 +146,12 @@
             "name": "release",
             "inherits": "bounded",
             "configurePreset": "release"
+        },
+        {
+            "name": "windows",
+            "inherits": "bounded",
+            "configurePreset": "windows",
+            "configuration": "Release"
         },
         {
             "name": "sanitizer",

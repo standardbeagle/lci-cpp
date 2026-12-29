@@ -49,12 +49,14 @@ jobs:
         run: |
           cd dist
           : > SHA256SUMS
-          find . -type f \( -name '*.tar.gz' -o -name '*.deb' -o -name '*.rpm' \) -print0 \
+          find . -type f \( -name '*.tar.gz' -o -name '*.deb' -o -name '*.rpm' -o -name '*-setup.exe' \) -print0 \
             | sort -z \
             | while IFS= read -r -d '' f; do
                 sha256sum "$f" | sed 's|  .*/|  |'
               done >> SHA256SUMS
           cat SHA256SUMS
+          # A release without the Windows setup program is an incomplete one.
+          grep -q -- '-win64-setup\.exe$' SHA256SUMS
 
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
@@ -64,6 +66,7 @@ jobs:
             dist/**/*.tar.gz
             dist/**/*.deb
             dist/**/*.rpm
+            dist/**/*-setup.exe
             dist/SHA256SUMS
 
       - name: Reclaim space
