@@ -170,12 +170,12 @@ TEST_F(ProjectDictionaryTest, AGlossaryUnderDocsIsRead) {
 
 TEST_F(ProjectDictionaryTest, TheRightNameComesBeforeAWordToAvoid) {
     write("src/Session.cs",
-          "public class Session { public void Output() { } }\n"
+          "public class Session { public void SubscribeToOutput() { } }\n"
           "public class Web { public void ClientOutput() { } }\n");
     write("GLOSSARY.md",
           "**Session**: one run of a tool.\n_Avoid_: client, connection\n");
     index();
-    EXPECT_EQ(first("session output"), "Output");
+    EXPECT_EQ(first("session output"), "SubscribeToOutput");
     EXPECT_EQ(first("client output"), "ClientOutput");
 }
 
