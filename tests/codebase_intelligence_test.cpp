@@ -7,7 +7,6 @@
 #include <lci/analysis/codebase_intelligence_types.h>
 #include <lci/analysis/ci_vocabulary_analyzer.h>
 #include <lci/analysis/health_analyzer.h>
-#include <lci/analysis/token_budget.h>
 
 namespace lci {
 namespace {
@@ -1025,98 +1024,6 @@ TEST(CIVocabularyAnalyzer, ExtractDomainTermsFromFiles) {
 }
 
 // ===========================================================================
-// Token budget manager
-// ===========================================================================
-
-TEST(TokenBudgetManager, DefaultBudget) {
-    EXPECT_EQ(TokenBudgetManager::calculate_target_budget(nullptr), 8000);
-}
-
-TEST(TokenBudgetManager, ScaledBudget) {
-    int max_results = 100;
-    int budget = TokenBudgetManager::calculate_target_budget(&max_results);
-    EXPECT_EQ(budget, 12000);  // 100/50 * 8000 = 16000, capped at 12000
-}
-
-TEST(TokenBudgetManager, MinBudget) {
-    int max_results = 10;
-    int budget = TokenBudgetManager::calculate_target_budget(&max_results);
-    EXPECT_EQ(budget, 4000);  // 10/50 * 8000 = 1600, clamped to 4000
-}
-
-TEST(TokenBudgetManager, ZeroMaxResults) {
-    int max_results = 0;
-    EXPECT_EQ(TokenBudgetManager::calculate_target_budget(&max_results), 8000);
-}
-
-TEST(TokenBudgetManager, EstimateEmptyResponse) {
-    CodebaseIntelligenceResponse response;
-    int tokens = TokenBudgetManager::estimate_response_tokens(response);
-    EXPECT_EQ(tokens, 200);  // metadata only
-}
-
-TEST(TokenBudgetManager, EstimateWithRepositoryMap) {
-    CodebaseIntelligenceResponse response;
-    response.repository_map = std::make_unique<RepositoryMap>();
-    RepositoryMap& map = *response.repository_map;
-    map.critical_functions.resize(10);
-    map.module_boundaries.resize(5);
-
-    int tokens = TokenBudgetManager::estimate_response_tokens(response);
-    // 50 + 10*100 + 5*80 + 0 + 0 + 200 = 1650
-    EXPECT_EQ(tokens, 1650);
-}
-
-TEST(TokenBudgetManager, EstimateWithHealthDashboard) {
-    CodebaseIntelligenceResponse response;
-    response.health_dashboard = std::make_unique<HealthDashboard>();
-    response.health_dashboard->hotspots.resize(5);
-
-    int tokens = TokenBudgetManager::estimate_response_tokens(response);
-    // 100 + 200 + 5*100 + 200 = 1000
-    EXPECT_EQ(tokens, 1000);
-}
-
-TEST(TokenBudgetManager, EnforceUnderBudget) {
-    CodebaseIntelligenceResponse response;
-    TokenBudgetManager::enforce_budget(response, nullptr);
-    // No truncation needed, should not change anything
-}
-
-TEST(TokenBudgetManager, TruncateReducesHotspots) {
-    CodebaseIntelligenceResponse response;
-    response.health_dashboard = std::make_unique<HealthDashboard>();
-    HealthDashboard& health = *response.health_dashboard;
-    health.hotspots.resize(50);
-
-    // Force truncation to small budget
-    TokenBudgetManager::truncate_to_budget(response, 500);
-    EXPECT_LE(health.hotspots.size(), 10u);
-}
-
-TEST(TokenBudgetManager, EmergencyTruncation) {
-    CodebaseIntelligenceResponse response;
-    response.repository_map = std::make_unique<RepositoryMap>();
-    response.health_dashboard = std::make_unique<HealthDashboard>();
-    RepositoryMap& map = *response.repository_map;
-    HealthDashboard& health = *response.health_dashboard;
-    map.critical_functions.resize(100);
-    map.module_boundaries.resize(50);
-    map.domain_terms.resize(30);
-    map.entry_points.resize(20);
-    health.hotspots.resize(50);
-
-    TokenBudgetManager::truncate_to_budget(response, 100);
-
-    // Emergency truncation should clear secondary data
-    EXPECT_LE(map.critical_functions.size(), 5u);
-    EXPECT_TRUE(map.module_boundaries.empty());
-    EXPECT_TRUE(map.domain_terms.empty());
-    EXPECT_TRUE(map.entry_points.empty());
-    EXPECT_LE(health.hotspots.size(), 3u);
-}
-
-// ===========================================================================
 // CodebaseIntelligenceEngine - mode validation
 // ===========================================================================
 
@@ -1253,7 +1160,6 @@ TEST(CIEngine, OverviewIncludesAllSections) {
 
     auto result = engine.analyze(params, {fsd}, 1, 1);
     EXPECT_TRUE(result.ok());
-    EXPECT_NE(result.response.repository_map, nullptr);
     EXPECT_NE(result.response.health_dashboard, nullptr);
     EXPECT_NE(result.response.entry_points, nullptr);
 }
@@ -1262,9 +1168,8 @@ TEST(CIEngine, OverviewSelectiveInclude) {
     CodebaseIntelligenceEngine engine;
     CodebaseIntelligenceParams params;
     params.mode = "overview";
-    params.include.repository_map = true;
     params.include.health_dashboard = false;
-    params.include.entry_points = false;
+    params.include.entry_points = true;
 
     EnhancedSymbol sym;
     sym.symbol.name = "foo";
@@ -1279,54 +1184,14 @@ TEST(CIEngine, OverviewSelectiveInclude) {
 
     auto result = engine.analyze(params, {fsd}, 1, 1);
     EXPECT_TRUE(result.ok());
-    EXPECT_NE(result.response.repository_map, nullptr);
     EXPECT_EQ(result.response.health_dashboard, nullptr);
-    EXPECT_EQ(result.response.entry_points, nullptr);
-}
-
-TEST(CIEngine, OverviewCriticalFunctions) {
-    CodebaseIntelligenceEngine engine;
-    CodebaseIntelligenceParams params;
-    params.mode = "overview";
-    params.include.repository_map = true;
-    params.include.health_dashboard = false;
-    params.include.entry_points = false;
-
-    EnhancedSymbol exported_func;
-    exported_func.symbol.name = "HandleRequest";
-    exported_func.symbol.type = SymbolType::Function;
-    exported_func.symbol.line = 1;
-    exported_func.symbol.end_line = 30;
-    exported_func.complexity = 10;
-    exported_func.is_exported = true;
-    exported_func.incoming_ref_count = static_cast<int>(5);
-
-    EnhancedSymbol private_func;
-    private_func.symbol.name = "helper";
-    private_func.symbol.type = SymbolType::Function;
-    private_func.symbol.line = 31;
-    private_func.symbol.end_line = 40;
-    private_func.complexity = 2;
-    private_func.is_exported = false;
-
-    FileSymbolData fsd;
-    fsd.path = "server.go";
-    fsd.symbols = {&exported_func, &private_func};
-
-    auto result = engine.analyze(params, {fsd}, 1, 2);
-    EXPECT_TRUE(result.ok());
-
-    const auto& funcs = result.response.repository_map->critical_functions;
-    EXPECT_GE(funcs.size(), 1u);
-    EXPECT_EQ(funcs[0].name, "HandleRequest");
-    EXPECT_GT(funcs[0].importance_score, 0.0);
+    EXPECT_NE(result.response.entry_points, nullptr);
 }
 
 TEST(CIEngine, OverviewHealthDashboard) {
     CodebaseIntelligenceEngine engine;
     CodebaseIntelligenceParams params;
     params.mode = "overview";
-    params.include.repository_map = false;
     params.include.health_dashboard = true;
     params.include.entry_points = false;
 
@@ -1356,7 +1221,6 @@ TEST(CIEngine, OverviewEntryPoints) {
     CodebaseIntelligenceEngine engine;
     CodebaseIntelligenceParams params;
     params.mode = "overview";
-    params.include.repository_map = false;
     params.include.health_dashboard = false;
     params.include.entry_points = true;
 
@@ -1463,7 +1327,6 @@ TEST(CIEngine, UnifiedModeIncludesOverview) {
     auto result = engine.analyze(params, {fsd}, 1, 1);
     EXPECT_TRUE(result.ok());
     EXPECT_EQ(result.response.analysis_mode, "unified");
-    EXPECT_NE(result.response.repository_map, nullptr);
     EXPECT_NE(result.response.health_dashboard, nullptr);
     EXPECT_NE(result.response.entry_points, nullptr);
 }
@@ -1706,12 +1569,11 @@ TEST(CIEngine, StructureDirCountIsFullDirectoryCensus) {
     EXPECT_EQ(resp.structure_analysis->max_depth, 3);
 }
 
-// Structure's `symbols=` and overview's repository-map `total_symbols` must
-// agree: both are the count of ALL symbols in the corpus, derived from the
-// same file/symbol data. The old wiring fed structure a functions-only count
-// (guzzle: structure symbols=16 vs unified symbols=1205) and even that count
-// excluded methods.
-TEST(CIEngine, StructureAndOverviewAgreeOnSymbolCount) {
+// Structure's `symbols=` is the count of ALL symbols in the corpus, derived
+// from the file/symbol data — the same census SUMMARY prints. The old wiring
+// fed structure a functions-only count (guzzle: structure symbols=16 vs
+// unified symbols=1205) and even that count excluded methods.
+TEST(CIEngine, StructureCountsAllSymbols) {
     CodebaseIntelligenceEngine engine;
 
     EnhancedSymbol fn;
@@ -1728,13 +1590,6 @@ TEST(CIEngine, StructureAndOverviewAgreeOnSymbolCount) {
     fsd.symbols = {&fn, &method, &cls};
     std::vector<FileSymbolData> files = {fsd};
 
-    CodebaseIntelligenceParams op;
-    op.mode = "overview";
-    op.include.repository_map = true;
-    auto overview = engine.build_overview(op, files, /*file_count=*/1,
-                                          /*symbol_count=*/0);
-    ASSERT_NE(overview.repository_map, nullptr);
-
     CodebaseIntelligenceParams sp;
     sp.mode = "structure";
     std::vector<std::string> file_paths = {"/proj/src/server.go"};
@@ -1745,15 +1600,10 @@ TEST(CIEngine, StructureAndOverviewAgreeOnSymbolCount) {
                                        PathAttrRegistry::builtin(), "/proj");
     ASSERT_TRUE(structure.structure_analysis.has_value());
 
-    EXPECT_EQ(overview.repository_map->total_symbols, 3);
-    EXPECT_EQ(structure.structure_analysis->symbol_count,
-              overview.repository_map->total_symbols);
+    EXPECT_EQ(structure.structure_analysis->symbol_count, 3);
     // The function census stays available, explicitly labeled, and counts
-    // methods as functions (is_function_like), matching overview's
-    // total_functions.
+    // methods as functions (is_function_like).
     EXPECT_EQ(structure.structure_analysis->function_count, 2);
-    EXPECT_EQ(structure.structure_analysis->function_count,
-              overview.repository_map->total_functions);
 }
 
 TEST(CIEngine, GitAnalyzeModeDispatch) {
@@ -1881,42 +1731,6 @@ TEST(CIEngine, ImportanceScoreZeroRefs) {
 }
 
 // ===========================================================================
-// CodebaseIntelligenceEngine - token budget enforcement
-// ===========================================================================
-
-TEST(CIEngine, AnalyzeEnforcesBudget) {
-    CodebaseIntelligenceEngine engine;
-    CodebaseIntelligenceParams params;
-    params.mode = "overview";
-    params.include.repository_map = false;
-    params.include.health_dashboard = true;
-    params.include.entry_points = false;
-    params.max_results = 10;  // small budget
-
-    // Create many complex functions to generate lots of hotspots
-    std::vector<EnhancedSymbol> syms(100);
-    std::vector<const EnhancedSymbol*> ptrs;
-    for (int i = 0; i < 100; ++i) {
-        syms[i].symbol.name = "func_" + std::to_string(i);
-        syms[i].symbol.type = SymbolType::Function;
-        syms[i].symbol.line = 1;
-        syms[i].symbol.end_line = 200;
-        syms[i].complexity = 30;
-        ptrs.push_back(&syms[i]);
-    }
-
-    FileSymbolData fsd;
-    fsd.path = "big.go";
-    fsd.symbols = ptrs;
-
-    auto result = engine.analyze(params, {fsd}, 1, 100);
-    EXPECT_TRUE(result.ok());
-    // Budget enforcement should have limited the response
-    auto* health = result.response.health_dashboard.get();
-    EXPECT_NE(health, nullptr);
-}
-
-// ===========================================================================
 // CodebaseIntelligenceEngine - entry point API limit
 // ===========================================================================
 
@@ -1924,7 +1738,6 @@ TEST(CIEngine, EntryPointsCollectedAndRanked) {
     CodebaseIntelligenceEngine engine;
     CodebaseIntelligenceParams params;
     params.mode = "overview";
-    params.include.repository_map = false;
     params.include.health_dashboard = false;
     params.include.entry_points = true;
 

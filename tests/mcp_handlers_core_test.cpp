@@ -1109,6 +1109,52 @@ TEST_F(HandlersFixture, GetContextModeWithIdFallsThroughToIdPath) {
     EXPECT_TRUE(json.contains("count"));
 }
 
+// The id path takes the same options as the name path: a mode or a section
+// list adds the rich context, include_call_hierarchy the hierarchy.
+TEST_F(HandlersFixture, GetContextByIdHonoursModeSectionsAndHierarchy) {
+    auto oid = first_object_id(*indexer_, "main");
+    ASSERT_FALSE(oid.empty());
+    nlohmann::json params;
+    params["id"] = oid;
+    // The hierarchy belongs to "relationships": a list without it leaves it out.
+    params["include_sections"] = {"structure", "relationships"};
+    params["include_call_hierarchy"] = true;
+    auto result = handle_get_context(params, *indexer_);
+    ASSERT_FALSE(result.is_error) << result.text;
+    auto json = nlohmann::json::parse(result.text);
+    ASSERT_TRUE(json.contains("context")) << result.text;
+    EXPECT_TRUE(json["context"].contains("structure_context"));
+    EXPECT_FALSE(json["context"].contains("usage_analysis"));
+    EXPECT_TRUE(json.contains("performance"));
+    EXPECT_TRUE(json["contexts"][0].contains("call_tree")) << result.text;
+
+    // Without options the answer stays the compact one.
+    auto bare = nlohmann::json::parse(
+        handle_get_context({{"id", oid}}, *indexer_).text);
+    EXPECT_FALSE(bare.contains("context"));
+    EXPECT_FALSE(bare["contexts"][0].contains("call_tree"));
+}
+
+// Each id costs a call tree, so their number has a limit, and passing it is an
+// error. Without the hierarchy any number of ids is answered.
+TEST_F(HandlersFixture, GetContextLimitsTheIdsOfACallHierarchy) {
+    const auto oid = first_object_id(*indexer_, "main");
+    ASSERT_FALSE(oid.empty());
+    std::string ids = oid;
+    for (int i = 1; i < 100; ++i) ids += "," + oid;
+    nlohmann::json params{{"id", ids}, {"include_call_hierarchy", true}};
+    EXPECT_FALSE(handle_get_context(params, *indexer_).is_error);
+
+    params["id"] = ids + "," + oid;
+    const auto refused = handle_get_context(params, *indexer_);
+    EXPECT_TRUE(refused.is_error);
+    EXPECT_NE(refused.text.find("at most 100 ids"), std::string::npos)
+        << refused.text;
+
+    params.erase("include_call_hierarchy");
+    EXPECT_FALSE(handle_get_context(params, *indexer_).is_error);
+}
+
 // Valid object ID resolves to a full compact context payload.
 TEST_F(HandlersFixture, GetContextByIdFindsSymbol) {
     auto oid = first_object_id(*indexer_, "main");
@@ -1235,85 +1281,48 @@ TEST_F(HandlersFixture, GetContextMultipleIdsMixed) {
 // from a kept one — the real discrimination the handler-level tests below can
 // only assert as key-presence.
 
-// Builds a CodeObjectContext with a sentinel in every one of the six
-// filterable sections.
-CodeObjectContext make_sentinel_context() {
-    CodeObjectContext ctx;
-    ObjectReference ref;
-    ref.object_id.name = "caller";
-    ref.object_id.file_id = 1;
-    ctx.direct_relationships.caller_functions.push_back(ref);
-    VariableInfo var;
-    var.name = "p";
-    ctx.variable_context.parameters.push_back(var);
-    ctx.semantic_context.purpose = "handler";
-    ctx.structure_context.file_path = "svc.go";
-    ctx.usage_analysis.fan_in = 7;
-    ctx.ai_context.natural_language_summary = "summary";
-    return ctx;
+TEST(ParseContextSections, IncludeSelectsOnlyNamedSections) {
+    ContextSections out = ContextSections::all();
+    EXPECT_TRUE(ContextLookupEngine::parse_sections({"usage"}, {}, out).empty());
+    EXPECT_TRUE(out.has(ContextSection::Usage));
+    EXPECT_FALSE(out.has(ContextSection::Relationships));
+    EXPECT_FALSE(out.has(ContextSection::Ai));
 }
 
-// True when to_json emits all six section keys (present, regardless of value).
-bool all_section_keys_present(const CodeObjectContext& ctx) {
-    auto j = ctx.to_json();
-    return j.contains("direct_relationships") &&
-           j.contains("variable_context") && j.contains("semantic_context") &&
-           j.contains("structure_context") && j.contains("usage_analysis") &&
-           j.contains("ai_context");
+TEST(ParseContextSections, ExcludeRemovesFromAll) {
+    ContextSections out = ContextSections::none();
+    EXPECT_TRUE(ContextLookupEngine::parse_sections({}, {"ai"}, out).empty());
+    EXPECT_FALSE(out.has(ContextSection::Ai));
+    EXPECT_TRUE(out.has(ContextSection::Relationships));
+    EXPECT_TRUE(out.has(ContextSection::Usage));
 }
 
-TEST(FilterContextSections, IncludeUsageZeroesOtherFivePresent) {
-    auto ctx = make_sentinel_context();
-    ContextLookupEngine::filter_context_sections(ctx, {"usage"}, {});
-    // usage kept...
-    EXPECT_EQ(ctx.usage_analysis.fan_in, 7);
-    // ...the other five zeroed.
-    EXPECT_TRUE(ctx.direct_relationships.caller_functions.empty());
-    EXPECT_TRUE(ctx.variable_context.parameters.empty());
-    EXPECT_TRUE(ctx.semantic_context.purpose.empty());
-    EXPECT_TRUE(ctx.structure_context.file_path.empty());
-    EXPECT_TRUE(ctx.ai_context.natural_language_summary.empty());
-    // Zeroed sections remain PRESENT keys (discrimination: not absence).
-    EXPECT_TRUE(all_section_keys_present(ctx));
+TEST(ParseContextSections, UnknownNameIsAnErrorNamingValidSections) {
+    ContextSections out = ContextSections::all();
+    auto err = ContextLookupEngine::parse_sections({"usage", "bogus"}, {}, out);
+    EXPECT_NE(err.find("bogus"), std::string::npos) << err;
+    EXPECT_NE(err.find("relationships"), std::string::npos) << err;
+    EXPECT_TRUE(out == ContextSections::all()) << "out must stay unchanged";
 }
 
-TEST(FilterContextSections, ExcludeAiZeroesAiOnly) {
-    auto ctx = make_sentinel_context();
-    ContextLookupEngine::filter_context_sections(ctx, {}, {"ai"});
-    EXPECT_TRUE(ctx.ai_context.natural_language_summary.empty());
-    // Every other section retained.
-    EXPECT_FALSE(ctx.direct_relationships.caller_functions.empty());
-    EXPECT_FALSE(ctx.variable_context.parameters.empty());
-    EXPECT_EQ(ctx.semantic_context.purpose, "handler");
-    EXPECT_EQ(ctx.structure_context.file_path, "svc.go");
-    EXPECT_EQ(ctx.usage_analysis.fan_in, 7);
-    EXPECT_TRUE(all_section_keys_present(ctx));
+// "callers"/"callees" name the call hierarchy of the relationships section and
+// were accepted before unknown names became errors.
+TEST(ParseContextSections, HierarchyNamesStayAccepted) {
+    ContextSections out = ContextSections::all();
+    EXPECT_TRUE(
+        ContextLookupEngine::parse_sections({"callers"}, {}, out).empty());
+    EXPECT_TRUE(out.has(ContextSection::Relationships));
+    EXPECT_FALSE(out.has(ContextSection::Usage));
+    out = ContextSections::none();
+    EXPECT_TRUE(
+        ContextLookupEngine::parse_sections({}, {"callees"}, out).empty());
+    EXPECT_TRUE(out == ContextSections::all());
 }
 
-TEST(FilterContextSections, UnknownTokenSilentlyIgnored) {
-    // Unknown exclude token: nothing is zeroed.
-    auto ctx = make_sentinel_context();
-    ContextLookupEngine::filter_context_sections(ctx, {}, {"bogus"});
-    EXPECT_FALSE(ctx.direct_relationships.caller_functions.empty());
-    EXPECT_EQ(ctx.usage_analysis.fan_in, 7);
-    EXPECT_EQ(ctx.ai_context.natural_language_summary, "summary");
-
-    // Unknown include token alongside a real one: the real token is honored,
-    // the unknown whitelists nothing (Go bug-for-bug: requestedSections holds
-    // it but no section is keyed on it).
-    auto ctx2 = make_sentinel_context();
-    ContextLookupEngine::filter_context_sections(ctx2, {"usage", "bogus"}, {});
-    EXPECT_EQ(ctx2.usage_analysis.fan_in, 7);
-    EXPECT_TRUE(ctx2.semantic_context.purpose.empty());
-    EXPECT_TRUE(ctx2.ai_context.natural_language_summary.empty());
-}
-
-TEST(FilterContextSections, NoSectionsIsNoOp) {
-    auto ctx = make_sentinel_context();
-    ContextLookupEngine::filter_context_sections(ctx, {}, {});
-    EXPECT_FALSE(ctx.direct_relationships.caller_functions.empty());
-    EXPECT_EQ(ctx.usage_analysis.fan_in, 7);
-    EXPECT_EQ(ctx.ai_context.natural_language_summary, "summary");
+TEST(ParseContextSections, NoListsMeansEverySection) {
+    ContextSections out = ContextSections::none();
+    EXPECT_TRUE(ContextLookupEngine::parse_sections({}, {}, out).empty());
+    EXPECT_TRUE(out == ContextSections::all());
 }
 
 // -- get_context section filtering + mode presets (end-to-end) ----------------
@@ -1321,56 +1330,27 @@ TEST(FilterContextSections, NoSectionsIsNoOp) {
 // exclude_sections and the mode presets that funnel through them. Filtered
 // sections stay PRESENT-but-empty in the JSON; keys are never dropped.
 
-// Pins the equal-distribution placeholder that Go's get_context uses for its
-// component_breakdown timing (internal/mcp/handlers.go:2297-2299:
-// perComponentTime := totalTime / componentCount). Deterministic pure-function
-// input, so no wall-clock flakiness. Guards two regressions: (1) changing the
-// component count away from Go's 7, and (2) replacing the truncating integer
-// division with something else. Reverting to real independent per-section
-// timing would make per_component_time_ms meaningless and this test red.
-TEST(ContextComponentTiming, EqualDistributionMatchesGoPlaceholder) {
-    EXPECT_EQ(ContextLookupEngine::kContextComponentCount, 7);
-    // 70 / 7 == 10, exact.
-    EXPECT_EQ(ContextLookupEngine::per_component_time_ms(70), 10);
-    // 14 / 7 == 2, exact.
-    EXPECT_EQ(ContextLookupEngine::per_component_time_ms(14), 2);
-    // 6 / 7 truncates to 0 — matches Go int64/int division.
-    EXPECT_EQ(ContextLookupEngine::per_component_time_ms(6), 0);
-    // Sub-millisecond lookups measure 0ms total -> 0 per component.
-    EXPECT_EQ(ContextLookupEngine::per_component_time_ms(0), 0);
-}
-
-// End-to-end guard for the get_context performance envelope: all seven
-// component_breakdown fields are the equal-distribution placeholder
-// (total_time_ms / 7), matching what the Go reference binary emits. Locks
-// both the exact Go field names and the equal-distribution invariant, so a
-// future "fix" that injects independent per-section timing (diverging from
-// the reference and its parity golden) turns this red.
-TEST_F(HandlersFixture, GetContextPerfBreakdownIsGoEqualDistribution) {
+// component_breakdown is measured per filled section, in microseconds; a
+// section that was not filled has no entry rather than a fabricated 0.
+TEST_F(HandlersFixture, GetContextPerfBreakdownMeasuresFilledSections) {
     nlohmann::json params;
     params["name"] = "main";
-    params["mode"] = "full";
+    params["include_sections"] = {"variables"};
     auto result = handle_get_context(params, *indexer_);
     ASSERT_FALSE(result.is_error) << result.text;
     auto json = nlohmann::json::parse(result.text);
     ASSERT_TRUE(json.contains("performance")) << result.text;
-    const auto& perf = json["performance"];
-    ASSERT_TRUE(perf.contains("total_time_ms"));
-    ASSERT_TRUE(perf.contains("component_breakdown"));
-    const auto& cb = perf["component_breakdown"];
-    const int64_t total = perf["total_time_ms"].get<int64_t>();
-    const int64_t expected = total / 7;  // Go's perComponentTime.
-    // Exactly the seven Go-named fields, every one the placeholder value.
-    for (const char* key :
-         {"basic_info_time", "relationships_time", "variables_time",
-          "semantic_time", "structure_time", "usage_time", "ai_time"}) {
-        ASSERT_TRUE(cb.contains(key)) << key;
-        EXPECT_EQ(cb[key].get<int64_t>(), expected) << key;
-    }
-    EXPECT_EQ(cb.size(), 7u);
+    const auto& cb = json["performance"]["component_breakdown"];
+    EXPECT_TRUE(cb.contains("basic_info_time")) << cb.dump();
+    EXPECT_TRUE(cb.contains("variables_time")) << cb.dump();
+    EXPECT_TRUE(cb["variables_time"].is_number_float()) << cb.dump();
+    EXPECT_FALSE(cb.contains("ai_time")) << cb.dump();
+    EXPECT_FALSE(cb.contains("usage_time")) << cb.dump();
 }
 
-TEST_F(HandlersFixture, GetContextIncludeSectionsKeepsAllSectionKeys) {
+// Only requested sections are emitted. An unrequested section is not
+// computed, so emitting it empty would claim "no callers / no tests" falsely.
+TEST_F(HandlersFixture, GetContextIncludeSectionsEmitsOnlyRequested) {
     nlohmann::json params;
     params["name"] = "main";
     params["include_sections"] = {"usage"};
@@ -1379,15 +1359,15 @@ TEST_F(HandlersFixture, GetContextIncludeSectionsKeepsAllSectionKeys) {
     auto json = nlohmann::json::parse(result.text);
     ASSERT_TRUE(json.contains("context")) << result.text;
     const auto& c = json["context"];
-    // Discrimination: present-with-empty-value, NOT key absence.
+    EXPECT_TRUE(c.contains("usage_analysis"));
     for (const char* key :
          {"direct_relationships", "variable_context", "semantic_context",
-          "structure_context", "usage_analysis", "ai_context"}) {
-        EXPECT_TRUE(c.contains(key)) << key;
+          "structure_context", "ai_context"}) {
+        EXPECT_FALSE(c.contains(key)) << key;
     }
 }
 
-TEST_F(HandlersFixture, GetContextExcludeAiKeepsAiKeyPresent) {
+TEST_F(HandlersFixture, GetContextExcludeAiDropsAiOnly) {
     nlohmann::json params;
     params["name"] = "main";
     params["exclude_sections"] = {"ai"};
@@ -1395,24 +1375,18 @@ TEST_F(HandlersFixture, GetContextExcludeAiKeepsAiKeyPresent) {
     ASSERT_FALSE(result.is_error) << result.text;
     auto json = nlohmann::json::parse(result.text);
     ASSERT_TRUE(json.contains("context")) << result.text;
-    EXPECT_TRUE(json["context"].contains("ai_context"));
+    EXPECT_FALSE(json["context"].contains("ai_context"));
+    EXPECT_TRUE(json["context"].contains("usage_analysis"));
 }
 
-TEST_F(HandlersFixture, GetContextUnknownSectionTokenIgnoredNoError) {
+TEST_F(HandlersFixture, GetContextUnknownSectionTokenIsAnError) {
     nlohmann::json params;
     params["name"] = "main";
     params["include_sections"] = {"totally_bogus"};
     auto result = handle_get_context(params, *indexer_);
-    EXPECT_FALSE(result.is_error) << result.text;
-    auto json = nlohmann::json::parse(result.text);
-    ASSERT_TRUE(json.contains("context")) << result.text;
-    // All six keys still present (bogus whitelisted nothing, but keys are
-    // never omitted).
-    for (const char* key :
-         {"direct_relationships", "variable_context", "semantic_context",
-          "structure_context", "usage_analysis", "ai_context"}) {
-        EXPECT_TRUE(json["context"].contains(key)) << key;
-    }
+    ASSERT_TRUE(result.is_error) << result.text;
+    EXPECT_NE(result.text.find("totally_bogus"), std::string::npos)
+        << result.text;
 }
 
 TEST_F(HandlersFixture, GetContextModeSemanticSelectsSemanticAndAi) {
@@ -1426,11 +1400,11 @@ TEST_F(HandlersFixture, GetContextModeSemanticSelectsSemanticAndAi) {
     const auto& c = json["context"];
     EXPECT_TRUE(c.contains("semantic_context"));
     EXPECT_TRUE(c.contains("ai_context"));
-    // The four non-selected sections remain present-but-empty.
+    // ai reads the other sections, but only the selected ones are emitted.
     for (const char* key :
          {"direct_relationships", "variable_context", "structure_context",
           "usage_analysis"}) {
-        EXPECT_TRUE(c.contains(key)) << key;
+        EXPECT_FALSE(c.contains(key)) << key;
     }
 }
 
@@ -2099,9 +2073,8 @@ TEST_F(HandlersFixture, GetContextAutoSearchReturnsWorkflow) {
 // (`context`) built by the ported ContextLookupEngine, with all six section
 // keys present. This test was updated (not deleted) to pin both halves.
 TEST_F(HandlersFixture, GetContextSectionTokensAccepted) {
-    const char* sections[] = {"variables",    "structure",       "semantic",
-                              "usage",         "ai",              "dependencies",
-                              "file_context",  "quality_metrics"};
+    const char* sections[] = {"variables", "structure", "semantic",
+                              "usage",     "ai",        "relationships"};
     for (const char* s : sections) {
         // id path: section token accepted, never a hard error.
         nlohmann::json params;
@@ -2123,11 +2096,8 @@ TEST_F(HandlersFixture, GetContextSectionTokensAccepted) {
     auto name_json = nlohmann::json::parse(name_result.text);
     ASSERT_TRUE(name_json.contains("context")) << name_result.text;
     EXPECT_EQ(name_json["context"]["object_id"]["name"], "Add");
-    for (const char* key :
-         {"direct_relationships", "variable_context", "semantic_context",
-          "structure_context", "usage_analysis", "ai_context"}) {
-        EXPECT_TRUE(name_json["context"].contains(key)) << key;
-    }
+    EXPECT_TRUE(name_json["context"].contains("structure_context"));
+    EXPECT_FALSE(name_json["context"].contains("usage_analysis"));
 }
 
 // CLX S1 RED->GREEN: a full-mode name lookup returns the ported
@@ -2154,32 +2124,17 @@ TEST_F(HandlersFixture, GetContextFullModeEmitsCodeObjectContext) {
     }
 }
 
-// VERIFY task 01KXE5MM2138EN5P0MKXA1FT2H, edge 1 (RED->GREEN parity fix):
-// An UNRECOGNIZED non-empty mode string (e.g. "bogus") must be treated as
-// "full" and yield the rich context/metadata/performance envelope — NOT fall
-// through to the compact one.
-//
-// Ground truth from the Go reference binary (`lci -r <fixture> mcp`):
-//   get_context {"id":"E","mode":"full"}  -> {success, data:{context, metadata,
-//                                              performance}}   (rich)
-//   get_context {"id":"E","mode":"bogus"} -> IDENTICAL rich envelope
-//   get_context {"id":"E"}                -> {contexts, count} (compact)
-// Go's applyContextLookupMode has `default: args.Mode = "full"`
-// (internal/mcp/handlers.go:2372-2374) and dispatches to the rich mode path
-// whenever Mode != "", so any non-empty mode is rich. The C++ port previously
-// left unknown modes unchanged, so rich_request (gated on mode=="full") went
-// false and the compact envelope shipped — the divergence this test locks.
-TEST_F(HandlersFixture, GetContextUnknownModeTreatedAsFullRichGoParity) {
+// An unknown mode is a caller mistake: it names the valid ones instead of
+// answering as `full`.
+TEST_F(HandlersFixture, GetContextUnknownModeIsAnError) {
     nlohmann::json params;
     params["name"] = "Add";
-    params["mode"] = "bogus";  // unrecognized, non-empty
+    params["mode"] = "bogus";
     auto result = handle_get_context(params, *indexer_);
-    ASSERT_FALSE(result.is_error) << result.text;
-    auto json = nlohmann::json::parse(result.text);
-    // Go normalizes unknown mode -> full -> rich envelope with all three keys.
-    EXPECT_TRUE(json.contains("context")) << result.text;
-    EXPECT_TRUE(json.contains("metadata")) << result.text;
-    EXPECT_TRUE(json.contains("performance")) << result.text;
+    ASSERT_TRUE(result.is_error) << result.text;
+    EXPECT_NE(result.text.find("bogus"), std::string::npos) << result.text;
+    EXPECT_NE(result.text.find("relationships"), std::string::npos)
+        << result.text;
 }
 
 // CHARACTERIZATION (VERIFY task 01KXE5MM2138EN5P0MKXA1FT2H, edge 2):
@@ -2611,7 +2566,6 @@ TEST_F(DirectRelationshipsJsFixture, ImportedModulesEmptyOrphanedImportRef) {
 // comments below for the traps each assertion pins:
 //   trap 4  — class/global var type = real-type field (type_info); local/param
 //             type = symbol-KIND string.
-//   trap 5  — return_values is ALWAYS [] (never populated).
 //   trap 6d — parameter detection is Go's self-referential scope heuristic
 //             (bug-for-bug); on this index it yields no params.
 //   folder-scope trap — every symbol's scope chain carries a `folder` scope
@@ -2686,8 +2640,48 @@ TEST_F(VariableContextFixture, StructLeavesClassVariablesEmptyForGoParity) {
     // A struct is neither a function nor a global holder.
     EXPECT_TRUE(ctx.variable_context.local_variables.empty());
     EXPECT_TRUE(ctx.variable_context.parameters.empty());
-    EXPECT_TRUE(ctx.variable_context.return_values.empty());
     EXPECT_TRUE(ctx.variable_context.global_variables.empty());
+}
+
+// The variables of a constructor are no members, though it opens no scope, and
+// a class inside a function keeps its attributes, though the parser marks
+// everything in that function as local.
+TEST_F(VariableContextFixture, ClassVariablesAreItsMembersOnly) {
+    std::filesystem::create_directories(temp_dir_ / "Gadget");
+    std::ofstream(temp_dir_ / "Gauge.java") << R"(class Gauge {
+    int level;
+
+    Gauge() {
+        int start = 1;
+        level = start;
+    }
+}
+)";
+    std::ofstream(temp_dir_ / "Gadget" / "make.py") << R"(def make():
+    class Gadget:
+        size = 1
+
+        def grow(self):
+            step = 2
+            return step
+
+    return Gadget
+)";
+    indexer_->index_directory(temp_dir_.string());
+
+    ContextLookupEngine engine(*indexer_);
+    const auto members = [&](const std::string& name) {
+        bool ok = false;
+        const auto ctx = engine.get_context(object_id_for(name), ok);
+        EXPECT_TRUE(ok) << name;
+        std::vector<std::string> names;
+        for (const auto& v : ctx.variable_context.class_variables)
+            names.push_back(v.name);
+        return names;
+    };
+    // Both constructor and class are called Gauge; the class comes first.
+    EXPECT_EQ(members("Gauge"), std::vector<std::string>{"level"});
+    EXPECT_EQ(members("Gadget"), std::vector<std::string>{"size"});
 }
 
 // A function object populates local_variables from `var`-declared locals with
@@ -2712,8 +2706,6 @@ TEST_F(VariableContextFixture, FunctionPopulatesLocalsAndPinsParamsReturns) {
     // trap 6d: the self-referential parameter heuristic finds no params on this
     // index (the Go extractor emits no parameter symbols). Pin empty.
     EXPECT_TRUE(ctx.variable_context.parameters.empty());
-    // trap 5: return_values is ALWAYS []. Pin empty.
-    EXPECT_TRUE(ctx.variable_context.return_values.empty());
     // folder-scope trap: package var/const never qualify as global.
     EXPECT_TRUE(ctx.variable_context.global_variables.empty());
     EXPECT_TRUE(ctx.variable_context.used_globals.empty());
@@ -2728,12 +2720,8 @@ TEST_F(VariableContextFixture, FunctionPopulatesLocalsAndPinsParamsReturns) {
 // comments for the traps each assertion pins:
 //   trap 1  — imports sorted deterministically by module_path (Go's getImports
 //             keys an unordered map by module_path).
-//   trap 5  — InterfaceInfo stays a stub (methods=[], is_fully_implemented=
-//             true); ImportInfo.import_name is never set.
-//   trap 6c — interface_implementations/inheritance_chain gate on
-//             SymbolType::Class only, excluding Struct (bug-for-bug parity
-//             with Go's own dispatch gate).
-//   trap 9  — imports (this section) hardcode import_style="default".
+//   imports carry only module_path (see ImportsCarryOnlyModulePath);
+//   interfaces/inheritance are covered by StructureInterfaceTest.
 
 class StructureContextFixture : public ::testing::Test {
   protected:
@@ -2877,38 +2865,77 @@ TEST_F(StructureContextFixture, CompositionPatternSimpleFallback) {
     EXPECT_EQ(ctx.structure_context.composition_pattern, "simple");
 }
 
-// trap 6c: interface_implementations/inheritance_chain gate on Class only.
-// The Go extractor never emits SymbolType::Class for Go source (Go has no
-// classes) and no C++ extractor path currently produces
-// ReferenceType::Inheritance refs at all, so both buckets are empty for
-// every objectID on this corpus — that emptiness is pinned here as the
-// faithfully-ported (if currently unobservable beyond emptiness) behavior.
-// The Struct gate exclusion itself is documented as a TODO at the call site
-// (context_lookup_structure.cpp) rather than silently "fixed".
-TEST_F(StructureContextFixture, StructExcludedFromInterfaceAndInheritanceGates) {
-    ContextLookupEngine engine(*indexer_);
-    bool ok = false;
-    auto ctx = engine.get_context(object_id_for("Widget"), ok);
-    ASSERT_TRUE(ok);
-    EXPECT_TRUE(ctx.structure_context.interface_implementations.empty());
-    EXPECT_TRUE(ctx.structure_context.inheritance_chain.empty());
-}
-
-// trap 5 / trap 9: ImportInfo.import_name is never set; import_style is
-// hardcoded "default" for this section. No Import-type outgoing ref is
-// produced anywhere for Go source in this extractor, so imports is empty on
-// this corpus — pinned rather than fabricated (Karpathy rule 1: no dummy
-// data). Sorting (trap 1) is exercised at the unit level by construction: see
-// get_imports' std::stable_sort by module_path in context_lookup_structure.cpp.
-TEST_F(StructureContextFixture, ImportsEmptyOnGoCorpusNoStubData) {
+// Imports carry only the module path: the old import_name / import_style /
+// is_used fields were constants.
+TEST_F(StructureContextFixture, ImportsCarryOnlyModulePath) {
     ContextLookupEngine engine(*indexer_);
     bool ok = false;
     auto ctx = engine.get_context(object_id_for("Widget"), ok);
     ASSERT_TRUE(ok);
     for (const auto& imp : ctx.structure_context.imports) {
-        EXPECT_TRUE(imp.import_name.empty());
-        EXPECT_EQ(imp.import_style, "default");
+        auto j = imp.to_json();
+        EXPECT_EQ(j.size(), 1u) << j.dump();
+        EXPECT_TRUE(j.contains("module_path")) << j.dump();
     }
+}
+
+// interface_implementations follows the implements clause to the indexed
+// interface, lists its members and the ones the class does not define;
+// inheritance_chain follows the extends clause.
+TEST(StructureInterfaceTest, ImplementsClauseResolvesMembersAndMissing) {
+    auto dir = lci::test::unique_temp_dir("lci_iface_ctx_");
+    std::filesystem::create_directories(dir);
+    // PHP: it emits Implements/Extends refs AND indexes interface method
+    // declarations (TS indexes no interface members; Java emits no
+    // type-relationship refs).
+    std::ofstream(dir / "shapes.php") << R"(<?php
+interface Shape {
+    public function area(): int;
+    public function perimeter(): int;
+}
+
+class Base {
+    public function id(): int { return 1; }
+}
+
+class Square extends Base implements Shape {
+    public function area(): int { return 4; }
+}
+)";
+    Config config;
+    config.project.root = dir.string();
+    MasterIndex indexer(config);
+    indexer.index_directory(dir.string());
+
+    auto snap = indexer.ref_tracker().pin();
+    auto syms = snap->find_symbols_by_name("Square");
+    ASSERT_FALSE(syms.empty());
+    CodeObjectID oid;
+    oid.file_id = syms.front()->symbol.file_id;
+    oid.symbol_id = encode_symbol_id(syms.front()->id);
+    oid.name = "Square";
+    oid.type = syms.front()->symbol.type;
+    ContextLookupEngine engine(indexer);
+    bool ok = false;
+    auto ctx = engine.get_context(oid, ok);
+    ASSERT_TRUE(ok);
+
+    const auto& ifaces = ctx.structure_context.interface_implementations;
+    ASSERT_EQ(ifaces.size(), 1u);
+    EXPECT_EQ(ifaces[0].interface_id.name, "Shape");
+    ASSERT_TRUE(ifaces[0].resolved);
+    EXPECT_EQ(ifaces[0].methods,
+              (std::vector<std::string>{"area", "perimeter"}));
+    EXPECT_EQ(ifaces[0].missing_methods,
+              (std::vector<std::string>{"perimeter"}));
+    EXPECT_FALSE(ifaces[0].to_json()["is_fully_implemented"].get<bool>());
+
+    const auto& chain = ctx.structure_context.inheritance_chain;
+    ASSERT_EQ(chain.size(), 1u);
+    EXPECT_EQ(chain[0].object_id.name, "Base");
+
+    std::error_code ec;
+    std::filesystem::remove_all(dir, ec);
 }
 
 // =============================================================================
@@ -2927,8 +2954,6 @@ TEST_F(StructureContextFixture, ImportsEmptyOnGoCorpusNoStubData) {
 //     strength 1.0, direction "bidirectional" (no GraphPropagator wired —
 //     it is an OPTIONAL collaborator and this fixture pins its absence).
 //   - criticality_analysis: the "critical" label maps to is_critical=true.
-//   - purpose heuristic: RequestHandler (name contains "handler",
-//     case-insensitively) -> "API handler", confidence 0.9.
 class SemanticContextFixture : public ::testing::Test {
   protected:
     void SetUp() override {
@@ -3004,10 +3029,8 @@ TEST_F(SemanticContextFixture, EntryPointDependenciesFindsMainViaBFS) {
     EXPECT_TRUE(found_main);
 }
 
-// trap 6b: bug-for-bug — the service matcher reports servicePatterns[0]'s
-// operation ("api_call") for every hit, never "database"/"query" even though
-// the callee is literally named "query".
-TEST_F(SemanticContextFixture, ServiceDependenciesReportsFirstPatternOperation) {
+// operation_type names the keyword that matched the callee ("query").
+TEST_F(SemanticContextFixture, ServiceDependenciesReportMatchedKeyword) {
     ContextLookupEngine engine(*indexer_);
     engine.set_semantic_annotator(annotator_.get());
     bool ok = false;
@@ -3020,9 +3043,8 @@ TEST_F(SemanticContextFixture, ServiceDependenciesReportsFirstPatternOperation) 
     for (const auto& svc : services) {
         if (svc.service_name != "query") continue;
         found_query = true;
-        EXPECT_EQ(svc.operation_type, "api_call");  // trap 6b, not "query"
+        EXPECT_EQ(svc.operation_type, "query");
         EXPECT_EQ(svc.dependency_type, "direct");
-        EXPECT_DOUBLE_EQ(svc.confidence, 0.6);
     }
     EXPECT_TRUE(found_query);
 }
@@ -3056,46 +3078,26 @@ TEST_F(SemanticContextFixture, CriticalLabelMarksCriticalityAnalysis) {
     EXPECT_TRUE(ctx.semantic_context.criticality_analysis.is_critical);
 }
 
-TEST_F(SemanticContextFixture, HandlerNamePurposeHeuristic) {
+// purpose/confidence were a name-substring guess with fixed confidences;
+// the section no longer carries them.
+TEST_F(SemanticContextFixture, SemanticSectionCarriesNoNameGuessedPurpose) {
     ContextLookupEngine engine(*indexer_);
     engine.set_semantic_annotator(annotator_.get());
     bool ok = false;
     auto ctx = engine.get_context(object_id_for("RequestHandler"), ok);
     ASSERT_TRUE(ok);
 
-    EXPECT_EQ(ctx.semantic_context.purpose, "API handler");
-    EXPECT_DOUBLE_EQ(ctx.semantic_context.confidence, 0.9);
+    auto j = ctx.semantic_context.to_json();
+    EXPECT_FALSE(j.contains("purpose")) << j.dump();
+    EXPECT_FALSE(j.contains("confidence")) << j.dump();
 }
 
 // =============================================================================
-// CLX S6 — UsageAnalysis (fill_usage_analysis) port parity
+// UsageAnalysis (fill_usage_analysis)
 // =============================================================================
-// Fixture: Target(x int) branches on `if x > 0` (cyclomatic complexity 2 on
-// this extractor) and calls helperA/helperB (fan_out=2). Three callers
-// (callerOne/Two/Three) invoke Target — real callers, visible in
-// direct_relationships.caller_functions — but fan_in is pinned to 0.
-//
-// Trap 10 empirical finding (MANDATORY per task spec, verified BEFORE writing
-// any C++ code): the actual Go binary at /home/beagle/work/core/lci/lci was
-// driven over stdio MCP JSON-RPC (initialize -> tools/call "search" ->
-// tools/call "get_context" mode=full) against a hand-built Go fixture with a
-// `target` function having 3 real callers (callerOne/Two/Three) and 2 real
-// callees (helperA/helperB). Go's own get_context response showed
-// caller_functions correctly populated with all 3 callers (confidence 0.95
-// each) YET usage_analysis.fan_in was 0 and usage_analysis.call_frequency was
-// 0, while fan_out was correctly 2. Root cause read from
-// internal/core/context_lookup_usage.go: calculateFanIn/calculateCallFrequency
-// both route through the LEGACY `cle.symbolIndex.FindReferences` +
-// `findContainingFunction` path (the same tree-sitter-AST-based helper the S3
-// port map already identified as dead under the index-driven live path — see
-// context_lookup_relationships.cpp's file-level comment), which does not
-// populate under this build and yields zero every time. fan_out, by contrast,
-// routes through `getCalledFunctions` (the index-driven live path, already
-// ported in S3), and is correctly non-zero. This port pins fan_in and
-// call_frequency to 0 as constant stubs (same treatment as trap 5's
-// test_coverage/requires_tests) rather than computing them from the call
-// graph, matching OBSERVED Go behavior rather than a plausible-looking
-// derivation from caller_functions.size().
+// Fixture: Target(x int) branches on `if x > 0` and calls helperA/helperB
+// (fan_out=2). Three distinct callers invoke Target; callerThree calls it
+// twice, so fan_in (distinct callers) is 3 and call_frequency (call sites) 4.
 class UsageAnalysisFixture : public ::testing::Test {
   protected:
     void SetUp() override {
@@ -3115,7 +3117,7 @@ func helperB(x int) int { return x - 1 }
 
 func callerOne() int { return Target(1) }
 func callerTwo() int { return Target(2) }
-func callerThree() int { return Target(3) }
+func callerThree() int { return Target(3) + Target(4) }
 )";
         Config config;
         config.project.root = temp_dir_.string();
@@ -3147,10 +3149,9 @@ func callerThree() int { return Target(3) }
     std::unique_ptr<MasterIndex> indexer_;
 };
 
-// trap 10: fan_in stays 0 despite 3 real callers visible in caller_functions
-// (see file-level comment for the empirical Go-binary trace). fan_out is the
-// real, correctly-derived call-graph count (helperA + helperB).
-TEST_F(UsageAnalysisFixture, FanOutCountsCalleesFanInPinnedZeroPerTrap10) {
+// fan_in counts distinct callers and call_frequency counts call sites, both
+// read from the same incoming Call edges caller_functions lists.
+TEST_F(UsageAnalysisFixture, FanInCountsCallersCallFrequencyCountsSites) {
     ContextLookupEngine engine(*indexer_);
     bool ok = false;
     auto ctx = engine.get_context(object_id_for("Target"), ok);
@@ -3159,8 +3160,8 @@ TEST_F(UsageAnalysisFixture, FanOutCountsCalleesFanInPinnedZeroPerTrap10) {
     ASSERT_EQ(ctx.direct_relationships.caller_functions.size(), 3u)
         << "fixture sanity: Target should have 3 real callers";
     EXPECT_EQ(ctx.usage_analysis.fan_out, 2);
-    EXPECT_EQ(ctx.usage_analysis.fan_in, 0);
-    EXPECT_EQ(ctx.usage_analysis.call_frequency, 0);
+    EXPECT_EQ(ctx.usage_analysis.fan_in, 3);
+    EXPECT_EQ(ctx.usage_analysis.call_frequency, 4);
 }
 
 // complexity_metrics mirror EnhancedSymbol fields directly (cyclomatic =
@@ -3181,7 +3182,8 @@ TEST_F(UsageAnalysisFixture, ComplexityMetricsMirrorSymbolFields) {
 
     const auto& metrics = ctx.usage_analysis.complexity_metrics;
     EXPECT_EQ(metrics.cyclomatic_complexity, target_sym->complexity);
-    EXPECT_EQ(metrics.cognitive_complexity, target_sym->complexity);
+    // Target is one top-level `if`: cognitive 1, nesting 1.
+    EXPECT_EQ(metrics.cognitive_complexity, 1);
     EXPECT_EQ(metrics.line_count,
              target_sym->symbol.end_line > target_sym->symbol.line
                  ? target_sym->symbol.end_line - target_sym->symbol.line
@@ -3192,9 +3194,7 @@ TEST_F(UsageAnalysisFixture, ComplexityMetricsMirrorSymbolFields) {
     // "(" present -> 1 param) is the path actually exercised here for
     // Target(x int) — a single, unnamed-comma parameter.
     EXPECT_EQ(metrics.parameter_count, 1);
-    EXPECT_EQ(metrics.nesting_depth, target_sym->complexity > 1
-                                         ? target_sym->complexity / 2
-                                         : 0);
+    EXPECT_EQ(metrics.nesting_depth, 1);
 }
 
 // change_impact: low risk (fan_in=0, fan_out=2, both <=3); dependent_components
@@ -3212,17 +3212,83 @@ TEST_F(UsageAnalysisFixture, ChangeImpactLowRiskAndDependentComponentsFromCaller
     EXPECT_EQ(impact.dependent_components[0], temp_dir_.filename().string());
 }
 
-// trap 5: requires_tests is always true; test_coverage is always
-// false/empty — both Go stub values, pinned as constants, not computed.
-TEST_F(UsageAnalysisFixture, RequiresTestsAlwaysTrueTestCoverageAlwaysEmpty) {
-    ContextLookupEngine engine(*indexer_);
-    bool ok = false;
-    auto ctx = engine.get_context(object_id_for("Target"), ok);
-    ASSERT_TRUE(ok);
+// test_coverage comes from references the index holds: a symbol is covered
+// when a file the path classifier tags `test` references it, and the
+// enclosing test functions are listed. Name conventions play no part.
+class TestCoverageFixture : public ::testing::Test {
+  protected:
+    void SetUp() override {
+        temp_dir_ = lci::test::unique_temp_dir("lci_testcov_test_");
+        std::filesystem::create_directories(temp_dir_);
+        std::ofstream(temp_dir_ / "calc.go") << R"(package calc
 
-    EXPECT_TRUE(ctx.usage_analysis.change_impact.requires_tests);
-    EXPECT_FALSE(ctx.usage_analysis.test_coverage.has_tests);
-    EXPECT_TRUE(ctx.usage_analysis.test_coverage.test_file_paths.empty());
+func Sum(a, b int) int { return a + b }
+
+func Untested() int { return Sum(1, 1) }
+)";
+        std::ofstream(temp_dir_ / "calc_test.go") << R"(package calc
+
+import "testing"
+
+func checkSum(t *testing.T) {
+	if Sum(1, 2) != 3 {
+		t.Fatal("sum")
+	}
+}
+)";
+        Config config;
+        config.project.root = temp_dir_.string();
+        indexer_ = std::make_unique<MasterIndex>(config);
+        indexer_->index_directory(temp_dir_.string());
+    }
+
+    void TearDown() override {
+        indexer_.reset();
+        std::error_code ec;
+        std::filesystem::remove_all(temp_dir_, ec);
+    }
+
+    CodeObjectContext context_for(const std::string& name) {
+        auto snap = indexer_->ref_tracker().pin();
+        auto syms = snap->find_symbols_by_name(name);
+        EXPECT_FALSE(syms.empty()) << "no symbol named " << name;
+        CodeObjectID oid;
+        if (!syms.empty()) {
+            oid.file_id = syms.front()->symbol.file_id;
+            oid.symbol_id = encode_symbol_id(syms.front()->id);
+            oid.name = name;
+            oid.type = syms.front()->symbol.type;
+        }
+        ContextLookupEngine engine(*indexer_);
+        bool ok = false;
+        auto ctx = engine.get_context(oid, ok);
+        EXPECT_TRUE(ok);
+        return ctx;
+    }
+
+    std::filesystem::path temp_dir_;
+    std::unique_ptr<MasterIndex> indexer_;
+};
+
+// The test helper is not named Test*: coverage follows the reference.
+TEST_F(TestCoverageFixture, ReferenceFromTestFileMarksCoverage) {
+    auto ctx = context_for("Sum");
+    const auto& cov = ctx.usage_analysis.test_coverage;
+    EXPECT_TRUE(cov.has_tests);
+    ASSERT_EQ(cov.test_file_paths.size(), 1u);
+    EXPECT_EQ(cov.test_file_paths[0], "calc_test.go");
+    ASSERT_EQ(cov.test_functions.size(), 1u);
+    EXPECT_EQ(cov.test_functions[0].object_id.name, "checkSum");
+}
+
+// A production caller (Untested -> Sum) is not test coverage, and a symbol
+// nothing in a test file references has none.
+TEST_F(TestCoverageFixture, NoTestFileReferenceMeansNoCoverage) {
+    auto ctx = context_for("Untested");
+    const auto& cov = ctx.usage_analysis.test_coverage;
+    EXPECT_FALSE(cov.has_tests);
+    EXPECT_TRUE(cov.test_file_paths.empty());
+    EXPECT_TRUE(cov.test_functions.empty());
 }
 
 // =============================================================================
@@ -3241,6 +3307,7 @@ class AiContextFixture : public ::testing::Test {
         std::filesystem::create_directories(temp_dir_);
         std::ostringstream src;
         src << "package sample\n\nfunc Simple(x int) int {\n\treturn x\n}\n\n"
+               "func Many(a, b, c, d, e, f, g int) int {\n\treturn a\n}\n\n"
                "func ComplexOp(a int) int {\n\tx := 0\n";
         for (int i = 1; i <= 18; ++i) {
             src << "\tif a > " << i << " {\n\t\tx++\n\t}\n";
@@ -3329,29 +3396,19 @@ TEST_F(AiContextFixture, HighCyclomaticComplexitySmellDetected) {
     EXPECT_TRUE(found);
 }
 
-// best_practices is never empty once ai text is included (Go always appends
-// two baseline naming/self-documentation practices unconditionally).
-TEST_F(AiContextFixture, BestPracticesNonEmpty) {
+// More than five parameters is its own smell.
+TEST_F(AiContextFixture, LongParameterListSmellDetected) {
     ContextLookupEngine engine(*indexer_);
     engine.set_include_ai_text(true);
     bool ok = false;
-    auto ctx = engine.get_context(object_id_for("Simple"), ok);
+    auto ctx = engine.get_context(object_id_for("Many"), ok);
     ASSERT_TRUE(ok);
-
-    EXPECT_FALSE(ctx.ai_context.best_practices.empty());
-}
-
-// similar_objects is capped at <=5 (trap 5: Go's finder chain is a stub that
-// always yields empty, so this is trivially satisfied — asserted anyway as
-// the acceptance-criteria cap).
-TEST_F(AiContextFixture, SimilarObjectsCappedAtFive) {
-    ContextLookupEngine engine(*indexer_);
-    engine.set_include_ai_text(true);
-    bool ok = false;
-    auto ctx = engine.get_context(object_id_for("ComplexOp"), ok);
-    ASSERT_TRUE(ok);
-
-    EXPECT_LE(ctx.ai_context.similar_objects.size(), 5u);
+    ASSERT_EQ(ctx.usage_analysis.complexity_metrics.parameter_count, 7);
+    bool found = false;
+    for (const auto& smell : ctx.ai_context.code_smells) {
+        if (smell.type == "long-parameter-list") found = true;
+    }
+    EXPECT_TRUE(found);
 }
 
 // include_ai_text=false gates the WHOLE section, per task spec — every field
@@ -3365,16 +3422,12 @@ TEST_F(AiContextFixture, IncludeAiTextFalseSkipsWholeSection) {
 
     EXPECT_TRUE(ctx.ai_context.natural_language_summary.empty());
     EXPECT_TRUE(ctx.ai_context.code_smells.empty());
-    EXPECT_TRUE(ctx.ai_context.best_practices.empty());
     EXPECT_TRUE(ctx.ai_context.refactoring_suggestions.empty());
-    EXPECT_TRUE(ctx.ai_context.similar_objects.empty());
 }
 
-// Trap 6a (Go ordering bug, ported bug-for-bug): generateRefactoringSuggestions
-// reads AIContext.CodeSmells BEFORE detectCodeSmells populates it, so the
-// smell-driven suggestion line ("Address <type>: <description>") never
-// fires even when code_smells ends up non-empty.
-TEST_F(AiContextFixture, RefactoringSuggestionsNeverReflectSameRequestSmells) {
+// Smells are detected before the suggestions, so each high/critical smell of
+// this request yields an "Address <type>: ..." suggestion.
+TEST_F(AiContextFixture, RefactoringSuggestionsAddressSameRequestSmells) {
     ContextLookupEngine engine(*indexer_);
     engine.set_include_ai_text(true);
     bool ok = false;
@@ -3382,12 +3435,14 @@ TEST_F(AiContextFixture, RefactoringSuggestionsNeverReflectSameRequestSmells) {
     ASSERT_TRUE(ok);
 
     ASSERT_FALSE(ctx.ai_context.code_smells.empty());
+    bool addressed = false;
     for (const auto& suggestion : ctx.ai_context.refactoring_suggestions) {
-        EXPECT_EQ(suggestion.find("Address "), std::string::npos)
-            << "trap 6a: suggestions must not reflect this request's own "
-               "code_smells (Go reads them before detection runs): "
-            << suggestion;
+        if (suggestion.rfind("Address high-cyclomatic-complexity", 0) == 0) {
+            addressed = true;
+        }
     }
+    EXPECT_TRUE(addressed) << "the high-cyclomatic-complexity smell of this "
+                              "request must be addressed";
 }
 
 // End-to-end through the MCP handler: mode=semantic selects
@@ -3404,7 +3459,8 @@ TEST_F(AiContextFixture, HandlerModeSemanticPopulatesAiSection) {
     EXPECT_NE(ai["natural_language_summary"].get<std::string>().find("ComplexOp"),
              std::string::npos);
     EXPECT_FALSE(ai["code_smells"].empty());
-    EXPECT_FALSE(ai["best_practices"].empty());
+    EXPECT_FALSE(ai.contains("best_practices"))
+        << "best_practices was per-symbol-type boilerplate, not analysis";
 }
 
 // The rich (mode/sections) get_context path wraps the context in a
@@ -3428,11 +3484,13 @@ TEST_F(AiContextFixture, HandlerRichRequestCarriesPerformanceMetadataEnvelope) {
     EXPECT_TRUE(json["performance"].contains("total_time_ms"));
     ASSERT_TRUE(json["performance"].contains("component_breakdown"));
     const auto& breakdown = json["performance"]["component_breakdown"];
-    for (const char* key : {"basic_info_time", "relationships_time",
-                            "variables_time", "semantic_time",
+    // mode=semantic selects semantic+ai; ai's inputs are filled (and timed)
+    // too, variables is not.
+    for (const char* key : {"basic_info_time", "relationships_time", "semantic_time",
                             "structure_time", "usage_time", "ai_time"}) {
         EXPECT_TRUE(breakdown.contains(key)) << key;
     }
+    EXPECT_FALSE(breakdown.contains("variables_time"));
 }
 
 // =============================================================================
@@ -3651,6 +3709,70 @@ TEST(SearchRegexFallbackDedupe, SameLineSurfacesOnce) {
         }
     }
     EXPECT_EQ(line3_hits, 1) << result.text;
+    std::error_code ec;
+    std::filesystem::remove_all(dir, ec);
+}
+
+// Tests written in the same file as the code (Rust #[cfg(test)]) count as test
+// coverage: no path rule can see them.
+TEST(TestCoverageTest, InlineTestModuleCounts) {
+    auto dir = lci::test::unique_temp_dir("lci_inline_tests_");
+    std::filesystem::create_directories(dir);
+    std::ofstream(dir / "lib.rs") << R"(pub fn subject() -> i32 { 1 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn checks_subject() {
+        subject();
+    }
+}
+)";
+    Config config;
+    config.project.root = dir.string();
+    MasterIndex indexer(config);
+    indexer.index_directory(dir.string());
+
+    auto snap = indexer.ref_tracker().pin();
+    auto syms = snap->find_symbols_by_name("subject");
+    ASSERT_FALSE(syms.empty());
+    auto tests = find_test_references(*snap, indexer, syms.front()->id);
+    EXPECT_EQ(tests.symbols.size(), 1u);
+    EXPECT_EQ(tests.files.size(), 1u);
+
+    std::error_code ec;
+    std::filesystem::remove_all(dir, ec);
+}
+
+// The call tree follows the call that was resolved, not the first symbol that
+// has the callee's name.
+TEST(GetContextCallTreeTest, FollowsTheResolvedCallee) {
+    auto dir = lci::test::unique_temp_dir("lci_calltree_");
+    std::filesystem::create_directories(dir / "a");
+    std::filesystem::create_directories(dir / "b");
+    std::ofstream(dir / "a" / "a.go")
+        << "package a\n\nfunc leafA() {}\n\nfunc helper() { leafA() }\n";
+    std::ofstream(dir / "b" / "b.go")
+        << "package b\n\nfunc leafB() {}\n\nfunc helper() { leafB() }\n\n"
+           "func rootB() { helper() }\n";
+    Config config;
+    config.project.root = dir.string();
+    MasterIndex indexer(config);
+    indexer.index_directory(dir.string());
+
+    auto result = handle_get_context({{"name", "rootB"},
+                                      {"include_call_hierarchy", true},
+                                      {"max_depth", 2}},
+                                     indexer);
+    ASSERT_FALSE(result.is_error) << result.text;
+    auto json = nlohmann::json::parse(result.text);
+    const auto& helper = json["contexts"][0]["call_tree"]["children"][0];
+    ASSERT_EQ(helper["root"], "helper") << result.text;
+    ASSERT_EQ(helper["children"].size(), 1u) << result.text;
+    EXPECT_EQ(helper["children"][0]["root"], "leafB") << result.text;
+
     std::error_code ec;
     std::filesystem::remove_all(dir, ec);
 }

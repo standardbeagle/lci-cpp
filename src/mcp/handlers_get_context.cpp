@@ -13,6 +13,7 @@
 
 #include <absl/container/flat_hash_map.h>
 #include <absl/container/flat_hash_set.h>
+#include <absl/container/inlined_vector.h>
 #include <nlohmann/json-schema.hpp>
 #include <rapidfuzz/distance/Levenshtein.hpp>
 #include <re2/re2.h>
@@ -95,16 +96,16 @@ std::vector<std::string> extract_oid_prefix(std::string_view s) {
     return out;
 }
 
-/// Mode presets (Go applyContextLookupMode, handlers.go:2327). Mutates params
-/// in place. Unrecognized non-empty modes normalize to "full" (Go's
-/// `default:` case); an empty mode is left untouched (compact id path).
+/// The names `mode` takes; an empty mode is no mode.
+constexpr std::string_view kContextModes[] = {
+    "full", "quick", "relationships", "semantic", "usage", "variables"};
 
 }  // namespace
 
-void apply_context_lookup_mode(nlohmann::json& params) {
-    if (!params.is_object()) return;
+std::string apply_context_lookup_mode(nlohmann::json& params) {
+    if (!params.is_object()) return {};
     std::string mode = params.value("mode", "");
-    if (mode.empty()) return;  // No mode → no preset.
+    if (mode.empty()) return {};  // No mode → no preset.
     auto set_if_unset = [&](const char* key, auto val) {
         if (!params.contains(key)) params[key] = val;
     };
@@ -137,15 +138,16 @@ void apply_context_lookup_mode(nlohmann::json& params) {
             params["include_sections"] = {"variables"};
         }
     } else {
-        // Unrecognized non-empty mode → "full" (Go applyContextLookupMode
-        // `default: args.Mode = "full"`, handlers.go:2372-2374). Go dispatches
-        // any Mode != "" to the rich mode path, so an unknown mode yields the
-        // rich context/metadata/performance envelope, not the compact one.
-        // Mirror the default's SHALLOW normalization only: set mode=full so
-        // rich_request fires downstream; do NOT apply the "full" branch's
-        // max_depth/include_ai_text presets (Go's default case doesn't either).
-        params["mode"] = "full";
+        std::string error = "unknown mode '" + mode + "'; valid modes:";
+        const char* separator = " ";
+        for (const std::string_view name : kContextModes) {
+            error += separator;
+            error += name;
+            separator = ", ";
+        }
+        return error;
     }
+    return {};
 }
 
 /// Returns true if `section` is allowed by include/exclude_sections (if set).
@@ -204,6 +206,151 @@ nlohmann::json autosearch_workflow_hint(const std::string& symbol,
     return data;
 }
 
+
+/// Call tree nodes one answer holds at most, over all its symbols.
+constexpr int kMaxCallTreeNodes = 10000;
+/// Ids one request may ask the call hierarchy of.
+constexpr size_t kMaxHierarchyIds = 100;
+
+// Adds the call hierarchy of `sym` to its context entry: caller and callee
+// names, the lines that hold its name, and the callee tree to `max_depth`
+// levels. `node_budget` is what the trees of one request may still hold
+// together; a tree cut short by it says so in `call_tree_truncated`.
+void attach_call_hierarchy(nlohmann::json& ctx, const EnhancedSymbol& sym,
+                           ElementLevels& levels,
+                           const ReferenceTracker::Snapshot& snap,
+                           int max_depth, int& node_budget) {
+    // `callers` above is the INTEGER count and must stay an integer across
+    // every mode (MCP-4). The name list is a distinct field so the two never
+    // collide.
+    levels.caller_names(ctx, sym, "caller_names");
+    levels.callee_names(ctx, sym);
+    // A call whose receiver type is unknown has no caller name here: the
+    // lines that hold the name say how much there is.
+    levels.lines_with_name(ctx, sym);
+
+    // Recursive call tree to `max_depth` levels. Cycle detection via visited
+    // set keyed on SymbolID. A node's children are what its own calls resolve
+    // to; a call that resolves to nothing is a leaf under its name.
+    bool truncated = false;
+    const auto take_node = [&] {
+        if (node_budget <= 0) {
+            truncated = true;
+            return false;
+        }
+        --node_budget;
+        return true;
+    };
+    std::function<nlohmann::json(const EnhancedSymbol*, int,
+                                 absl::flat_hash_set<uint64_t>&)>
+        build_tree;
+    build_tree = [&](const EnhancedSymbol* node, int depth,
+                     absl::flat_hash_set<uint64_t>& visited)
+        -> nlohmann::json {
+        nlohmann::json t;
+        if (node == nullptr) return t;
+        t["root"] = std::string(node->symbol.name);
+        nlohmann::json kids = nlohmann::json::array();
+        if (depth <= 0) {
+            t["children"] = std::move(kids);
+            return t;
+        }
+        const auto calls = snap.get_symbol_references(node->id, "outgoing");
+        for (const auto& callee : snap.get_callee_names(node->id)) {
+            absl::InlinedVector<SymbolID, 1> targets;
+            for (const auto& call : calls) {
+                if (call.type == ReferenceType::Call &&
+                    call.target_symbol != 0 &&
+                    call.referenced_name == callee &&
+                    std::find(targets.begin(), targets.end(),
+                              call.target_symbol) == targets.end()) {
+                    targets.push_back(call.target_symbol);
+                }
+            }
+            if (targets.empty()) {
+                if (!take_node()) break;
+                kids.push_back(
+                    {{"root", callee}, {"children", nlohmann::json::array()}});
+                continue;
+            }
+            for (const SymbolID target : targets) {
+                const auto child = snap.get_enhanced_symbol(target);
+                if (child == nullptr) continue;
+                if (!take_node()) break;
+                if (!visited.insert(static_cast<uint64_t>(target)).second) {
+                    kids.push_back({{"root", callee},
+                                    {"children", nlohmann::json::array()},
+                                    {"cycle", true}});
+                    continue;
+                }
+                kids.push_back(build_tree(child.get(), depth - 1, visited));
+            }
+        }
+        t["children"] = std::move(kids);
+        return t;
+    };
+    absl::flat_hash_set<uint64_t> visited;
+    visited.insert(static_cast<uint64_t>(sym.id));
+    // max_depth counts callee levels below the root, so the root's own call
+    // gets the whole budget.
+    ctx["call_tree"] = build_tree(&sym, max_depth, visited);
+    if (truncated) ctx["call_tree_truncated"] = true;
+}
+
+// A mode or section request gets, for its first target, the rich
+// CodeObjectContext of the ContextLookupEngine as `context`, with `metadata`
+// and `performance` beside it. A bare lookup keeps the compact envelope only.
+void attach_rich_context(
+    nlohmann::json& response, const EnhancedSymbol& target,
+    const nlohmann::json& p, ContextSections sections,
+    const std::shared_ptr<const ReferenceTracker::Snapshot>& snap,
+    MasterIndex& indexer, GraphPropagator* propagator,
+    SemanticAnnotator* sem_annotator) {
+    const auto non_empty = [&](const char* key) {
+        return p.contains(key) && p[key].is_array() && !p[key].empty();
+    };
+    if (p.value("mode", "") != "full" && !non_empty("include_sections") &&
+        !non_empty("exclude_sections")) {
+        return;
+    }
+    ContextLookupEngine engine(indexer);
+    engine.set_include_ai_text(p.value("include_ai_text", true));
+    // Without these, propagation_labels/criticality/annotator fields are
+    // always empty although McpRuntime seeds and runs a propagator at warmup.
+    if (propagator) engine.set_graph_propagator(propagator);
+    if (sem_annotator) engine.set_semantic_annotator(sem_annotator);
+    if (p.contains("confidence_threshold")) {
+        engine.set_confidence_threshold(
+            p["confidence_threshold"].get<double>());
+    }
+    CodeObjectID oid;
+    oid.file_id = target.symbol.file_id;
+    oid.symbol_id = encode_symbol_id(target.id);
+    oid.name = std::string(target.symbol.name);
+    oid.type = target.symbol.type;
+    bool ok = false;
+    const auto start = std::chrono::steady_clock::now();
+    const CodeObjectContext context =
+        engine.get_context(oid, ok, snap, sections);
+    const auto elapsed_ms =
+        std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::steady_clock::now() - start)
+            .count();
+    response["context"] = context.to_json();
+
+    const auto stats = indexer.get_stats();
+    response["metadata"] = {
+        {"processed_files", stats.total_files},
+        {"index_size", stats.total_symbols},
+        {"server_version", std::string(kVersion)},
+    };
+    // component_breakdown: measured time of each filled section
+    // (steady_clock around each fill in the engine).
+    response["performance"] = {
+        {"total_time_ms", elapsed_ms},
+        {"component_breakdown", context.timings.to_json()},
+    };
+}
 
 }  // namespace
 
@@ -282,11 +429,14 @@ nlohmann::json build_object_context(const EnhancedSymbol& sym,
     return ctx;
 }
 
-// Resolves a single comma-separated object ID into `contexts`, or records a
-// descriptive entry in `errors` — Go's buildObjectContextCompactWithError
-// never silently drops an unresolvable id (internal/mcp/handlers.go).
+// Resolves a single comma-separated object ID into `contexts` and `targets`,
+// or records a descriptive entry in `errors`: an unresolvable id is never
+// dropped.
 void resolve_object_id(std::string_view id, MasterIndex& indexer,
+                       const ReferenceTracker::Snapshot& snap,
                        nlohmann::json& contexts, nlohmann::json& errors,
+                       std::vector<ReferenceTracker::Snapshot::SymbolHandle>&
+                           targets,
                        const SideEffectAnalyzer* analyzer) {
     auto decoded = decode_symbol_id(id);
     if (!decoded.has_value()) {
@@ -294,10 +444,7 @@ void resolve_object_id(std::string_view id, MasterIndex& indexer,
                           {"error", "invalid object ID: " + std::string(id)}});
         return;
     }
-    // Pin the snapshot so the EnhancedSymbol* stays valid through the ctx
-    // build below (attach_purity dereferences *sym) across a concurrent reindex.
-    auto rt_snap = indexer.ref_tracker().pin();
-    auto sym = rt_snap->get_enhanced_symbol(*decoded);
+    auto sym = snap.get_enhanced_symbol(*decoded);
     if (sym == nullptr) {
         errors.push_back(
             {{"object_id", std::string(id)},
@@ -306,11 +453,11 @@ void resolve_object_id(std::string_view id, MasterIndex& indexer,
         return;
     }
 
-    nlohmann::json ctx =
-        build_object_context(*sym, indexer, *rt_snap, analyzer);
+    nlohmann::json ctx = build_object_context(*sym, indexer, snap, analyzer);
     // As the caller spelled it.
     ctx["object_id"] = std::string(id);
     contexts.push_back(std::move(ctx));
+    targets.push_back(std::move(sym));
 }
 
 ToolResult handle_get_context(const nlohmann::json& params,
@@ -354,7 +501,9 @@ ToolResult handle_get_context(const nlohmann::json& params,
 
     // Apply mode-specific defaults (depth, sections, etc.) before reading
     // params downstream. mode="full" sets max_depth=5 when unset.
-    apply_context_lookup_mode(p);
+    if (std::string error = apply_context_lookup_mode(p); !error.empty()) {
+        return make_error_response("get_context", error);
+    }
 
     // Go validateGetContextParams (internal/mcp/handlers.go): exactly one of
     // 'id' or 'name' must be supplied. Fail fast — no silent empty result.
@@ -384,43 +533,41 @@ ToolResult handle_get_context(const nlohmann::json& params,
         }
     }
 
-    // Section filtering. Go accepts include_sections in both paths and never
-    // errors on them (handlers.go: the compact path ignores sections it can't
-    // render — the MCP ObjectContext has no variables/structure/etc. field —
-    // and the mode path filters a rich context). C++ honors the sections it
-    // can compute (relationships/callers/callees via section_allowed below)
-    // and ignores the rest, matching Go's lenient acceptance rather than
-    // fail-fasting where Go succeeds. Sections backed by the unported
-    // ContextLookupEngine (structure/variables/semantic/usage/ai) simply add
-    // no fields to the compact output.
+    // Section selection: include_sections / exclude_sections (mode presets
+    // write include_sections). An unknown section name is a caller mistake
+    // and fails fast with the valid names.
+    ContextSections sections = ContextSections::all();
+    {
+        auto read_names = [](const nlohmann::json* list) {
+            std::vector<std::string> names;
+            if (list != nullptr && list->is_array()) {
+                for (const auto& v : *list) {
+                    if (v.is_string()) names.push_back(v.get<std::string>());
+                }
+            }
+            return names;
+        };
+        std::string err = ContextLookupEngine::parse_sections(
+            read_names(p.contains("include_sections") ? &p["include_sections"]
+                                                      : nullptr),
+            read_names(p.contains("exclude_sections") ? &p["exclude_sections"]
+                                                      : nullptr),
+            sections);
+        if (!err.empty()) return make_error_response("get_context", err);
+    }
 
-    // name path: minimal port of Go's handleGetObjectContextWithMode.
-    // Full ContextLookupEngine (6261 LOC across 8 files in internal/core/
-    // context_lookup_*.go) covers structure / semantic / variables /
-    // usage / ai sections. We implement the subset MCP callers actually
-    // exercise on the standard chi/fastapi/pocketbase tests: name →
-    // EnhancedSymbol resolution + optional call hierarchy. Other sections
-    // remain unported and absent from the response (omitempty-style).
-    //
-    // Runs for ANY name lookup, not only when `mode` is set: a bare
-    // {"name": X} previously fell through to the id path and returned
-    // {contexts:[],count:0} — get_context-by-name silently empty unless the
-    // caller happened to also pass mode=. mode still tunes depth/sections via
-    // apply_context_lookup_mode above; absence of mode just uses the defaults.
+    const bool include_call_hierarchy =
+        p.value("include_call_hierarchy", false);
+    const int max_depth = std::clamp(p.value("max_depth", 1), 1, 10);
+    int call_tree_nodes = kMaxCallTreeNodes;
+    const bool want_relationships =
+        section_allowed(p, "relationships") || section_allowed(p, "callers");
+
+    // A name resolves to every symbol that has it, with or without `mode`.
     if (has_name) {
-        bool include_call_hierarchy =
-            p.value("include_call_hierarchy", false);
-        int max_depth = p.value("max_depth", 1);
-        if (max_depth < 1) max_depth = 1;
-        if (max_depth > 10) max_depth = 10;
-        const bool want_relationships =
-            section_allowed(p, "relationships") || section_allowed(p, "callers");
-
         nlohmann::json contexts = nlohmann::json::array();
-        // Pin the snapshot for the whole match loop + recursive build_tree:
-        // find_symbols_by_name returns const EnhancedSymbol* into the snapshot,
-        // and those pointers are dereferenced throughout (including the nested
-        // lambda's sub_matches), so the pin must outlive every use.
+        // One pin for the whole request: the symbol handles below, the call
+        // hierarchy and the rich context read the same generation.
         auto rt_snap = indexer.ref_tracker().pin();
         auto matches = rt_snap->find_symbols_by_name(name);
         contexts.get_ref<nlohmann::json::array_t&>().reserve(matches.size());
@@ -432,68 +579,8 @@ ToolResult handle_get_context(const nlohmann::json& params,
                 build_object_context(*sym, indexer, *rt_snap, analyzer);
 
             if (include_call_hierarchy && want_relationships) {
-                // `callers` above is the INTEGER count and must stay an
-                // integer across every mode (MCP-4). The name list is a
-                // distinct field so the two never collide.
-                levels.caller_names(ctx, *sym, "caller_names");
-                levels.callee_names(ctx, *sym);
-                // A call whose receiver type is unknown has no caller name
-                // here: the lines that hold the name say how much there is.
-                levels.lines_with_name(ctx, *sym);
-
-                // Recursive call tree to `max_depth` levels.
-                // Cycle detection via visited set keyed on SymbolID. We chase
-                // callees by NAME (ReferenceTracker exposes name-based call
-                // edges, not edge-IDs) — multiple symbols of the same name
-                // expand under each name node, mirroring Go's BuildCallGraph
-                // ambiguity when symbol names collide.
-                std::function<nlohmann::json(const EnhancedSymbol*, int,
-                                             absl::flat_hash_set<uint64_t>&)>
-                    build_tree;
-                build_tree = [&](const EnhancedSymbol* node, int depth,
-                                 absl::flat_hash_set<uint64_t>& visited)
-                    -> nlohmann::json {
-                    nlohmann::json t;
-                    if (node == nullptr) return t;
-                    t["root"] = std::string(node->symbol.name);
-                    nlohmann::json kids = nlohmann::json::array();
-                    if (depth <= 0) {
-                        t["children"] = std::move(kids);
-                        return t;
-                    }
-                    for (const auto& cn : rt_snap->get_callee_names(node->id)) {
-                        // Each callee NAME may resolve to multiple symbols;
-                        // we only recurse into the first to bound fan-out, but
-                        // emit a leaf entry for the name regardless.
-                        auto sub_matches = rt_snap->find_symbols_by_name(cn);
-                        if (sub_matches.empty()) {
-                            kids.push_back({{"root", cn},
-                                            {"children",
-                                             nlohmann::json::array()}});
-                            continue;
-                        }
-                        const auto& child = sub_matches.front();
-                        if (child == nullptr) continue;
-                        uint64_t key =
-                            static_cast<uint64_t>(child->id);
-                        if (!visited.insert(key).second) {
-                            kids.push_back({{"root", cn},
-                                            {"children",
-                                             nlohmann::json::array()},
-                                            {"cycle", true}});
-                            continue;
-                        }
-                        kids.push_back(
-                            build_tree(child.get(), depth - 1, visited));
-                    }
-                    t["children"] = std::move(kids);
-                    return t;
-                };
-                absl::flat_hash_set<uint64_t> visited;
-                visited.insert(static_cast<uint64_t>(sym->id));
-                // max_depth counts callee levels below the root, so the
-                // root's own call gets the whole budget.
-                ctx["call_tree"] = build_tree(sym.get(), max_depth, visited);
+                attach_call_hierarchy(ctx, *sym, levels, *rt_snap, max_depth,
+                                      call_tree_nodes);
             }
 
             contexts.push_back(std::move(ctx));
@@ -503,117 +590,11 @@ ToolResult handle_get_context(const nlohmann::json& params,
         response["count"] = static_cast<int>(contexts.size());
         response["contexts"] = std::move(contexts);
 
-        // Full/section requests get the rich CodeObjectContext from the ported
-        // ContextLookupEngine (S1 skeleton: object_id/signature/location +
-        // diagnostics + all six section keys present-but-empty). A bare
-        // {"name": X} without mode/sections keeps the compact envelope only, so
-        // existing callers are unaffected.
-        const bool rich_request =
-            p.value("mode", "") == "full" ||
-            (p.contains("include_sections") &&
-             p["include_sections"].is_array() &&
-             !p["include_sections"].empty()) ||
-            (p.contains("exclude_sections") &&
-             p["exclude_sections"].is_array() &&
-             !p["exclude_sections"].empty());
-        if (rich_request) {
-            const EnhancedSymbol* target = nullptr;
-            for (const auto& sym : matches) {
-                if (sym != nullptr) {
-                    target = sym.get();
-                    break;
-                }
-            }
-            if (target != nullptr) {
-                ContextLookupEngine engine(indexer);
-                engine.set_max_context_depth(max_depth);
-                engine.set_include_ai_text(p.value("include_ai_text", true));
-                // Finding 2: without this, propagation_labels/criticality/
-                // annotator fields are always empty in production even
-                // though McpRuntime seeds and runs a propagator at warmup.
-                if (propagator) engine.set_graph_propagator(propagator);
-                if (sem_annotator)
-                    engine.set_semantic_annotator(sem_annotator);
-                if (p.contains("confidence_threshold")) {
-                    engine.set_confidence_threshold(
-                        p["confidence_threshold"].get<double>());
-                }
-                CodeObjectID oid;
-                oid.file_id = target->symbol.file_id;
-                oid.symbol_id = encode_symbol_id(target->id);
-                oid.name = std::string(target->symbol.name);
-                oid.type = target->symbol.type;
-                bool ok = false;
-                auto lookup_start = std::chrono::steady_clock::now();
-                CodeObjectContext obj_ctx = engine.get_context(oid, ok);
-                auto lookup_elapsed_ms =
-                    std::chrono::duration_cast<std::chrono::milliseconds>(
-                        std::chrono::steady_clock::now() - lookup_start)
-                        .count();
-                // Honor include_sections / exclude_sections (mode presets
-                // funnel through include_sections too): zero the filtered-out
-                // sections. Filtered sections stay present-but-empty in the
-                // JSON — keys are never dropped. Go parity:
-                // Server.filterContextSections.
-                std::vector<std::string> include_sections, exclude_sections;
-                if (p.contains("include_sections") &&
-                    p["include_sections"].is_array()) {
-                    for (const auto& v : p["include_sections"]) {
-                        if (v.is_string()) {
-                            include_sections.push_back(v.get<std::string>());
-                        }
-                    }
-                }
-                if (p.contains("exclude_sections") &&
-                    p["exclude_sections"].is_array()) {
-                    for (const auto& v : p["exclude_sections"]) {
-                        if (v.is_string()) {
-                            exclude_sections.push_back(v.get<std::string>());
-                        }
-                    }
-                }
-                ContextLookupEngine::filter_context_sections(
-                    obj_ctx, include_sections, exclude_sections);
-                response["context"] = obj_ctx.to_json();
-
-                // Performance/metadata envelope — C++ port of Go's
-                // handleGetObjectContextWithMode result wrapping
-                // (createContextMetadata + a per-component timing
-                // breakdown). Reuses existing indexer stats + kVersion
-                // rather than Go's elaborate memory/index-health probes
-                // (rung 4: only what get_context's own scope needs);
-                // total_time_ms/component timings are non-deterministic
-                // wall-clock and belong under a golden's timed/ignore tiers.
-                auto stats = indexer.get_stats();
-                response["metadata"] = {
-                    {"processed_files", stats.total_files},
-                    {"index_size", stats.total_symbols},
-                    {"server_version", std::string(kVersion)},
-                };
-                // component_breakdown is an equal-distribution PLACEHOLDER,
-                // bug-for-bug with Go's handleGetObjectContextWithMode
-                // (internal/mcp/handlers.go:2297-2299) — the reference divides
-                // the single wall-clock total by the component count and emits
-                // that same value for all seven fields; it does NO real
-                // per-section measurement. per_component_time_ms centralizes
-                // and documents that fabrication (reference-port rule 5) so it
-                // is a recorded divergence-from-correct, not stray synthesized
-                // data. Do not replace with independent timing without an
-                // upstream Go change — it would break the parity golden.
-                auto per_component =
-                    ContextLookupEngine::per_component_time_ms(
-                        lookup_elapsed_ms);
-                response["performance"] = {
-                    {"total_time_ms", lookup_elapsed_ms},
-                    {"component_breakdown",
-                     {{"basic_info_time", per_component},
-                      {"relationships_time", per_component},
-                      {"variables_time", per_component},
-                      {"semantic_time", per_component},
-                      {"structure_time", per_component},
-                      {"usage_time", per_component},
-                      {"ai_time", per_component}}},
-                };
+        for (const auto& sym : matches) {
+            if (sym != nullptr) {
+                attach_rich_context(response, *sym, p, sections, rt_snap,
+                                    indexer, propagator, sem_annotator);
+                break;
             }
         }
         // Empty lookup fails loud (Karpathy #6): hint + fuzzy near-miss
@@ -629,13 +610,12 @@ ToolResult handle_get_context(const nlohmann::json& params,
         return make_json_response(response);
     }
 
-    // No-mode path: Go builds its objectIDs list solely from args.ID
-    // (comma-separated). args.Name passes Go's validateGetContextParams
-    // but is never resolved here — Go's id-only no-mode contract yields
-    // {contexts:[],count:0} for name-only invocations. Mirror that
-    // exactly per Karpathy rule 1 (Go is the bar).
+    // Id path: the ids are comma-separated; every option applies as it does
+    // to a name.
     nlohmann::json contexts = nlohmann::json::array();
     nlohmann::json errors = nlohmann::json::array();
+    auto rt_snap = indexer.ref_tracker().pin();
+    std::vector<ReferenceTracker::Snapshot::SymbolHandle> targets;
     std::string_view remaining = object_id;
     while (!remaining.empty()) {
         auto comma = remaining.find(',');
@@ -651,7 +631,22 @@ ToolResult handle_get_context(const nlohmann::json& params,
         while (!id.empty() && std::isspace(static_cast<unsigned char>(id.back())))
             id.remove_suffix(1);
         if (id.empty()) continue;
-        resolve_object_id(id, indexer, contexts, errors, analyzer);
+        resolve_object_id(id, indexer, *rt_snap, contexts, errors, targets,
+                          analyzer);
+    }
+    if (include_call_hierarchy && want_relationships) {
+        if (targets.size() > kMaxHierarchyIds) {
+            return make_error_response(
+                "get_context",
+                "include_call_hierarchy takes at most " +
+                    std::to_string(kMaxHierarchyIds) + " ids, got " +
+                    std::to_string(targets.size()));
+        }
+        ElementLevels levels(indexer, *rt_snap);
+        for (size_t i = 0; i < targets.size(); ++i) {
+            attach_call_hierarchy(contexts[i], *targets[i], levels, *rt_snap,
+                                  max_depth, call_tree_nodes);
+        }
     }
 
     nlohmann::json response;
@@ -660,6 +655,10 @@ ToolResult handle_get_context(const nlohmann::json& params,
     // Go reports per-id lookup failures in a `errors` array — never dropped.
     if (!errors.empty()) {
         response["errors"] = std::move(errors);
+    }
+    if (!targets.empty()) {
+        attach_rich_context(response, *targets.front(), p, sections, rt_snap,
+                            indexer, propagator, sem_annotator);
     }
     return make_json_response(response);
 }

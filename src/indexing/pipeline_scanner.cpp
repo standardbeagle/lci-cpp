@@ -66,7 +66,12 @@ FileScanner::FileScanner(const Config& config)
     }
 
     if (config.index.respect_gitignore) {
-        gitignore_parser_.load_gitignore(config.project.root);
+        // The same rule the scan prunes by, so an excluded tree
+        // (node_modules that no .gitignore names) is not walked here either.
+        gitignore_parser_.load_gitignore(
+            config.project.root, [this](std::string_view rel_dir) {
+                return directory_pruned(rel_dir);
+            });
     }
 }
 
@@ -103,6 +108,7 @@ ScanResult FileScanner::scan(bool apply_budget) const {
     std::filesystem::path root(config_.project.root);
 
     // A root that is missing is one that cannot be read, not an empty one.
+    result.gitignore_dirs_walked = gitignore_parser_.dirs_walked();
     walk_directory(root, "", visited_inodes, result);
     sort_by_path(result.left_out);
     spend_budget(result, apply_budget);
@@ -199,6 +205,7 @@ void FileScanner::walk_directory(
     if (dir_id != 0 && !visited_inodes.insert(dir_id).second) {
         return;  // Already visited this directory (symlink cycle)
     }
+    ++out.dirs_walked;
 
     std::error_code ec;
     const auto unreadable = [&out](const std::filesystem::path& path) {

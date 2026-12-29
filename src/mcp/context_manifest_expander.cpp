@@ -1,5 +1,7 @@
 #include <lci/mcp/context_manifest_expander.h>
 
+#include <lci/core/context_lookup.h>
+
 #include <algorithm>
 #include <cstdio>
 #include <filesystem>
@@ -621,7 +623,7 @@ ExpansionEngine::ExpansionResult ExpansionEngine::apply_expansions(
         } else if (dtype == "tests") {
             expanded = expand_tests(ref, project_root, format, tally);
         } else if (dtype == "doc") {
-            extract_documentation(hydrated);
+            extract_documentation(ref, hydrated, project_root);
             continue;
         } else if (dtype == "signature") {
             extract_signature_only(hydrated);
@@ -1041,49 +1043,40 @@ std::vector<HydratedRef> ExpansionEngine::expand_tests(
     ExpansionTally& tally) {
     if (ref.symbol.empty()) return {};
 
-    auto& tracker = index_.ref_tracker();
-    auto rt_snap = tracker.pin();
-
-    // Strategy 1: find Test{SymbolName}
-    std::string test_name = "Test" + ref.symbol;
-    auto test_symbols = rt_snap->find_symbols_by_name(test_name);
-
-    std::vector<SymbolID> test_ids;
-    for (const auto& ts : test_symbols) {
-        auto path = get_file_path(ts->symbol.file_id);
-        if (path.find("_test.") != std::string::npos ||
-            path.find("_test/") != std::string::npos ||
-            path.find("test_") != std::string::npos) {
-            test_ids.push_back(ts->id);
-        }
-    }
-
-    // Strategy 2: find callers that are test functions
+    // The symbols in test-attributed files that reference the target — the
+    // same definition get_context's test_coverage reads.
     auto rs = resolve_start(resolve_path(ref.file, project_root), ref.symbol);
-    if (rs.status == RefResolution::Resolved) {
-        auto sym = rt_snap->get_enhanced_symbol(rs.id);
-        if (sym) {
-            auto caller_ids = tracker.get_caller_symbols(sym->id);
-            for (auto cid : caller_ids) {
-                auto caller = rt_snap->get_enhanced_symbol(cid);
-                if (!caller) continue;
-                if (caller->symbol.name.substr(0, 4) != "Test") continue;
-                auto path = get_file_path(caller->symbol.file_id);
-                if (path.find("_test.") != std::string::npos ||
-                    path.find("test_") != std::string::npos) {
-                    test_ids.push_back(cid);
-                }
-            }
-        }
-    }
-
-    return hydrate_symbol_ids(*this, test_ids, project_root, format, tally);
+    if (rs.status != RefResolution::Resolved) return {};
+    auto rt_snap = index_.ref_tracker().pin();
+    TestReferences tests = find_test_references(*rt_snap, index_, rs.id);
+    return hydrate_symbol_ids(*this, tests.symbols, project_root, format,
+                              tally);
 }
 
-void ExpansionEngine::extract_documentation(HydratedRef& ref) {
+void ExpansionEngine::extract_documentation(const ContextRef& ref,
+                                            HydratedRef& hydrated,
+                                            const std::string& project_root) {
+    // A symbol's documentation is what the parser attached to it, in the
+    // language's own form (comment block, docstring). Without any, the source
+    // is cleared: the whole body is no documentation.
+    if (!ref.symbol.empty()) {
+        std::string doc;
+        const auto rs =
+            resolve_start(resolve_path(ref.file, project_root), ref.symbol);
+        if (rs.status == RefResolution::Resolved) {
+            auto snap = index_.ref_tracker().pin();
+            if (auto sym = snap->get_enhanced_symbol(rs.id)) {
+                doc = sym->doc_comment;
+            }
+        }
+        hydrated.source = std::move(doc);
+        return;
+    }
+
+    // A line range names no symbol: take the comment lines it starts with.
     std::string result;
     size_t pos = 0;
-    auto& src = ref.source;
+    auto& src = hydrated.source;
 
     while (pos < src.size()) {
         auto nl = src.find('\n', pos);
@@ -1108,7 +1101,7 @@ void ExpansionEngine::extract_documentation(HydratedRef& ref) {
     }
 
     if (!result.empty()) {
-        ref.source = std::move(result);
+        hydrated.source = std::move(result);
     }
 }
 

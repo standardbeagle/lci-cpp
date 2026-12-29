@@ -230,26 +230,34 @@ hierarchy and purity. `id` and `name` are mutually exclusive.
 | `id` | string | (empty) | Comma-separated object IDs. Aliases: `symbol_id`, `object_id`, `object_ids`, `oid`. Accepts `oid=VE,tG` form. |
 | `name` | string | (empty) | Symbol name (enables name path + call hierarchy). Works with or without `mode`; `mode` only tunes depth/sections. |
 | `mode` | string | (empty) | `full` (depth 5, ai text), `quick` (depth 2, sections relationships+structure), `relationships`, `semantic`, `usage`, `variables`. |
-| `include_call_hierarchy` | boolean | false | Adds `caller_names[]`/`callees[]`/`call_tree` (name path only); integer `callers` is unaffected. |
+| `include_call_hierarchy` | boolean | false | Adds `caller_names[]`/`callees[]`/`call_tree`; integer `callers` is unaffected. |
 | `max_depth` | int | 1 (or mode preset) | Call-tree depth, clamped [1, 10]. |
-| `include_sections` / `exclude_sections` | array | — | Whitelist/blacklist of `relationships`, `variables`, `semantic`, `structure`, `usage`, `ai`. |
+| `include_sections` / `exclude_sections` | array | — | Whitelist/blacklist of `relationships`, `variables`, `semantic`, `structure`, `usage`, `ai`; `callers`/`callees` also name the call hierarchy (relationships). The rich `context` holds only the requested sections. |
 | `include_ai_text` | boolean | true (`quick`: false) | Fill the `ai` section's prose fields. |
 | `confidence_threshold` | number | 0.3 | Drop relationship references scored below it. A value outside [0, 1] is an error. |
 | `symbol` + `path` | string | (empty) | Auto-search path: if both set with no `id`, returns a workflow hint, not context. |
 
-**Output** (id path): `{count, contexts[], errors[]}`. Each context:
+**Output**: `{count, contexts[], errors[]}` (`errors[]` on the id path only). Each context:
 `file_path`, `line`, `object_id`, `symbol_name`, `symbol_type`, `is_exported`,
 `signature` (if any), `definition`, `context[]`, `callers` (integer
 incoming-reference count excluding the definition's own self-reference,
 omitted at zero; always an integer, never an array), and `purity`
 {`is_pure`, `purity_score`, `unknown_calls[]`, `confidence`, `local_effects[]`,
-`transitive_effects[]`, `reasons[]`} for functions/methods. Name+mode path
-adds `caller_names[]`, `callees[]`, `call_tree` (cycle-marked) and
-`lines_with_name` (indexed lines holding the name, also those of a call whose
-receiver type is unknown and that has no entry in `caller_names`); the
-hierarchy lists are separate keys so `callers` keeps one type in every mode.
+`transitive_effects[]`, `reasons[]`} for functions/methods.
+`include_call_hierarchy` adds `caller_names[]`, `callees[]`, `call_tree`
+(cycle-marked) and `lines_with_name` (indexed lines holding the name, also
+those of a call whose receiver type is unknown and that has no entry in
+`caller_names`); the trees of one answer hold at most 10000 nodes together, and
+one cut short has `call_tree_truncated`: true; the hierarchy lists are separate keys so `callers` keeps one
+type in every mode. `id` and `name` take the same options; the rich `context`
+is of the first symbol they resolve to.
 
-**Errors**: neither `id` nor `name`; both `id` and `name`; per-id resolution
+A rich (mode/section) request adds `context`, `metadata` and `performance`
+{`total_time_ms`, `component_breakdown`: measured milliseconds for each section
+filled, including those filled because a requested one reads them}.
+
+**Errors**: neither `id` nor `name`; both `id` and `name`; an unknown `mode` or
+section name; `include_call_hierarchy` with more than 100 ids; per-id resolution
 errors collected in `errors[]`; index unavailable.
 
 ---
@@ -290,7 +298,9 @@ Expansion directives in `x`: `callers[:N]`, `callees[:N]`, `implementations`,
 `interface`, `siblings`, `tests`, `doc`, `signature` — applied within the
 remaining token budget. Unknown directives are skipped. On every load, bounded
 or not, a directive's depth is clamped to 5 and one load expands at most 512
-targets; either clamp sets `stats.traversal_truncated` and adds a warning. A
+targets; either clamp sets `stats.traversal_truncated` and adds a warning.
+`tests` adds the test code that references the symbol. `doc` replaces a
+symbol's source with its comment or docstring, empty when it has none. A
 bounded load (`max_tokens` > 0) also refuses more than 128 input refs.
 
 **Errors**: empty `refs`; no `to_file`/`to_string`; no `from_file`/`from_string`;
@@ -536,13 +546,28 @@ Index status + health.
 | `include_components` | boolean | false | Force `component_health` in summary. |
 
 - **summary** → core metrics: `file_count`, `symbol_count`, `reference_count`,
-  `total_size_bytes`, `index_time_ms`, plus `timestamp`, `server_ready`,
-  `status` (`ready`/`indexing`), `progress` (when indexing).
+  `total_size_bytes`, `index_time_ms`, plus `timestamp`, `server_ready` (a
+  whole index is published), `status` (`ready`/`indexing`), `progress` (when
+  indexing) and `watcher` `{enabled, pending_events}` (only while the server
+  watches the root; `pending_events` counts changes not yet taken into a
+  batch).
 - **detailed** / **health** → adds `component_health`
   (`symbol_index_ready`, `trigram_index_ready`, `ref_tracker_ready`,
-  `call_graph_populated`, `file_content_store_ready`, `reference_stats`) +
-  `warnings[]`; **detailed** also adds `memory_usage`.
-- **progress** → summary with an inline `progress` object during indexing.
+  `call_graph_populated`, `file_content_store_ready`,
+  `trigram_filtered_files`, `content_store_files`, `reference_stats`) +
+  `warnings[]`; **detailed** also adds `memory_usage`. The index publishes in
+  one commit, so the `*_ready` flags change together.
+- **progress** → summary with the `progress` object, also when idle:
+  `is_indexing`, `phase` (`scanning`/`indexing`/`merging`/`idle`),
+  `total_files`, `files_scanned`, `files_processed`, `elapsed_ms`,
+  `overall_progress` (percent of files parsed; absent while the total is not
+  known).
+- `memory_usage` → `rss_bytes` of the process, `rss_anon_bytes` (Linux), and
+  `index` bytes by component: `postings_bytes`, `references_bytes`,
+  `symbols_bytes`, `trigram_bloom_bytes`, `content_store_bytes`,
+  `total_bytes` (`index_size_bytes` of `/stats`).
+
+**Errors**: unknown mode.
 
 **Not applicable**: index unavailable. `include_watch_mode` is not a
 parameter; passing it is an unknown-parameter error.
@@ -693,11 +718,11 @@ session-startup workhorse.
 | `threshold` | number | 0.9 | `analysis=clones`: structural similarity threshold, 0-1. |
 | `target` | string | (empty) | `analysis=annotate`: which annotation dimension — `all`, `entry`, `domain`, `hotpath`, `deadcode`. |
 | `flow` | boolean | false | `analysis=deadcode`: emit the `@lci:` annotation worklist (elements needing a used/dead decision) instead of the candidate lists. |
-| `scope` | string | `staged` | For `git_analyze`: `staged`, `wip`, `commit`, `range`. |
-| `base_ref` / `target_ref` | string | (empty) | For `git_analyze` range. |
-| `time_window` | string | `30d` | For `git_hotspots`: `7d`/`30d`/`90d`/`1y`. |
+| `scope` | string | `staged` (`impact`: `wip`) | For `git_analyze` and `analysis=impact`: `staged`, `wip`, `commit`, `range`. |
+| `base_ref` / `target_ref` | string | (empty) | For `scope=commit` (`base_ref` only) and `scope=range` (`base_ref` required, `target_ref` defaults to `HEAD`). Refused with `staged` and `wip`. |
+| `time_window` | string | `30d` | For `git_hotspots`: `7d`/`30d`/`90d`/`1y` (also `week`, `month`, `quarter`, `year`, `365d`). Anything else is an error. |
 | `file_pattern` | string | (empty) | For `git_hotspots`: glob filter. |
-| `max_results` | integer | per section (20-50) | Integer 1-10000; anything else is an error, not a clamp. Caps each listed section. |
+| `max_results` | integer | per list | Integer 1-10000; anything else is an error, not a clamp. At most this many rows in every result list of every mode. Omitted, each list keeps its own default length. A list the analysis itself bounds (smells, vocabulary, the findings and hotspots of the git modes) can only get shorter. |
 
 `code_insight` takes no language filter: a `languages` argument is refused as an unknown parameter.
 
@@ -764,7 +789,7 @@ project root and runs `git::Analyzer`. Emits the canonical report shape
 | Param | Type | Default | Description |
 |-------|------|---------|-------------|
 | `scope` | string | `staged` | `staged`, `wip` (all uncommitted), `commit`, `range`. |
-| `base_ref` | string | (empty) | Base ref for `commit`/`range` (e.g. `HEAD~1`, `main`). |
+| `base_ref` | string | (empty) | Base ref for `commit`/`range` (e.g. `HEAD~1`, `main`). Required for `range`; refused with `staged` and `wip`. |
 | `target_ref` | string | (empty) | Target ref for `range` (defaults to HEAD). |
 | `focus` | array | `duplicates`, `naming`, `metrics` | These three, or `words`: the changed names against the project's dictionary, with the findings of [`dict`](#dict). |
 | `similarity_threshold` | number | 0.8 | Duplicate-detection threshold (0–1). |
@@ -838,4 +863,4 @@ File paths are normalized relative to the project root.
 instead of an error (the HTTP `/git-analyze` endpoint answers the same shape
 with status 200).
 
-**Errors**: invalid `scope`; `git analyze failed`.
+**Errors**: a value the request cannot honour (unknown `scope` or `focus`, `similarity_threshold` outside 0–1, `max_findings` below 1, a ref on a scope that takes none, `range` without `base_ref`), with the accepted set in the message; `git analyze failed`. `code_insight`, `/git-analyze` and `lci git-analyze` refuse the same values.

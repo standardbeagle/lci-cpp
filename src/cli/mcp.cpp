@@ -371,6 +371,9 @@ int run_mcp(const GlobalFlags& flags, const McpOptions& options) {
     // Register with the per-user fleet so `lci servers` / `lci shutdown
     // --all` see MCP-hosted servers too, not only CLI-launched ones.
     index_server.enable_instance_registry(instance_registry_dir());
+    runtime.watch_status = [&index_server] {
+        return index_server.watch_status();
+    };
 
     // Start MCP server with the live in-process index instead of the
     // stub-only registry so parity and stdio users hit the real handlers.

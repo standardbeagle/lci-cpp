@@ -19,6 +19,7 @@
 
 #include <lci/core/callers_report.h>
 #include <lci/core/element_levels.h>
+#include <lci/git/request.h>
 #include <lci/indexing/pipeline_scanner.h>
 #include <lci/semantic/fuzzy_matcher.h>
 #include <nlohmann/json.hpp>
@@ -43,15 +44,17 @@ int run_git_analyze(const GlobalFlags& flags, const std::string& scope,
                     const std::string& base_ref, const std::string& target_ref,
                     const std::vector<std::string>& focus, double threshold,
                     int max_findings, bool json_output) {
-    if (scope != "staged" && scope != "wip" && scope != "commit" &&
-        scope != "range") {
-        std::cerr << "Error: invalid scope: " << scope
-                  << " (must be staged, wip, commit, or range)\n";
-        return 1;
-    }
-
-    if (scope == "range" && base_ref.empty()) {
-        std::cerr << "Error: --base is required for range scope\n";
+    // Refused here, before a server is started for a request it would refuse.
+    nlohmann::json request = {{"scope", scope},
+                              {"base_ref", base_ref},
+                              {"target_ref", target_ref},
+                              {"similarity_threshold", threshold},
+                              {"max_findings", max_findings}};
+    if (!focus.empty()) request["focus"] = focus;
+    git::AnalysisParams parsed;
+    if (std::string error;
+        !git::parse_analysis_request(request, parsed, error)) {
+        std::cerr << "Error: " << error << "\n";
         return 1;
     }
 
@@ -97,6 +100,12 @@ int run_git_analyze(const GlobalFlags& flags, const std::string& scope,
     if (json_output) {
         std::cout << report.dump(2) << "\n";
         return 0;
+    }
+    // Without a repository there is no report to print, only a reason.
+    if (!result->value("available", true)) {
+        std::cerr << "Error: " << result->value("reason", "git unavailable")
+                  << "\n";
+        return 1;
     }
 
     // Text output matching Go implementation

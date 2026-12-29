@@ -6,22 +6,10 @@
 // dead under the index-driven path and are intentionally NOT ported (see the
 // CLX port map, comment 01KXCYNRCFJECKP5EVTZ9A75B7).
 //
-// Traps preserved bug-for-bug:
-//   trap 1  — Go's getImports keys a map by module_path (unordered
-//             iteration); the C++ port sorts the imports bucket
-//             deterministically by module_path so goldens compare set-wise.
-//   trap 5  — InterfaceInfo.methods stays [] and is_fully_implemented stays
-//             true (Go hardcodes both — "would need deeper analysis").
-//             ImportInfo.import_name is never set (Go's getImports never
-//             populates ImportName either).
-//   trap 6c — getInterfaceImplementations/getInheritanceChain gate on
-//             SymbolType::Class ONLY (context_lookup_structure.go:151,195),
-//             excluding Struct — same shape of divergence as the S4
-//             class-variables dispatch gate. TODO below marks the bug.
-//   trap 9  — imports (this section) hardcode import_style="default"
-//             (context_lookup_structure.go:97); the relationships section's
-//             imported_modules uses "direct" — an intentional Go
-//             inconsistency, preserved here rather than unified.
+// interface_implementations reads the class's Implements references and,
+// when the interface resolves, compares member names; inheritance_chain reads
+// its Extends references (both emitted by the type-relationship extractors).
+// The imports bucket is sorted by module_path.
 
 #include <lci/core/context_lookup.h>
 
@@ -33,6 +21,7 @@
 #include <absl/container/flat_hash_map.h>
 
 #include <lci/core/reference_tracker.h>
+#include <lci/idcodec.h>
 #include <lci/indexing/master_index.h>
 #include <lci/reference.h>
 #include <lci/search/search_engine.h>
@@ -84,9 +73,7 @@ std::string extract_module_from_path(const std::string& file_path) {
 
 // -- getImports (context_lookup_structure.go:75) -----------------------------
 // Scans every enhanced symbol in the file for Import-type outgoing refs,
-// dedup'd by module_path (Go's map key). is_used is always true (an Import
-// ref existing IS the usage signal); import_style is hardcoded "default"
-// (trap 9); import_name is never set (trap 5).
+// dedup'd and sorted by module_path.
 std::vector<ImportInfo> get_imports(const Snapshot& snap,
                                     const CodeObjectID& oid) {
     absl::flat_hash_map<std::string, ImportInfo> by_module;
@@ -97,8 +84,6 @@ std::vector<ImportInfo> get_imports(const Snapshot& snap,
             if (by_module.contains(ref.referenced_name)) continue;
             ImportInfo info;
             info.module_path = ref.referenced_name;
-            info.import_style = "default";
-            info.is_used = true;
             by_module.emplace(ref.referenced_name, std::move(info));
         }
     }
@@ -141,55 +126,111 @@ std::vector<ExportInfo> get_exports(const Snapshot& snap,
 // `objectID.Type != types.SymbolTypeClass` (line 151); Struct objects never
 // reach this getter even though structs can implement interfaces in several
 // target languages.
+bool is_type_like(SymbolType type) {
+    return type == SymbolType::Class || type == SymbolType::Struct ||
+           type == SymbolType::Interface;
+}
+
+// Names of the callable members declared inside `owner`'s line range in its
+// own file — methods, functions and (interface) property signatures.
+std::vector<std::string> member_names(const Snapshot& snap,
+                                      const EnhancedSymbol& owner) {
+    std::vector<std::string> names;
+    for (const auto& sym : snap.get_file_enhanced_symbols(owner.symbol.file_id)) {
+        if (sym->id == owner.id) continue;
+        const auto t = sym->symbol.type;
+        if (t != SymbolType::Method && t != SymbolType::Function &&
+            t != SymbolType::Property) {
+            continue;
+        }
+        if (sym->symbol.line < owner.symbol.line ||
+            sym->symbol.line > owner.symbol.end_line) {
+            continue;
+        }
+        names.emplace_back(sym->symbol.name);
+    }
+    std::sort(names.begin(), names.end());
+    names.erase(std::unique(names.begin(), names.end()), names.end());
+    return names;
+}
+
+// Implements clauses of a class: each named interface, with its member list
+// and the members the class lacks when the interface resolves.
 std::vector<InterfaceInfo> get_interface_implementations(
     const Snapshot& snap, const CodeObjectID& oid) {
     std::vector<InterfaceInfo> interfaces;
-    if (oid.type != SymbolType::Class) return interfaces;
+    if (oid.type != SymbolType::Class && oid.type != SymbolType::Struct) {
+        return interfaces;
+    }
     auto target = find_target(snap, oid);
     if (target == nullptr) return interfaces;
 
+    std::vector<std::string> own_members;
+    bool own_members_loaded = false;
     for (const auto& ref : snap.get_symbol_references(target->id, "outgoing")) {
-        if (ref.type != ReferenceType::Inheritance) continue;
+        if (ref.type != ReferenceType::Implements) continue;
         InterfaceInfo info;
-        info.interface_id.file_id = ref.file_id;
         info.interface_id.name = ref.referenced_name;
         info.interface_id.type = SymbolType::Interface;
-        info.interface_id.symbol_id = std::to_string(ref.target_symbol);
-        info.is_fully_implemented = true;  // trap 5: Go hardcodes this stub.
+        auto iface = ref.target_symbol != 0
+                         ? snap.get_enhanced_symbol(ref.target_symbol)
+                         : nullptr;
+        if (iface != nullptr && is_type_like(iface->symbol.type)) {
+            info.resolved = true;
+            info.interface_id.file_id = iface->symbol.file_id;
+            info.interface_id.symbol_id = encode_symbol_id(iface->id);
+            info.interface_id.type = iface->symbol.type;
+            info.methods = member_names(snap, *iface);
+            if (!own_members_loaded) {
+                own_members = member_names(snap, *target);
+                own_members_loaded = true;
+            }
+            for (const auto& m : info.methods) {
+                if (!std::binary_search(own_members.begin(), own_members.end(),
+                                        m)) {
+                    info.missing_methods.push_back(m);
+                }
+            }
+        }
         interfaces.push_back(std::move(info));
     }
+    std::sort(interfaces.begin(), interfaces.end(),
+              [](const InterfaceInfo& a, const InterfaceInfo& b) {
+                  return a.interface_id.name < b.interface_id.name;
+              });
     return interfaces;
 }
 
-// -- getInheritanceChain (context_lookup_structure.go:191) -------------------
-// Same Class-only gate as getInterfaceImplementations (trap 6c).
+// Extends clauses of a class/struct/interface: the direct parents.
 std::vector<ObjectReference> get_inheritance_chain(const Snapshot& snap,
                                                    const CodeObjectID& oid) {
     std::vector<ObjectReference> chain;
-    if (oid.type != SymbolType::Class) return chain;
+    if (!is_type_like(oid.type)) return chain;
     auto target = find_target(snap, oid);
     if (target == nullptr) return chain;
 
     for (const auto& ref : snap.get_symbol_references(target->id, "outgoing")) {
-        if (ref.type != ReferenceType::Inheritance) continue;
+        if (ref.type != ReferenceType::Extends) continue;
         ObjectReference parent;
-        parent.object_id.file_id = ref.file_id;
         parent.object_id.name = ref.referenced_name;
         parent.object_id.type = SymbolType::Class;
-        parent.object_id.symbol_id = std::to_string(ref.target_symbol);
         parent.location.file_id = ref.file_id;
         parent.location.line = ref.line;
         parent.location.column = ref.column;
-        parent.context = "inheritance";
+        if (auto base = ref.target_symbol != 0
+                            ? snap.get_enhanced_symbol(ref.target_symbol)
+                            : nullptr) {
+            parent.object_id.file_id = base->symbol.file_id;
+            parent.object_id.symbol_id = encode_symbol_id(base->id);
+            parent.object_id.type = base->symbol.type;
+        }
+        parent.context = "extends";
         parent.confidence = 0.9;
         chain.push_back(std::move(parent));
     }
     return chain;
 }
 
-// -- countParameters (context_lookup_usage.go:526), ported minimally for the
-// dependency-injection heuristic below: prefer the indexed ParameterCount,
-// fall back to a comma count over the signature text.
 int count_parameters(const Snapshot& snap, const CodeObjectID& oid) {
     if (oid.type != SymbolType::Function && oid.type != SymbolType::Method) {
         return 0;
@@ -235,11 +276,11 @@ bool has_composition_pattern(const Snapshot& snap, const CodeObjectID& oid) {
 }
 
 bool has_inheritance_pattern(const Snapshot& snap, const CodeObjectID& oid) {
-    if (oid.type != SymbolType::Struct) return false;
+    if (!is_type_like(oid.type)) return false;
     auto target = find_target(snap, oid);
     if (target == nullptr) return false;
     for (const auto& ref : snap.get_symbol_references(target->id, "outgoing")) {
-        if (ref.type == ReferenceType::Inheritance) return true;
+        if (ref.type == ReferenceType::Extends) return true;
     }
     return false;
 }

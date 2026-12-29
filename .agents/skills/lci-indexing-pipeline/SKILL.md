@@ -65,7 +65,7 @@ All in `.lci.kdl`; struct fields in `include/lci/config.h`. No `LCI_*` environme
 | `index.max_total_size_mb` / `index.max_file_count` | 500 / 50000 | `IndexConfig::max_total_size_mb`, `max_file_count` | Corpus budget spent in priority order |
 | `index.overflow_policy` | `reduced` | `IndexConfig::overflow_policy` | `reduced` truncates and reports skips; `reject` fails the run (validated `config.cpp:986`) |
 | `index.respect_gitignore` | true | `IndexConfig::respect_gitignore` | |
-| `index.follow_symlinks`, `smart_size_control`, `priority_mode` | false / true / `recent` | `IndexConfig` | `priority_mode` and `smart_size_control` are parsed but no scanner code reads them (grep `src/indexing`) |
+| `index.follow_symlinks` | false | `IndexConfig` | scanner |
 | `index.watch_mode` | true (struct); **false when a `.lci.kdl` exists** | `IndexConfig::watch_mode` | `make_kdl_base_config` (`config.cpp:491`, applied at `:703`) resets to Go's zero value; pinned by `tests/config_test.cpp:601` |
 | `index.watch_debounce_ms` | 300 (struct); 0 with a `.lci.kdl` | `IndexConfig::watch_debounce_ms` | Same Go-parity reset |
 | `performance.parallel_file_workers` / `max_goroutines` | 0 auto / 0 auto (4 with a `.lci.kdl`) | `PerformanceConfig` | Worker count, `pipeline.cpp:87-90` |
@@ -129,7 +129,7 @@ Targeted tests (build `lci_tests` only):
 ```
 cmake --build build/release --parallel --target lci_tests
 build/release/tests/lci_tests --gtest_filter='MasterIndexTest.*:FileScanner*:GitignoreParser*:GitignoreGitParity*:GeneratedArtifactsTest.*:FileContentStore*:FileWatcherTest.*:DebouncedRebuilderTest.*:PathClassifierTest.*'
-ctest --test-dir build/release -R 'lci_integration_suite|lci_index_size_smoke|lci_memory_soak' --output-on-failure
+ctest --test-dir build/release -R 'lci_integration_suite|IndexSizeSmoke|lci_memory_soak' --output-on-failure
 ```
 
 Goldens live in `tests/integration/goldens/{http,mcp,cli}`; the reindex golden substitutes `${CORPUS}` for the absolute path (`.claude/rules/worktree-isolation-and-goldens.md` rule 2 explains the worktree false failure).
@@ -160,10 +160,10 @@ Comparison axes:
 | Incremental update latency | efsw event -> debounce (`watch_debounce_ms`) -> single-file reparse under `bulk_mu_`/`snapshot_mu_` | Zoekt reindexes whole repos on a schedule; clangd reindexes a TU on save; ctags needs a re-run | lci has no measured number for update latency |
 | Persistence | None; rebuild every start | Zoekt/csearch/clangd/ctags all persist to disk | Documented gap; `integration-index-cache.md:69-82` rejected building one until a serializer exists |
 | Exclusion fidelity | Nested `.gitignore` parity tested against `git check-ignore`; manifest-derived generated excludes; attribute gates | ripgrep honours `.gitignore`/`.ignore`/`.rgignore`; Zoekt uses its own skip list | `GitignoreGitParity` requires `git` on PATH |
-| Budget / overflow behaviour | 500 MB / 50k files, priority-ordered truncation or reject, reported in `/status` | Zoekt has per-shard size limits; ripgrep unbounded | lci's `priority_mode` and `smart_size_control` keys are inert |
+| Budget / overflow behaviour | 500 MB / 50k files, priority-ordered truncation or reject, reported in `/status` | Zoekt has per-shard size limits; ripgrep unbounded | none |
 | Determinism | Sorted scan, producer-assigned ids, sort before emit | Compare two runs' outputs byte-wise | Hash-order bugs must be tested across processes (karpathy rule 4) |
 
-Honest gaps: no disk persistence, so every server start and every `lci mcp` session pays a full cold index; no published incremental-update latency; the merger/sharded trigram path in README does not run; memory for reference-dense corpora approaches the 4 GB self-cap; `priority_mode`/`smart_size_control` are accepted but unused; watch mode silently turns off for any project that ships a `.lci.kdl` unless it sets `watch_mode true`.
+Honest gaps: no disk persistence, so every server start and every `lci mcp` session pays a full cold index; no published incremental-update latency; the merger/sharded trigram path in README does not run; memory for reference-dense corpora approaches the 4 GB self-cap; watch mode silently turns off for any project that ships a `.lci.kdl` unless it sets `watch_mode true`.
 
 ## Related skills
 

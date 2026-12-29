@@ -119,6 +119,60 @@ _CALL_CHAIN = re.compile(r"([A-Za-z_][A-Za-z0-9_.]*)\s*\(")
 _LOG_METHODS = frozenset({"warn", "error", "info", "event", "warnOnce"})
 
 
+def _call_args(segment, open_index):
+    """Split the top-level arguments of the call whose ``(`` sits at
+    ``open_index``. Quote- and nesting-aware.
+
+    Returns ``None`` when the parenthesis never closes inside the bounded
+    evidence -- callers treat that as "no conforming construct" (fail closed),
+    never as a match.
+    """
+    args = []
+    current = []
+    depth = 0
+    quote = None
+    index = open_index
+    while index < len(segment):
+        char = segment[index]
+        if quote is not None:
+            current.append(char)
+            if char == "\\" and quote != "`":
+                index += 1
+                if index < len(segment):
+                    current.append(segment[index])
+            elif char == quote:
+                quote = None
+        elif char in "\"'`":
+            quote = char
+            current.append(char)
+        elif char in "([{":
+            depth += 1
+            if depth > 1:
+                current.append(char)
+        elif char in ")]}":
+            depth -= 1
+            if depth == 0:
+                tail = "".join(current).strip()
+                if tail or args:
+                    args.append(tail)
+                return args
+            current.append(char)
+        elif char == "," and depth == 1:
+            args.append("".join(current).strip())
+            current = []
+        else:
+            current.append(char)
+        index += 1
+    return None
+
+
+def _string_literal_body(arg):
+    """Return the inner text of a quoted literal, or None if ``arg`` is not one."""
+    if len(arg) >= 2 and arg[0] in "\"'`" and arg[-1] == arg[0]:
+        return arg[1:-1]
+    return None
+
+
 def _throws_typed_error(segment):
     """retry-error-handling / ts-throw-typed-error.
 
@@ -199,16 +253,242 @@ def _go_request_event_handler(segment):
     return found
 
 
-# rule_id -> (kind label, independent predicate). One representative rule per
-# convention family is supported; every other rule_id fails closed as
-# RULE_UNSUPPORTED rather than being silently accepted.
+_FUNCTION_DECL = re.compile(r"function\s+([A-Za-z_][A-Za-z0-9_]*)\s*\(")
+
+
+def _ts_exported_function_declaration(segment):
+    """api-shape-consistency / ts-exported-function-declaration.
+
+    A conforming site is a FUNCTION DECLARATION whose immediately preceding
+    token is ``export``. Export-ness is decided in Python from the tokens in
+    front of the declaration, so ``export default function`` (a default, not a
+    named export) and a bare ``function`` are both rejected -- neither decision
+    lives in the authored anchored regex.
+    """
+    found = []
+    for match in _FUNCTION_DECL.finditer(segment):
+        preceding = segment[: match.start()].split()
+        if preceding and preceding[-1] == "export":
+            found.append(match.group(1))
+    return found
+
+
+_REEXPORT_BRACE = re.compile(
+    r"export\s*\{([^}]*)\}\s*from\s*['\"]([^'\"]+)['\"]"
+)
+
+
+def _ts_named_reexport_barrel(segment):
+    """module-extraction-layout / ts-named-reexport-barrel.
+
+    A conforming barrel re-exports AT LEAST ONE NAMED binding from a module.
+    The brace list is split and counted in Python, so an empty ``export {}``
+    and a name-less ``export *`` are rejected; the authored regex, anchored on
+    ``^export {``, cannot tell those apart.
+    """
+    found = []
+    for match in _REEXPORT_BRACE.finditer(segment):
+        names = [n.strip() for n in match.group(1).split(",") if n.strip()]
+        if names and match.group(2).strip():
+            found.append(",".join(names))
+    return found
+
+
+_LOGGER_CHAIN = re.compile(r"\.Logger\(\)\s*\.\s*([A-Za-z0-9_]+)\s*\(")
+_LOG_LEVELS = frozenset({"Error", "Info", "Warn", "Debug"})
+
+
+def _go_structured_logger_attrs(segment):
+    """logging / go-structured-logger-attrs.
+
+    A conforming site routes through ``.Logger().<Level>(...)`` AND passes
+    STRUCTURED ATTRS: a message plus at least one key/value pair. The argument
+    list is split and its arity checked in Python -- the authored regex stops
+    at the call head and would accept an attr-less log line.
+    """
+    found = []
+    for match in _LOGGER_CHAIN.finditer(segment):
+        level = match.group(1)
+        if level not in _LOG_LEVELS:
+            continue
+        args = _call_args(segment, match.end() - 1)
+        if args is None:
+            continue
+        attrs = args[1:]
+        if len(attrs) >= 2 and len(attrs) % 2 == 0:
+            found.append(f"Logger().{level}")
+    return found
+
+
+_ERRORF_CALL = re.compile(r"fmt\.Errorf\s*\(")
+
+
+def _go_wrap_errors_percent_w(segment):
+    """retry-error-handling / go-wrap-errors-percent-w.
+
+    A conforming site wraps with a real ``%w`` VERB. The format literal's verbs
+    are scanned in Python with ``%%`` escape handling, so a literal percent
+    followed by a 'w' (``50%%w``) is correctly NOT a wrap -- the authored
+    ``fmt\\.Errorf\\([^)]*%w`` substring match cannot see the escape.
+    """
+    found = []
+    for match in _ERRORF_CALL.finditer(segment):
+        args = _call_args(segment, match.end() - 1)
+        if not args:
+            continue
+        literal = _string_literal_body(args[0])
+        if literal is None:
+            continue
+        index = 0
+        while index < len(literal) - 1:
+            if literal[index] != "%":
+                index += 1
+                continue
+            verb = literal[index + 1]
+            if verb == "%":
+                index += 2
+                continue
+            if verb == "w":
+                found.append("fmt.Errorf(%w)")
+                break
+            index += 2
+    return found
+
+
+_PY_DEF = re.compile(r"^(\s*)def\s+(fit[A-Za-z0-9_]*)\s*\(\s*self\b")
+
+
+def _py_fit_returns_self(segment):
+    """api-shape-consistency / py-fit-returns-self.
+
+    A conforming site is a ``fit``-family METHOD whose own body returns
+    ``self``. The enclosing method is identified by walking indentation in
+    Python, so a ``return self`` inside ``transform`` -- which the authored
+    fixed-8-space regex happily matches -- is rejected.
+    """
+    found = []
+    lines = segment.splitlines()
+    for position, line in enumerate(lines):
+        head = _PY_DEF.match(line)
+        if head is None:
+            continue
+        def_indent = len(head.group(1))
+        for body_line in lines[position + 1:]:
+            if not body_line.strip():
+                continue
+            if len(body_line) - len(body_line.lstrip()) <= def_indent:
+                break  # dedented out of this method's body
+            if body_line.strip() == "return self":
+                found.append(head.group(2))
+                break
+    return found
+
+
+def _py_warnings_warn_channel(segment):
+    """logging / py-warnings-warn-channel.
+
+    A conforming site emits through the ``warnings.warn`` channel WITH a
+    message. The callee chain is decomposed and the argument list counted in
+    Python, so a message-less ``warnings.warn()`` -- which the authored
+    call-head regex accepts -- is rejected.
+    """
+    found = []
+    for match in _CALL_CHAIN.finditer(segment):
+        parts = match.group(1).split(".")
+        if parts != ["warnings", "warn"]:
+            continue
+        args = _call_args(segment, match.end() - 1)
+        if args:
+            found.append(match.group(1))
+    return found
+
+
+_ALL_ASSIGN = re.compile(r"^__all__\s*=\s*(.*)$")
+
+
+def _py_all_export_list(segment):
+    """module-extraction-layout / py-all-export-list.
+
+    A conforming site declares a module-level ``__all__`` holding AT LEAST ONE
+    exported name. The right-hand side is bracket-balanced across lines and
+    parsed with ``ast.literal_eval`` -- a real parser, not the authored line
+    prefix -- so an empty ``__all__ = []`` is rejected.
+    """
+    import ast
+
+    found = []
+    lines = segment.splitlines()
+    for position, line in enumerate(lines):
+        head = _ALL_ASSIGN.match(line)
+        if head is None:
+            continue
+        rhs = head.group(1)
+        for continuation in lines[position + 1:]:
+            if rhs.count("[") <= rhs.count("]") and rhs.count("(") <= rhs.count(")"):
+                break
+            rhs += "\n" + continuation
+        try:
+            names = ast.literal_eval(rhs)
+        except (ValueError, SyntaxError):
+            continue
+        if not isinstance(names, (list, tuple)) or not names:
+            continue
+        if all(isinstance(name, str) and name for name in names):
+            found.append(",".join(names))
+    return found
+
+
+_RAISE_CALL = re.compile(r"raise\s+([A-Za-z_][A-Za-z0-9_.]*)\s*\(")
+
+
+def _py_raise_valueerror_informative(segment):
+    """retry-error-handling / py-raise-valueerror-informative.
+
+    A conforming site raises ``ValueError`` with an INFORMATIVE message -- an
+    argument carrying string content. The raised class and the presence of a
+    message literal are both decided in Python against the parsed construct, so
+    a bare ``raise ValueError()`` is rejected where the authored call-head
+    regex accepts it.
+    """
+    found = []
+    for match in _RAISE_CALL.finditer(segment):
+        if match.group(1) != "ValueError":
+            continue
+        args = _call_args(segment, match.end() - 1)
+        if not args:
+            continue
+        if any(quote in args[0] for quote in "\"'"):
+            found.append("ValueError")
+    return found
+
+
+# rule_id -> (kind label, independent predicate). Every rule_id in the S3.1 bank
+# has a structural handler; any other rule_id fails closed as RULE_UNSUPPORTED
+# rather than being silently accepted.
 _RULE_HANDLERS = {
     "ts-throw-typed-error": ("throws-typed-error", _throws_typed_error),
     "ts-central-log-namespace": ("log-namespace-call", _log_namespace_calls),
+    "ts-exported-function-declaration": (
+        "exported-function-declaration",
+        _ts_exported_function_declaration,
+    ),
+    "ts-named-reexport-barrel": ("named-reexport-barrel", _ts_named_reexport_barrel),
     "go-constructor-new-pointer": ("constructor-new-pointer", _go_new_constructor),
     "go-request-event-handler-shape": (
         "request-event-handler-shape",
         _go_request_event_handler,
+    ),
+    "go-structured-logger-attrs": (
+        "structured-logger-attrs",
+        _go_structured_logger_attrs,
+    ),
+    "go-wrap-errors-percent-w": ("wrap-errors-percent-w", _go_wrap_errors_percent_w),
+    "py-fit-returns-self": ("fit-returns-self", _py_fit_returns_self),
+    "py-warnings-warn-channel": ("warnings-warn-channel", _py_warnings_warn_channel),
+    "py-all-export-list": ("all-export-list", _py_all_export_list),
+    "py-raise-valueerror-informative": (
+        "raise-valueerror-informative",
+        _py_raise_valueerror_informative,
     ),
 }
 

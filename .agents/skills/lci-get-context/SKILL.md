@@ -5,7 +5,7 @@ description: "Use when: working on MCP get_context/context (manifest save/load),
 
 # lci get_context and context manifests
 
-`get_context` turns object IDs (from `search`) or a symbol name into a per-symbol packet: location, signature, bounded `source_excerpt`, purity, and (name path) callers/callees/call_tree, or the full seven-section `CodeObjectContext` when a `mode`/section is requested. `context` saves a 2-5 KB manifest of file/symbol references with expansion directives and hydrates it back into source plus call-graph neighbours under a token budget. Both exist so an agent quotes code without opening files; the engine is a bug-for-bug port of the Go `ContextLookupEngine` with pinned stubs.
+`get_context` turns object IDs (from `search`) or a symbol name into a per-symbol packet: location, signature, bounded `source_excerpt`, purity, callers/callees/call_tree on request, plus the requested sections of a `CodeObjectContext` (for the first symbol) when a `mode`/section is given. `context` saves a 2-5 KB manifest of file/symbol references with expansion directives and hydrates it back into source plus call-graph neighbours under a token budget. Both exist so an agent quotes code without opening files; the engine began as a port of the Go `ContextLookupEngine`.
 
 ## Surfaces
 
@@ -23,25 +23,24 @@ description: "Use when: working on MCP get_context/context (manifest save/load),
 
 Entry -> engine -> storage, in call order.
 
-- `src/mcp/handlers_get_context.cpp` — `normalize_context_params` (:47, alias remap), `extract_oid_prefix` (:73, pastes `oid=VE,tG`), `apply_context_lookup_mode` (:100, mode presets; unknown mode -> full), `section_allowed` (:150), `autosearch_workflow_hint` (:181, symbol+path returns `_auto_search_triggered` payload, not context), `attach_purity` (:229), `attach_source_excerpt` (:242, `kMaxExcerptLines = 12`), `resolve_object_id` (:280, id path), name path with callers/callees/call_tree (:414-540), rich path constructing `ContextLookupEngine` (:546-620), id path loop (:660).
-- `include/lci/core/context_lookup.h` — `ContextLookupEngine`: atomic config (max_context_depth 5, include_ai_text true, confidence_threshold 0.3), optional `GraphPropagator*`/`SemanticAnnotator*`, `get_context`, `filter_context_sections`, `per_component_time_ms`.
-- `include/lci/core/context_lookup_types.h` — `CodeObjectID`, `ObjectReference`, `DirectRelationships`, `VariableContext`, `SemanticContext`, `StructureContext`, `UsageAnalysis`, `AIContext`, `LookupDiagnostics`, `CodeObjectContext` (to_json; empty vectors serialize `[]`, never `null`).
-- `src/core/context_lookup.cpp` — `ContextLookupEngine::get_context` (:106) pins the ReferenceTracker snapshot once, resolves the target once, fills sections in fixed order (:148-155): relationships -> variables -> semantic -> structure -> usage -> ai. `filter_context_sections` (:179), `per_component_time_ms` (:239).
+- `src/mcp/handlers_get_context.cpp` — `normalize_context_params` (alias remap), `extract_oid_prefix` (pastes `oid=VE,tG`), `apply_context_lookup_mode` (named section presets; unknown mode is an error), `autosearch_workflow_hint`, `attach_purity`, `attach_source_excerpt` (`kMaxExcerptLines = 12`), `attach_call_hierarchy`, `attach_rich_context` (engine sections as `context`, `metadata`, `performance`), `resolve_object_id`, `handle_get_context` (id and name take the same options).
+- `include/lci/core/context_lookup.h` — `ContextLookupEngine`: atomic config (include_ai_text true, confidence_threshold 0.3), optional `GraphPropagator*`/`SemanticAnnotator*`, `get_context(oid, ok, [pin], sections)`, `parse_sections`; `find_test_references` (the test-coverage definition, also the manifest's `tests` expansion).
+- `include/lci/core/context_lookup_types.h` — `CodeObjectID`, `ObjectReference`, `ContextSections`/`SectionTimings`, `DirectRelationships`, `VariableContext`, `SemanticContext`, `StructureContext`, `UsageAnalysis`, `AIContext`, `LookupDiagnostics`, `CodeObjectContext` (to_json; empty vectors serialize `[]`, never `null`).
+- `src/core/context_lookup.cpp` — `ContextLookupEngine::get_context` pins once, resolves the target once, fills the requested sections plus their inputs (ai reads relationships/semantic/structure/usage; usage reads relationships), timing each fill. Only requested sections are serialized.
 - `src/core/context_lookup_relationships.cpp` — `fill_direct_relationships`: callers/callees/incoming/outgoing refs with confidence, imported_modules, child objects.
-- `src/core/context_lookup_variables.cpp` — `fill_variable_context`: globals, class vars, locals, parameters; return_values pinned `[]`.
-- `src/core/context_lookup_semantic.cpp` — `fill_semantic_context`: entry-point deps (BFS over ref tracker), service deps, propagation labels, criticality; degrades to empty when propagator/annotator are null.
-- `src/core/context_lookup_structure.cpp` — `fill_structure_context`: file/module/package, imports, exports, interfaces, inheritance, composition pattern.
-- `src/core/context_lookup_usage.cpp` — `fill_usage_analysis`: fan_out real, fan_in/call_frequency pinned 0, test_coverage pinned false, requires_tests pinned true.
-- `src/core/context_lookup_ai.cpp` — `fill_ai_context`: natural_language_summary, code_smells (long function, cyclomatic), refactoring_suggestions, best_practices, similar_objects pinned `[]`.
+- `src/core/context_lookup_variables.cpp` — `fill_variable_context`: globals, class vars, locals, parameters.
+- `src/core/context_lookup_semantic.cpp` — `fill_semantic_context`: entry-point deps (BFS over ref tracker), service deps (operation_type = matched keyword), propagation labels, criticality; degrades to empty when propagator/annotator are null.
+- `src/core/context_lookup_structure.cpp` — `fill_structure_context`: file/module/package, imports, exports, interfaces (Implements refs, missing members), inheritance (Extends refs), composition pattern.
+- `src/core/context_lookup_usage.cpp` — `fill_usage_analysis`: fan_in (distinct callers) and call_frequency (call sites) from incoming Call edges, fan_out, complexity (cyclomatic, cognitive and max nesting from the extractor, `FunctionShape`), change_impact, test_coverage.
+- `src/core/context_lookup_ai.cpp` — `fill_ai_context`: natural_language_summary, code_smells (long function, cyclomatic, long parameter list, god class, shotgun surgery), then refactoring_suggestions (which name high/critical smells).
 - `src/core/graph_propagator.cpp` (`GraphPropagator`, `include/lci/core/graph_propagator.h:109`) and `src/core/semantic_annotator.cpp` (`SemanticAnnotator`, `include/lci/core/semantic_annotator.h:66`) — label propagation and `@lci:` annotations; seeded in `src/mcp/runtime.cpp:16` `McpRuntime::warmup` for the semantic_annotations tool.
 - `include/lci/idcodec.h` — base-63 alphabet (A-Z a-z 0-9 _), `encode_symbol_id`/`decode_symbol_id` (:150/:155), `encode_composite` (:190). Object IDs in `search` output (`o=XX`) are these.
-- `src/mcp/handlers_context.cpp` — `manifest_to_json` (:63, compact Go keys t/c/v/p/r/s; ref keys f/s/l{s,e}/role/n/x; stats rc/tl/fc/rb), `manifest_from_json` (:121, verbose keys accepted with stderr warning), `validate_manifest` (:183), `hydrated_context_to_json` (:215), `save_manifest_to_file` (:285, temp+rename), `filter_refs_by_role` (:351), `parse_format` (:375), load loop with token budget (:585-640).
+- `src/mcp/handlers_context.cpp` — `manifest_to_json` (:63, compact Go keys t/c/v/p/r/s; ref keys f/s/l{s,e}/role/n/x; stats rc/tl/fc/rb), `manifest_from_json` (verbose keys accepted with stderr warning), `validate_manifest` (:183), `hydrated_context_to_json` (:215), `save_manifest_to_file` (:285, temp+rename), `filter_refs_by_role` (:351), `parse_format` (:375), load loop with token budget (:585-640).
 - `include/lci/context_manifest.h` — `ContextRef`, `ContextManifest`, `HydratedRef` (source, signature, purity), `HydrationStats` (tokens_approx, truncated), `FormatType`.
 - `src/mcp/context_manifest_expander.cpp` / `include/lci/mcp/context_manifest_expander.h` — `parse_expansion_directive` (:20, `type[:depth]`), `ExpansionEngine::hydrate_reference` (:197, tokens = bytes/4), `apply_expansions` (:241; directives callers, callees, implementations, interface, siblings, tests, doc, signature), `expand_callers` (:339), `expand_callees` (:373).
 - `src/mcp/response.cpp` — `dump_json_lossy` (U+FFFD on bad UTF-8, found by fuzz_get_context), `make_json_response`, `make_error_response`, `make_unavailable_response`.
 - `src/mcp/formatter_compact.cpp` / `include/lci/mcp/formatter_compact.h` — `CompactFormatter::format_context_response` (:70) renders `LCF/1.0` `c=N` then `path:line` / `o= t= n= e= s= d=` lines. See traps: no production caller.
-- `src/analysis/token_budget.cpp` — `TokenBudgetManager` budgets the code_insight `CodebaseIntelligenceResponse` (8000 base, clamp 4000-12000), not get_context; only caller `src/analysis/codebase_intelligence.cpp`.
-- Tests: `tests/mcp_handlers_core_test.cpp` (GetContext* on HandlersFixture :885-2006, `FilterContextSections` :1139, `DirectRelationshipsFixture` :2182, `VariableContextFixture` :2465, `StructureContextFixture` :2591, `SemanticContextFixture` :2774, `AiContextFixture` :3069, `GetContextPurityTest` :464); `tests/mcp_handlers_context_test.cpp` (ContextManifestJson, ValidateManifest, ParseExpansionDirective, HydratedContextJson, ContextHandlerFixture :265-576); `tests/integration/real_project_context_test.cpp` (RealProjectGetContextTest, RealProjectContextManifestTest; skip without corpora); `tests/benchmarks/real_project_advanced_benchmarks.cpp:97` (get_context latency).
+- Tests: `tests/mcp_handlers_core_test.cpp` (GetContext* on HandlersFixture :885-2006, `ParseContextSections`, `DirectRelationshipsFixture` :2182, `VariableContextFixture` :2465, `StructureContextFixture` :2591, `SemanticContextFixture` :2774, `AiContextFixture` :3069, `GetContextPurityTest` :464); `tests/mcp_handlers_context_test.cpp` (ContextManifestJson, ValidateManifest, ParseExpansionDirective, HydratedContextJson, ContextHandlerFixture :265-576); `tests/integration/real_project_context_test.cpp` (RealProjectGetContextTest, RealProjectContextManifestTest; skip without corpora); `tests/benchmarks/real_project_advanced_benchmarks.cpp:97` (get_context latency).
 - Golden specs: `tests/integration/mcp/get_context/basic.spec.json`, `semantic_ai.spec.json`, `tests/integration/mcp/context/invalid-operation.spec.json`, `tests/integration/mcp/context_manifest/basic.spec.json`; goldens under `tests/integration/goldens/mcp/{get_context,context,context_manifest}/`. Corpus `multi-lang` resolves to `tests/parity/corpora/synthetic/multi-lang` (`tests/integration/spec_runner.cpp:192`).
 - Docs: `docs/TOOLS.md:137` (get_context), `:164` (context); `docs/src/content/docs/mcp-server.mdx:39-40`; `docs/reviews/2026-09-03-review.md:200-210` (S7 findings); `docs/plans/2026-07-18-hardcoded-response-shape-ab-design.md`; `docs/plans/2026-08-27-enhanced-names-design.md` (planned `enhanced_name`/`desc` surfacing in get_context).
 - Benchmarks: `benchmarks/repo-qa/ANALYSIS-comprehension-surface.md` (get_context row: parity, 320 historical calls, annotated arm not production-faithful); `benchmarks/repo-qa/ANALYSIS-response-shape.md` (scorecard withdrawn, no result yet); `benchmarks/repo-qa/discovery/runner/rendering.py:48-62,109` (why get_context is uncitable); `benchmarks/repo-qa/ANALYSIS-toolcalling-descriptions.md:78`.
@@ -50,31 +49,28 @@ Entry -> engine -> storage, in call order.
 
 No `.lci.kdl` key or env var is read by get_context, the engine, or the manifest handlers (`grep getenv src/mcp/*.cpp src/core/context_lookup*.cpp` hits only the code_insight error-report path). Everything is per-request:
 
-- `mode` presets (`handlers_get_context.cpp:100`): full -> max_depth 5 + include_ai_text; quick -> depth 2, no ai, sections relationships+structure; relationships / semantic (semantic+ai) / usage / variables.
-- `max_depth` clamped [1,10] on the name path (`:417`), [1,20] in the engine (`context_lookup.h`).
+- `mode` presets (`apply_context_lookup_mode`): full -> max_depth 5 + include_ai_text; quick -> depth 2, no ai, sections relationships+structure; relationships / semantic (semantic+ai) / usage / variables. Unknown mode or section name is an error.
+- `max_depth` (default 1, clamped [1,10]) is the callee depth of `call_tree`.
 - `confidence_threshold` default 0.3; `include_ai_text` default true.
 - `context.max_tokens` (0 = unlimited; `handlers_context.cpp:585`), `format` full|signatures|outline, `filter`/`exclude` by role.
-- Engine defaults `include/lci/core/context_lookup.h`: `max_context_depth_{5}`, `include_ai_text_{true}`, `confidence_threshold_{0.3}`.
-- Indirect: `FeatureFlagsConfig.enable_relationship_analysis` (`include/lci/config.h:137`) has no reader in src; `SearchConfig.default_context_lines`/`max_context_lines` (`config.h:119,127`) govern search snippets, not this tool.
+- Engine defaults `include/lci/core/context_lookup.h`: `include_ai_text_{true}`, `confidence_threshold_{0.3}`.
+- `SearchConfig.default_context_lines` is shown by `config show` only; no request reads it.
 
 ## Invariants and traps
 
-Port traps (`.claude/rules/reference-port-discipline.md`; CLX port map comment `01KXCYNRCFJECKP5EVTZ9A75B7` cited in each section file header):
-- Trap 1 sort before emit: every map-derived bucket is sorted (`context_lookup_variables.cpp:39`, `context_lookup_structure.cpp:108`). Trap 2: empty lists emit `[]` (`context_lookup_types.h:13`). Trap 3: ref `context` is the decimal string of the Go RefType ordinal; C++ enum order happens to match (`context_lookup_relationships.cpp:15,106`).
-- Trap 4: `VariableInfo.type` is the real type string (`context_lookup_variables.cpp:94`). Trap 5 pinned stubs: return_values `[]`, test_coverage false, requires_tests true, similar_objects `[]`, smell predicates false, `InterfaceInfo.methods` `[]`, is_fully_implemented true, import_name unset (`context_lookup_usage.cpp:45`, `context_lookup_ai.cpp:9`, `context_lookup_structure.cpp:13`).
-- Trap 6a: refactoring suggestions read code_smells before detection runs (`context_lookup_ai.cpp:19`). 6b: service deps always report `api_call` (`context_lookup_semantic.cpp:11,269`). 6c: interface/inheritance/child-object gates are Class-only, Struct excluded (`context_lookup_structure.cpp:17,138`; `context_lookup_relationships.cpp:27`). 6d: parameter scope match is self-referential (`context_lookup_variables.cpp:13`).
-- Trap 8: snapshot pinned once, target resolved once, `stable_sort` not bubble sort (`context_lookup.h`, `context_lookup.cpp:131`). Trap 9: import_style "direct" in relationships vs "default" in structure (`context_lookup_relationships.cpp:547`).
-- Trap 10 (empirically verified against the Go binary): fan_in and call_frequency are always 0 (`context_lookup_usage.cpp:12-44`). The Go tree is deleted (`memory/go-reference-tree-deleted.md`), so this verification cannot be re-run.
-- `performance.component_breakdown` is total/7 for all seven fields, bug-for-bug (`context_lookup.h` `per_component_time_ms`, `handlers_get_context.cpp:600-625`). Do not replace with real timing without a parity decision.
-- `filter_context_sections` zeroes but never drops keys; unknown tokens are ignored (`context_lookup.cpp:179`).
-- Relationships buckets `parent_classes`/`implementing_types` are unreachable-empty by Go's outer gate (`context_lookup_relationships.cpp:31-40`).
+Engine notes:
+- Every map-derived bucket is sorted before emit; empty lists emit `[]`. Ref `context` on incoming/outgoing refs is the decimal ReferenceType ordinal. `VariableInfo.type` is the real type string for globals/class vars and the symbol kind for locals/params. Parameter scope match is self-referential (`context_lookup_variables.cpp`).
+- Relationship rows carry fixed confidences, so the default `confidence_threshold` filters nothing.
+- `parent_classes`/`implementing_types` (relationships) read `ReferenceType::Inheritance`, which no extractor emits: still empty. The structure section reads Extends/Implements.
+- Import refs sit outside every symbol, so both import lists are usually empty.
+- `component_breakdown` is measured per filled section, in milliseconds with fractions.
 
 Handler contracts:
 - Exactly one of `id`/`name`; both or neither is an error (`handlers_get_context.cpp:378-390`). `symbol`+`path` returns the auto-search workflow hint, not context (`:349`). Name path resolves without `mode` since PR #9 (`memory/mcp-real-repo-bug-hunt.md` BUG 2; spec `_rationale` in `get_context/basic.spec.json`).
-- `mode` is ignored on the id path: `{"id":"Dxo","mode":"quick"}` returns the compact envelope (test `GetContextModeWithIdFallsThroughToIdPath`, probed live). The rich `context`/`metadata`/`performance` envelope requires `name` plus mode or sections (`:546`).
-- Callers/callees/call_tree are bare NAMES (`get_caller_names`, `include/lci/core/reference_tracker.h:454`); call_tree recurses into the first same-name match only. This is why `benchmarks/repo-qa/discovery/runner/rendering.py:48-62` routes every citation-graded caller question to `callers` (bench-harness rule 10; product gap `01M1VR4TBD7GXAXWBQXV2MCR49`).
+- `id` and `name` take the same options; the rich `context` is of the first symbol they resolve to.
+- Callers/callees/call_tree are bare NAMES (`get_caller_names`, `include/lci/core/reference_tracker.h:454`); call_tree follows the targets each node's calls resolved to; an unresolved call is a leaf. This is why `benchmarks/repo-qa/discovery/runner/rendering.py:48-62` routes every citation-graded caller question to `callers` (bench-harness rule 10).
 - `source_excerpt` is capped at 12 lines with `truncated` (`:244`); purity comes from `SideEffectAnalyzer` only when wired (`GetContextPurityTest`).
-- Rich path constructs `ContextLookupEngine engine(indexer)` at `:555` and never calls `set_graph_propagator`/`set_semantic_annotator`; the only callers are tests (`tests/mcp_handlers_core_test.cpp:2776-2847`). In production `propagation_labels`, `criticality`, and annotator-backed semantic fields are always empty even though `McpRuntime` owns a seeded propagator/annotator (`src/mcp/runtime.cpp:55-70`).
+- The handler wires the propagator/annotator it is given into the engine (`McpRuntime` passes its seeded ones).
 - Purity `reasons` on the live probe reported `writes to global 'params'` for a by-reference PARAMETER of `apply_context_lookup_mode` (`handlers_get_context.cpp:100`); the analyzer classifies mutation of a reference parameter as a global write. Owned by lci-side-effects, visible here.
 - Registered exclusive: the engine + analyzer path is unaudited for concurrent reads (`handlers_core.cpp:325`). Karpathy rule 3 (no mutex on read path) still holds via RCU pins.
 - `docs/reviews/2026-09-03-review.md:206`: nine advertised get_context params have no reader; `append=true` swallows load errors (partly fixed: `AppendToCorruptManifestErrorsAndLeavesFile`); token budget checked only on the next iteration.
@@ -115,7 +111,7 @@ printf '%s\n' \
 Tests (build only what you run, `.claude/rules/test-iteration-discipline.md`):
 ```
 cmake --build build/release --parallel --target lci_tests
-build/release/tests/lci_tests --gtest_filter='HandlersFixture.GetContext*:GetContextPurityTest.*:FilterContextSections.*:DirectRelationshipsFixture.*:VariableContextFixture.*:StructureContextFixture.*:SemanticContextFixture.*:AiContextFixture.*:ContextHandlerFixture.*:ContextManifestJson.*:ParseExpansionDirective.*'
+build/release/tests/lci_tests --gtest_filter='HandlersFixture.GetContext*:GetContextPurityTest.*:ParseContextSections.*:DirectRelationshipsFixture.*:VariableContextFixture.*:StructureContextFixture.*:SemanticContextFixture.*:AiContextFixture.*:ContextHandlerFixture.*:ContextManifestJson.*:ParseExpansionDirective.*'
 ctest --test-dir build/release -R 'lci_integration_suite' --output-on-failure
 LCI_UPDATE_GOLDENS=1 ctest --test-dir build/release -R lci_integration_suite   # re-pin goldens (spec_runner.cpp:726)
 ```
@@ -139,11 +135,11 @@ lci's claims in this area:
 | Token budgeting | `context.max_tokens` bytes/4 estimate, truncation flag; get_context has no budget | Aider `--map-tokens`; Cursor/Copilot hidden | No tokenizer; estimate only |
 | Persistence/handoff | Manifest JSON file or string, roles, expansions, append | Aider none; Serena memories (markdown); Cursor none exposed | Format flag not honored (trap above) |
 | Purity/side effects | `purity` block per function from SideEffectAnalyzer | None of the listed tools expose purity | lci-only axis; see lci-side-effects |
-| Semantic labels | `@lci:` annotations + propagation exist but are not wired into get_context | Serena/Cody: none comparable | Wiring gap listed above |
+| Semantic labels | `@lci:` annotations + propagation, in the semantic section | Serena/Cody: none comparable | |
 | Determinism | Sorted buckets, `[]` for empty, goldens byte-stable | Embedding retrievers are non-deterministic by construction | Good for golden testing |
 | Output format | JSON string inside MCP text; LCF only in code_insight | Serena: JSON; Aider: text map | `CompactFormatter::format_context_response` is unused in production |
 
-Honest gaps vs the field: no embeddings or natural-language retrieval (exact/trigram/name lookup only, see lci-search); call hierarchy without locations; several sections are pinned Go stubs (fan_in, test_coverage, similar_objects, code smells beyond two) so `mode=full` carries dead weight tokens; `include_ai_text` produces templated prose, not model output; no cross-repo context; no disk persistence of the index (README), so a fresh server re-indexes before the first get_context.
+Honest gaps vs the field: no embeddings or natural-language retrieval (exact/trigram/name lookup only, see lci-search); call hierarchy without locations; `include_ai_text` produces templated prose, not model output; no cross-repo context; no disk persistence of the index (README), so a fresh server re-indexes before the first get_context.
 
 ## Related skills
 

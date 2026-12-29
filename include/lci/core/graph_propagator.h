@@ -122,6 +122,17 @@ class GraphPropagator {
     /// Returns propagated labels for a symbol.
     std::vector<PropagatedLabel> get_labels(SymbolID symbol_id) const;
 
+    /// One carrier of a label: the symbol and its propagated value.
+    struct LabelCarrier {
+        SymbolID symbol_id{};
+        PropagatedLabel value;
+    };
+
+    /// Every symbol carrying `label` after propagate() -- seeds (hops 0) and
+    /// inheritors (hops > 0) alike -- ordered by symbol id. The reverse of
+    /// get_labels(): answers "who carries X" without walking every symbol.
+    const std::vector<LabelCarrier>& carriers_of(std::string_view label) const;
+
     /// Returns the number of iterations performed.
     int iteration_count() const { return iteration_count_; }
 
@@ -149,6 +160,7 @@ class GraphPropagator {
     PropagationConfig config_;
     absl::flat_hash_map<PropagationKey, PropagationValue, PropagationKeyHash> state_;
     absl::flat_hash_map<SymbolID, std::vector<PropagatedLabel>> label_cache_;
+    absl::flat_hash_map<std::string, std::vector<LabelCarrier>> carriers_;
     int iteration_count_{};
     bool converged_{};
 };

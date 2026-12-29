@@ -15,13 +15,16 @@
 
 #include <re2/re2.h>
 
+#include <lci/core/portable.h>
 #include <lci/core/reference_tracker.h>
 #include <lci/core/text.h>
 #include <lci/pagination.h>
 #include <lci/file_info.h>
 #include <lci/git/analyzer.h>
 #include <lci/git/provider.h>
+#include <lci/git/request.h>
 #include <lci/idcodec.h>
+#include <lci/indexing/index_consistency.h>
 #include <lci/indexing/master_index.h>
 #include <lci/language_map.h>
 #include <lci/search/search_engine.h>
@@ -49,34 +52,6 @@
 namespace lci {
 
 namespace {
-
-double get_rss_mb() {
-#ifdef _WIN32
-    PROCESS_MEMORY_COUNTERS pmc;
-    if (GetProcessMemoryInfo(GetCurrentProcess(), &pmc, sizeof(pmc))) {
-        return static_cast<double>(pmc.WorkingSetSize) / (1024.0 * 1024.0);
-    }
-    return 0.0;
-#elif defined(__APPLE__)
-    mach_task_basic_info_data_t info{};
-    mach_msg_type_number_t count = MACH_TASK_BASIC_INFO_COUNT;
-    if (task_info(mach_task_self(), MACH_TASK_BASIC_INFO,
-                  reinterpret_cast<task_info_t>(&info), &count) == KERN_SUCCESS) {
-        return static_cast<double>(info.resident_size) / (1024.0 * 1024.0);
-    }
-    return 0.0;
-#else
-    std::ifstream statm("/proc/self/statm");
-    if (statm.is_open()) {
-        long pages = 0;
-        statm >> pages;  // first field is total size, second is RSS
-        statm >> pages;
-        long page_size = sysconf(_SC_PAGESIZE);
-        return static_cast<double>(pages * page_size) / (1024.0 * 1024.0);
-    }
-    return 0.0;
-#endif
-}
 
 // Live thread count for THIS process, or -1 when the platform offers no
 // cheap way to read it. hardware_concurrency() is the CPU count, not the
@@ -185,7 +160,15 @@ void IndexServer::handle_status(const httplib::Request& /*req*/,
     j["file_count"] = fc;
     j["symbol_count"] = sc;
     j["indexing_active"] = active;
-    j["progress"] = ready ? 1.0 : 0.0;
+    // 1.0 means ready. Before that, the share of files parsed, held under 1
+    // while the parsed files are still being published.
+    double fraction = ready ? 1.0 : 0.0;
+    if (!ready && progress.files_total > 0 &&
+        progress.phase != MasterIndex::IndexingPhase::Scanning) {
+        fraction = std::min(0.99, static_cast<double>(progress.files_scanned) /
+                                      progress.files_total);
+    }
+    j["progress"] = fraction;
     j["indexing_progress"] = std::move(indexing_progress);
     // Feature detection for third-party clients (docs/INTEGRATION.md).
     j["api_version"] = kHttpApiVersion;
@@ -528,13 +511,37 @@ void IndexServer::handle_stats(const httplib::Request& /*req*/,
     j["index_size_bytes"] =
         static_cast<int64_t>(indexer_->index_size_bytes());
     j["build_duration_ms"] = stats.indexing_time_ns / 1'000'000;
-    j["memory_rss_mb"] = get_rss_mb();
+    // Omitted (not zeroed) when the platform cannot report resident size.
+    if (const auto mem = portable::read_process_memory(); mem.rss_bytes >= 0) {
+        j["memory_rss_mb"] =
+            static_cast<double>(mem.rss_bytes) / (1024.0 * 1024.0);
+    }
     // Field is omitted (not zeroed) when the platform has no cheap live
     // thread count -- see live_thread_count().
     if (int threads = live_thread_count(); threads >= 0) {
         j["num_threads"] = threads;
     }
     j["uptime_seconds"] = uptime;
+    json_response(res, j);
+}
+
+// -- Endpoint: /validate ------------------------------------------------------
+
+void IndexServer::handle_validate(const httplib::Request& /*req*/,
+                                  httplib::Response& res) {
+    if (!require_ready(res)) return;
+
+    const IndexConsistencyReport report = indexer_->check_consistency();
+    nlohmann::json checks = nlohmann::json::array();
+    for (const auto& c : report.checks) {
+        checks.push_back({{"name", c.name},
+                          {"checked", c.checked},
+                          {"violations", c.violations}});
+    }
+    nlohmann::json j;
+    j["checks"] = std::move(checks);
+    j["violation_count"] = report.total_violations();
+    j["violation_samples"] = report.samples;
     json_response(res, j);
 }
 
@@ -719,37 +726,30 @@ void IndexServer::handle_git_analyze(const httplib::Request& req,
         return;
     }
 
-    auto scope = body.value("scope", "");
-    if (scope.empty()) {
+    // Required here alone: the other surfaces default it.
+    if (!body.is_object() || !body.contains("scope") ||
+        body["scope"].is_null()) {
         error_response(res, 400, "scope is required");
+        return;
+    }
+    git::AnalysisParams params;
+    std::string error;
+    if (!git::parse_analysis_request(body, params, error)) {
+        error_response(res, 400, error);
         return;
     }
 
     git::Provider provider;
-    if (!git::Provider::create(config_.project.root, provider)) {
+    const git::RepositoryCheck repo =
+        git::open_repository(config_.project.root, provider);
+    if (!repo.available) {
         // Absent precondition, not a request error: 200 with an explicit
         // not-applicable payload, matching the MCP git surfaces.
         nlohmann::json na;
         na["available"] = false;
-        na["reason"] = "not a git repository";
+        na["reason"] = repo.nested ? repo.reason : "not a git repository";
         json_response(res, na);
         return;
-    }
-
-    git::AnalysisParams params = git::AnalysisParams::defaults();
-    if (auto parsed = git::parse_analysis_scope(scope)) {
-        params.scope = *parsed;
-    } else {
-        error_response(res, 400, "invalid scope");
-        return;
-    }
-
-    params.base_ref = body.value("base_ref", "");
-    params.target_ref = body.value("target_ref", "");
-    params.similarity_threshold = body.value("similarity_threshold", 0.8);
-    params.max_findings = body.value("max_findings", 20);
-    if (body.contains("focus") && body["focus"].is_array()) {
-        params.focus = body["focus"].get<std::vector<std::string>>();
     }
 
     git::Analyzer analyzer(provider, *indexer_);

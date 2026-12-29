@@ -3,6 +3,7 @@
 #include <lci/analysis/clone_detector.h>
 #include <lci/analysis/side_effect_analyzer.h>
 #include <lci/config.h>
+#include <lci/indexing/index_consistency.h>
 #include <lci/indexing/master_index.h>
 
 #include "unique_temp.h"
@@ -13,6 +14,7 @@
 #include <filesystem>
 #include <fstream>
 #include <future>
+#include <memory>
 #include <mutex>
 #include <set>
 #include <stdexcept>
@@ -1558,6 +1560,145 @@ TEST(MasterIndexTest, CancelledReindexLeavesSideEffectResultsUntouched) {
         << "a cancelled reindex leaked partial side-effect records";
     EXPECT_FALSE(has_function(sink, "SecondFunc"))
         << "a cancelled reindex published the cancelled run's records";
+}
+
+// -- Index consistency check (/validate, `lci debug validate`) ---------------
+//
+// A sound index passes with every check having examined something, and each
+// broken invariant is reported by its check. The damage is done to copies of
+// the published snapshots, so the index itself is left alone.
+
+int64_t violations_of(const IndexConsistencyReport& report,
+                      const std::string& name) {
+    for (const auto& check : report.checks) {
+        if (check.name == name) return check.violations;
+    }
+    ADD_FAILURE() << "no check named " << name;
+    return -1;
+}
+
+class IndexConsistencyTest : public ::testing::Test {
+  protected:
+    void SetUp() override {
+        dir_.write_file("main.go",
+                        "package main\n\nfunc main() { helper() }\n\n"
+                        "func helper() { leaf() }\n\nfunc leaf() {}\n");
+        dir_.write_file("util.go",
+                        "package main\n\nfunc util() { helper() }\n");
+        Config cfg = make_default_config();
+        cfg.project.root = dir_.path().string();
+        index_ = std::make_unique<MasterIndex>(cfg);
+        ASSERT_TRUE(index_->index_directory(dir_.path().string()));
+        files_ = *index_->load_snapshot();
+        refs_ = *index_->ref_tracker().pin();
+        ASSERT_GT(refs_.symbols.size(), 0);
+        ASSERT_GT(refs_.live_ref_count(), 0u);
+    }
+
+    void expect_sound() {
+        const auto report = index_->check_consistency();
+        EXPECT_EQ(report.total_violations(), 0)
+            << (report.samples.empty() ? "" : report.samples.front());
+        ASSERT_EQ(report.checks.size(), 7u);
+        for (const auto& check : report.checks) {
+            EXPECT_GT(check.checked, 0) << check.name;
+        }
+    }
+
+    TempDir dir_;
+    std::unique_ptr<MasterIndex> index_;
+    FileSnapshot files_;
+    ReferenceTracker::Snapshot refs_;
+};
+
+TEST_F(IndexConsistencyTest, SoundAfterBuildAndAfterSingleFileWrites) {
+    expect_sound();
+
+    dir_.write_file("util.go",
+                    "package main\n\nfunc util() { leaf() }\n\n"
+                    "func more() { util() }\n");
+    ASSERT_TRUE(index_->update_file((dir_.path() / "util.go").generic_string(),
+                                    "package main\n\nfunc util() { leaf() }\n\n"
+                                    "func more() { util() }\n"));
+    expect_sound();
+
+    ASSERT_TRUE(
+        index_->remove_file((dir_.path() / "util.go").generic_string()));
+    expect_sound();
+}
+
+// A call outside any function has no source symbol. It must leave its target's
+// incoming list with its file all the same.
+TEST_F(IndexConsistencyTest, SoundAfterRemovingAFileWithATopLevelCall) {
+    const std::string app = (dir_.path() / "app.py").generic_string();
+    dir_.write_file("lib.py", "def shared_helper():\n    return 1\n");
+    dir_.write_file("app.py",
+                    "from lib import shared_helper\n\nshared_helper()\n");
+    ASSERT_TRUE(index_->index_directory(dir_.path().string()));
+
+    const auto top_level_refs = [&] {
+        int count = 0;
+        const auto snap = index_->ref_tracker().pin();
+        for (const auto& [symbol, ref_ids] : snap->incoming_refs) {
+            for (uint64_t ref_id : ref_ids) {
+                const StoredRef* ref = snap->find_ref(ref_id);
+                if (ref != nullptr && ref->source_symbol == 0) ++count;
+            }
+        }
+        return count;
+    };
+    ASSERT_GT(top_level_refs(), 0) << "the case under test is not there";
+    expect_sound();
+
+    ASSERT_TRUE(index_->remove_file(app));
+    expect_sound();
+}
+
+TEST_F(IndexConsistencyTest, DroppedReverseFileEntryIsReported) {
+    const FileID victim = files_.file_map.begin()->second;
+    files_.reverse_file_map.erase(victim);
+
+    const auto report = check_index_consistency(files_, refs_);
+    EXPECT_EQ(violations_of(report, "file_map_bijective"), 1);
+    EXPECT_GT(violations_of(report, "symbol_file_ids"), 0);
+    EXPECT_EQ(violations_of(report, "symbols_by_file_index"), 1);
+    EXPECT_FALSE(report.samples.empty());
+}
+
+TEST_F(IndexConsistencyTest, WrongTotalsAreReported) {
+    refs_.stats.total_symbols += 1;
+    refs_.stats.total_references += 3;
+    const auto report = check_index_consistency(files_, refs_);
+    EXPECT_EQ(violations_of(report, "stats_totals"), 2);
+    EXPECT_EQ(report.total_violations(), 2);
+}
+
+TEST_F(IndexConsistencyTest, StaleSymbolRefCountIsReported) {
+    SymbolID id = 0;
+    refs_.symbols.range([&](SymbolID first, const EnhancedSymbol&) {
+        id = first;
+        return false;
+    });
+    refs_.symbols.get_mutable(id)->incoming_ref_count += 1;
+    const auto report = check_index_consistency(files_, refs_);
+    EXPECT_EQ(violations_of(report, "symbol_ref_counts"), 1);
+    EXPECT_EQ(report.total_violations(), 1);
+}
+
+TEST_F(IndexConsistencyTest, ReferenceToNothingIsReported) {
+    // An incoming list naming a reference id that no file holds.
+    ASSERT_FALSE(refs_.incoming_refs.empty());
+    const SymbolID any = refs_.incoming_refs.begin()->first;
+    refs_.incoming_refs[any].push_back((uint64_t{0xFFFF} << 32) | 1U);
+    // A live reference whose target is not stored.
+    ASSERT_FALSE(refs_.refs_by_file.empty());
+    const FileID file = refs_.refs_by_file.begin()->first;
+    ASSERT_FALSE(refs_.refs_by_file[file].empty());
+    refs_.refs_by_file[file].front().target_symbol = 0xDEADBEEFULL;
+
+    const auto report = check_index_consistency(files_, refs_);
+    EXPECT_GE(violations_of(report, "reference_adjacency"), 1);
+    EXPECT_EQ(violations_of(report, "reference_endpoints"), 1);
 }
 
 }  // namespace

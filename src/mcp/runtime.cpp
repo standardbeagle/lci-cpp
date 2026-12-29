@@ -118,7 +118,7 @@ void register_all_handlers(McpServer& server, MasterIndex* index,
                            &runtime->side_effects, &runtime->propagator,
                            &runtime->annotator);
     register_explore_handlers(server, index);
-    register_index_handlers(server, index);
+    register_index_handlers(server, index, &runtime->watch_status);
     register_analysis_handlers(server, index, &runtime->annotator,
                                &runtime->side_effects, &runtime->propagator,
                                &runtime->ci_engine);
