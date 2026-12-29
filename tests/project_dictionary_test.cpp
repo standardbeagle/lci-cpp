@@ -139,6 +139,48 @@ TEST_F(ProjectDictionaryTest, PhraseToAvoidFindsWhatTheTermNames) {
     EXPECT_EQ(first("branch area"), "BranchArea");
 }
 
+TEST_F(ProjectDictionaryTest, DividersInAGlossaryAreNoTerms) {
+    write("GLOSSARY.md",
+          "**Worktree**: a second folder.\n\n###\n\n```sh\n########\n```\n"
+          "### Lease\nWho may work on it.\n");
+    index();
+    EXPECT_EQ(word("lease")["term"]["name"], "Lease");
+    EXPECT_EQ(index_->dictionary()->terms().size(), 2u);
+}
+
+#ifndef _WIN32
+TEST_F(ProjectDictionaryTest, AGlossaryElsewhereIsNotRead) {
+    const auto outside = test::unique_temp_dir("lci_glossary_outside_");
+    std::filesystem::create_directories(outside);
+    std::ofstream(outside / "notes.md") << "**Sandbox**: not of the project.\n";
+    std::filesystem::create_symlink(outside / "notes.md",
+                                    root_ / "GLOSSARY.md");
+    index();
+    EXPECT_TRUE(index_->dictionary()->terms().empty());
+    std::filesystem::remove_all(outside);
+}
+#endif
+
+TEST_F(ProjectDictionaryTest, PathOfDictIsReadInAnySpelling) {
+    index();
+    const auto found = [&](const std::string& path) {
+        const auto answer = mcp::handle_dict(
+            {{"word", "worktree folder"}, {"path", path}}, *index_);
+        EXPECT_FALSE(answer.is_error) << answer.text;
+        return json::parse(answer.text)["elements"].size();
+    };
+    const size_t in_src = found("src");
+    ASSERT_GT(in_src, 0u);
+    for (const std::string& same :
+         {std::string("src/"), std::string("./src"), std::string("src\\"),
+          (root_ / "src").generic_string()}) {
+        EXPECT_EQ(found(same), in_src) << same;
+    }
+    EXPECT_EQ(found("."), found(""));
+    EXPECT_GT(found("."), in_src);
+    EXPECT_EQ(found("sr"), 0u);
+}
+
 TEST_F(ProjectDictionaryTest, WithoutTheGlossaryItsWordFindsNothingOfIt) {
     index();
     EXPECT_FALSE(word("sandbox").contains("term"));
@@ -193,11 +235,18 @@ TEST_F(ProjectDictionaryTest, McpSearchNamesElementsBeforeLines) {
               dictionary_answer(*index_, "worktree folder", {}, kDefaultLevels,
                                 kElementsShown)["elements"]);
 
+    // With every level nothing is left to say the cost of.
+    const json whole = ask({{"pattern", "worktree folder"},
+                            {"levels", "all,body"}});
+    EXPECT_TRUE(whole.contains("elements"));
+    EXPECT_FALSE(whole.contains("costs"));
+
     // Exact, regular and other searches stay what they were.
     for (const json& exact :
          {json{{"pattern", "FolderFor"}},
           json{{"pattern", "worktree folder"}, {"semantic", false}},
           json{{"pattern", "worktree fol.er"}, {"flags", "rx"}},
+          json{{"pattern", "worktree folder"}, {"flags", "cs"}},
           json{{"pattern", "return branch;"}}}) {
         EXPECT_FALSE(ask(exact).contains("elements")) << exact;
     }

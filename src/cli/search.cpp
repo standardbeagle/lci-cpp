@@ -581,7 +581,10 @@ int run_search(const GlobalFlags& flags, const SearchCommandOptions& options) {
                                       search_err);
             if (found) {
                 (*result)["elements"] = std::move(found->at("elements"));
-                (*result)["costs"] = std::move(found->at("costs"));
+                // Without elements, or with every level, nothing is left to add.
+                if (found->contains("costs")) {
+                    (*result)["costs"] = std::move((*found)["costs"]);
+                }
             } else {
                 result.reset();
             }

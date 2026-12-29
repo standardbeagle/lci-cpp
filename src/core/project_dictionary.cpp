@@ -17,6 +17,7 @@
 #include <lci/core/callers_report.h>
 #include <lci/core/element_levels.h>
 #include <lci/indexing/master_index.h>
+#include <lci/indexing/pipeline_scanner.h>
 #include <lci/search/search_engine.h>
 #include <lci/semantic/stemmer.h>
 
@@ -222,10 +223,12 @@ std::vector<Term> terms_in(std::string_view text, const std::string& file) {
             continue;
         }
         if (line.starts_with('#')) {
-            in_term = line.starts_with("###");
+            // A line of nothing but the marks is a divider.
+            const size_t name = line.find_first_not_of('#');
+            in_term = line.starts_with("###") && name != std::string_view::npos;
             if (in_term) {
                 Term term;
-                term.name = trimmed(line.substr(line.find_first_not_of('#')));
+                term.name = trimmed(line.substr(name));
                 term.file = file;
                 terms.push_back(std::move(term));
             }
@@ -340,7 +343,11 @@ void ProjectDictionary::read_glossary(const MasterIndex& index) {
     for (const char* name : {"CONTEXT.md", "GLOSSARY.md"}) {
         const auto path = std::filesystem::path(root_) / name;
         std::error_code ec;
-        if (!std::filesystem::is_regular_file(path, ec)) continue;
+        if (!std::filesystem::is_regular_file(path, ec) ||
+            !path_admissible_for_index(path, root_,
+                                       index.config().index.follow_symlinks)) {
+            continue;
+        }
         const auto size = std::filesystem::file_size(path, ec);
         if (ec || size > kLargest) continue;
         std::ifstream in(path, std::ios::binary);

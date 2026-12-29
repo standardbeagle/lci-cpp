@@ -908,14 +908,17 @@ ToolResult handle_search(const nlohmann::json& params,
     attach_truncation(response);
 
     // Plain words mean elements first; the lines that hold the words follow.
-    if (options.semantic && !options.use_regex && !options.invert_match &&
-        !options.word_boundary && options.pattern_list.empty() &&
+    if (options.semantic && options.case_insensitive && !options.use_regex &&
+        !options.invert_match && !options.word_boundary &&
+        options.pattern_list.empty() &&
         is_question(pattern)) {
         auto found = elements_for(indexer, pattern, options, *levels,
                                   std::min(kElementsShown, max_results));
         if (!found["elements"].empty()) {
             response["elements"] = std::move(found["elements"]);
-            response["costs"] = std::move(found["costs"]);
+            if (found.contains("costs")) {
+                response["costs"] = std::move(found["costs"]);
+            }
         }
     }
 

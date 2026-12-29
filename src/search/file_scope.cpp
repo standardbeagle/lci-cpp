@@ -19,6 +19,16 @@ bool path_in_scope(std::string_view rel, std::string_view scope,
            rel.substr(0, scope.size()) == scope && rel[scope.size()] == '/';
 }
 
+/// `./src/`, `src\\` and `<root>/src` are `src`; `.` and the root are all.
+std::string plain_scope(std::string scope, std::string_view root) {
+    std::replace(scope.begin(), scope.end(), '\\', '/');
+    while (scope.size() > 1 && scope.ends_with('/')) scope.pop_back();
+    if (scope == root) return {};
+    scope = std::string(relative_to_root(scope, root));
+    if (scope.starts_with("./")) scope.erase(0, 2);
+    return scope == "." ? std::string{} : scope;
+}
+
 std::unique_ptr<RE2> compiled(const std::string& pattern, const char* option,
                               std::string& error) {
     if (pattern.empty()) return nullptr;
@@ -36,8 +46,8 @@ std::unique_ptr<RE2> compiled(const std::string& pattern, const char* option,
 FileScope::FileScope(const SearchOptions& options, std::string_view root)
     : options_(options),
       root_(root),
-      scope_is_glob_(options.path_scope.find_first_of("*?") !=
-                     std::string::npos),
+      scope_(plain_scope(options.path_scope, root)),
+      scope_is_glob_(scope_.find_first_of("*?") != std::string::npos),
       include_(compiled(options.include_pattern, "include_pattern", error_)) {
     if (error_.empty()) {
         exclude_ = compiled(options.exclude_pattern, "exclude_pattern", error_);
@@ -51,11 +61,10 @@ FileScope::FileScope(const SearchOptions& options, std::string_view root)
 }
 
 bool FileScope::has(std::string_view path) const {
-    if (!options_.path_scope.empty() || !scopes_.empty() ||
+    if (!scope_.empty() || !scopes_.empty() ||
         !options_.filter_globs.empty()) {
         const std::string_view rel = relative_to_root(path, root_);
-        if (!options_.path_scope.empty() &&
-            !path_in_scope(rel, options_.path_scope, scope_is_glob_)) {
+        if (!scope_.empty() && !path_in_scope(rel, scope_, scope_is_glob_)) {
             return false;
         }
         // Several paths, and several globs, each mean any of them.
