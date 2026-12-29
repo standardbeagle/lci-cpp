@@ -116,7 +116,7 @@ _Avoid_: package
 
 **Project dictionary**: the words of a project and what they stand for there, from its glossary, its names, its annotations and its comments. `lci dict` answers from it.
 
-**Glossary**: the file in which a project defines its own terms, `CONTEXT.md` or `GLOSSARY.md` at the root.
+**Glossary**: the file in which a project defines its own terms: `glossary.md`, `domain-dictionary.md` or `ubiquitous-language.md`, in any case, at the root or under `docs/`, or `CONTEXT.md` at the root.
 _Avoid_: domain dictionary
 
 **Term**: one concept of a project under the name that its glossary gives it.

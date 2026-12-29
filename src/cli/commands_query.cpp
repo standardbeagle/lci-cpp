@@ -667,11 +667,15 @@ void print_word(const nlohmann::json& use) {
                   << term.at("file").get<std::string>() << ")";
         const std::string meaning = term.at("meaning");
         if (!meaning.empty()) std::cout << ": " << meaning;
-        std::string avoid;
-        for (const auto& other : term.at("avoid")) {
-            avoid += (avoid.empty() ? "" : ", ") + other.get<std::string>();
-        }
-        if (!avoid.empty()) std::cout << "; not to be used: " << avoid;
+        const auto print_names = [&](const char* key, const char* label) {
+            std::string names;
+            for (const auto& name : term.value(key, nlohmann::json::array())) {
+                names += (names.empty() ? "" : ", ") + name.get<std::string>();
+            }
+            if (!names.empty()) std::cout << label << names;
+        };
+        print_names("in_code", "; in the code: ");
+        print_names("avoid", "; not to be used: ");
         std::cout << "\n";
     }
     std::cout << word << ": in the name of "
