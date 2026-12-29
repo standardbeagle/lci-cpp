@@ -148,6 +148,51 @@ bool path_matches_glob(std::string_view path, std::string_view pattern) {
     return path_ends_with(path, pattern);
 }
 
+bool glob_match_segment(std::string_view pattern, std::string_view text) {
+    size_t px = 0, tx = 0;
+    size_t star_px = std::string_view::npos;
+    size_t star_tx = 0;
+
+    while (tx < text.size()) {
+        if (px < pattern.size() && pattern[px] == '*') {
+            // Single * — does not cross '/'.
+            star_px = px + 1;
+            star_tx = tx;
+            ++px;
+            continue;
+        }
+        if (px < pattern.size() && pattern[px] == '?') {
+            if (text[tx] != '/') {
+                ++px;
+                ++tx;
+                continue;
+            }
+        } else if (px < pattern.size() && pattern[px] == text[tx]) {
+            ++px;
+            ++tx;
+            continue;
+        }
+        // Backtrack to last star (but only if neither side has crossed '/').
+        if (star_px != std::string_view::npos && text[star_tx] != '/') {
+            px = star_px;
+            ++star_tx;
+            tx = star_tx;
+            continue;
+        }
+        return false;
+    }
+    while (px < pattern.size() && pattern[px] == '*') ++px;
+    return px == pattern.size();
+}
+
+bool glob_match_path_or_basename(std::string_view pattern,
+                                 std::string_view path) {
+    if (glob_match_segment(pattern, path)) return true;
+    auto slash = path.find_last_of('/');
+    if (slash == std::string_view::npos) return false;
+    return glob_match_segment(pattern, path.substr(slash + 1));
+}
+
 std::string why_not_indexed(const std::string& root, const std::string& asked) {
     namespace fs = std::filesystem;
     // Nothing is said about files outside the project, also not of those that

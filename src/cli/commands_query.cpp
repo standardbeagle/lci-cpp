@@ -11,7 +11,6 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
-#include <limits>
 #include <map>
 #include <set>
 #include <string>
@@ -258,69 +257,6 @@ bool sym_is_glob_pattern(std::string_view s) {
     return false;
 }
 
-// Single-segment glob matcher (Go `filepath.Match` semantics for the
-// simple forms `lci symbols --file` accepts). `*` matches any run of
-// non-`/`, `?` matches any single non-`/`. Iterative implementation with
-// star-backtracking; no recursion.
-bool sym_glob_match(std::string_view pattern, std::string_view text) {
-    size_t px = 0, tx = 0;
-    size_t star_px = std::string_view::npos;
-    size_t star_tx = 0;
-
-    while (tx < text.size()) {
-        if (px < pattern.size() && pattern[px] == '*') {
-            // Single * — does not cross '/'.
-            star_px = px + 1;
-            star_tx = tx;
-            ++px;
-            continue;
-        }
-        if (px < pattern.size() && pattern[px] == '?') {
-            if (text[tx] != '/') {
-                ++px;
-                ++tx;
-                continue;
-            }
-        } else if (px < pattern.size() && pattern[px] == text[tx]) {
-            ++px;
-            ++tx;
-            continue;
-        }
-        // Backtrack to last star (but only if neither side has crossed '/').
-        if (star_px != std::string_view::npos && text[star_tx] != '/') {
-            px = star_px;
-            ++star_tx;
-            tx = star_tx;
-            continue;
-        }
-        return false;
-    }
-    while (px < pattern.size() && pattern[px] == '*') ++px;
-    return px == pattern.size();
-}
-
-bool sym_glob_match_path_or_basename(std::string_view pattern,
-                                     std::string_view path) {
-    if (sym_glob_match(pattern, path)) return true;
-    auto slash = path.find_last_of('/');
-    if (slash == std::string_view::npos) return false;
-    return sym_glob_match(pattern, path.substr(slash + 1));
-}
-
-nlohmann::json sym_apply_file_glob(nlohmann::json symbols,
-                                   std::string_view pattern) {
-    if (pattern.empty()) return symbols;
-    if (!symbols.is_array()) return symbols;
-    nlohmann::json out = nlohmann::json::array();
-    for (auto& s : symbols) {
-        std::string fpath = s.value("file", "");
-        if (sym_glob_match_path_or_basename(pattern, fpath)) {
-            out.push_back(std::move(s));
-        }
-    }
-    return out;
-}
-
 // Sort key extractors — each returns a comparable tuple. Stable sort over
 // the input array, secondary key is original index (preserved by
 // std::stable_sort).
@@ -392,20 +328,6 @@ namespace symbol_filters {
 
 bool is_glob_pattern(std::string_view s) { return sym_is_glob_pattern(s); }
 
-bool glob_match(std::string_view pattern, std::string_view text) {
-    return sym_glob_match(pattern, text);
-}
-
-bool glob_match_path_or_basename(std::string_view pattern,
-                                 std::string_view path) {
-    return sym_glob_match_path_or_basename(pattern, path);
-}
-
-nlohmann::json apply_file_glob(nlohmann::json symbols,
-                               std::string_view pattern) {
-    return sym_apply_file_glob(std::move(symbols), pattern);
-}
-
 nlohmann::json sort_symbols(nlohmann::json symbols,
                             std::string_view sort_key) {
     return sym_sort_symbols(std::move(symbols), sort_key);
@@ -464,18 +386,10 @@ int run_symbols(const GlobalFlags& flags, const std::string& kind,
         return 1;
     }
 
-    // Decide whether the --file value is a glob (`*`, `?`, `[`) or a plain
-    // substring. The C++ server only does substring matching on `file`, so
-    // a glob like `*.cpp` would drop almost everything if forwarded. We keep
-    // server-side filtering for non-glob inputs (faster) and post-process
-    // glob inputs client-side.
-    const bool file_is_glob = sym_is_glob_pattern(file);
-
     ListSymbolsRequest req;
     req.kind = kind;
-    if (!file_is_glob) {
-        req.file = file;
-    }
+    // A plain word is a part of the path; `*`, `?` or `[` make it a glob.
+    (sym_is_glob_pattern(file) ? req.file_glob : req.file) = file;
     req.name = name;
     req.receiver = receiver;
     req.sort = sort;
@@ -491,18 +405,15 @@ int run_symbols(const GlobalFlags& flags, const std::string& kind,
 
     // The server sorts before it cuts a page (500 rows at most), so --max rows
     // are the answer. It collects and sorts every symbol again for each page:
-    // read no page that is not needed. A glob --file is filtered here, and
-    // needs them all: a match past the first page would be reported absent.
+    // read no page that is not needed.
     constexpr int kSymbolsPageSize = 500;
     const int effective_max = max_results > 0 ? max_results : 50;
-    const int rows_needed =
-        file_is_glob ? std::numeric_limits<int>::max() : effective_max;
 
     nlohmann::json all_symbols = nlohmann::json::array();
     nlohmann::json result;
     for (;;) {
         req.offset = static_cast<int>(all_symbols.size());
-        req.max = std::min(kSymbolsPageSize, rows_needed - req.offset);
+        req.max = std::min(kSymbolsPageSize, effective_max - req.offset);
         std::string sym_err;
         auto page = client->list_symbols(req, sym_err);
         if (!page) {
@@ -518,30 +429,21 @@ int run_symbols(const GlobalFlags& flags, const std::string& kind,
         }
         result = std::move(*page);
         if (static_cast<int>(rows) < req.max) break;  // short page
-        if (static_cast<int>(all_symbols.size()) >= rows_needed) break;
+        if (static_cast<int>(all_symbols.size()) >= effective_max) break;
     }
 
-    // Client-side post-processing: glob file filter, sort, then --max.
-    nlohmann::json symbols_arr = std::move(all_symbols);
-    if (file_is_glob) {
-        symbols_arr = sym_apply_file_glob(std::move(symbols_arr), file);
-    }
-    symbols_arr = sym_sort_symbols(std::move(symbols_arr), sort);
-
-    const int total_after_filter = file_is_glob
-                                       ? static_cast<int>(symbols_arr.size())
-                                       : result.at("total").get<int>();
+    nlohmann::json symbols_arr =
+        sym_sort_symbols(std::move(all_symbols), sort);
+    const int total = result.at("total").get<int>();
     symbols_arr = sym_apply_max_limit(std::move(symbols_arr), effective_max);
 
-    // Update the response envelope so JSON consumers see the post-processed
-    // counts and ordering. `total` counts every match, after the
-    // client-side glob; `showing` is what we're emitting now;
+    // The envelope is that of the last page; make it that of the whole answer.
+    // `total` counts every match, `showing` the rows printed here, and
     // `has_more` is true iff the user's --max truncated the set.
     int showing = static_cast<int>(symbols_arr.size());
     result["symbols"] = symbols_arr;
-    result["total"] = total_after_filter;
     result["showing"] = showing;
-    result["has_more"] = showing < total_after_filter;
+    result["has_more"] = showing < total;
 
     // Programs read the older fields unless they ask for levels.
     if (json_output && levels.empty()) {
@@ -576,9 +478,9 @@ int run_symbols(const GlobalFlags& flags, const std::string& kind,
 
     for (const auto& sym : result["symbols"]) print_element(sym);
 
-    if (showing < total_after_filter) {
+    if (showing < total) {
         std::printf("\n(%d of %d shown, use --max to see more)\n", showing,
-                    total_after_filter);
+                    total);
     }
     print_what_has_no_symbol(result);
     print_costs(result);

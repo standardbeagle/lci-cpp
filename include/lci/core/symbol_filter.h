@@ -68,6 +68,16 @@ bool wildcard_match(std::string_view str, std::string_view pat);
 /// Runs per file on the list_symbols read path and does not allocate.
 bool path_matches_glob(std::string_view path, std::string_view pattern);
 
+/// The glob of `lci symbols --file` for one name: `*` stands for any run of
+/// characters and `?` for one, neither for a '/'. `[` is an ordinary character.
+bool glob_match_segment(std::string_view pattern, std::string_view text);
+
+/// The same for a file: its whole path or its last part. `file_glob` of
+/// /list-symbols. Unlike path_matches_glob, `src/*.c` leaves out `src/a/b.c`.
+/// Runs per file on the read path and does not allocate.
+bool glob_match_path_or_basename(std::string_view pattern,
+                                 std::string_view path);
+
 /// The error for a file that the index does not have. One that is on disk was
 /// left out, which is not the same as not being there.
 std::string why_not_indexed(const std::string& root, const std::string& asked);

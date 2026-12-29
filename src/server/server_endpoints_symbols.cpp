@@ -101,7 +101,7 @@ void IndexServer::handle_list_symbols(const httplib::Request& req,
         return;
     }
 
-    std::string kind_str, file_filter;
+    std::string kind_str, file_filter, file_glob;
     std::string sort_key;
     SymbolFilter filter;
     int page_max = 0, page_offset = 0;
@@ -110,6 +110,8 @@ void IndexServer::handle_list_symbols(const httplib::Request& req,
         !server_request::optional_string(body, "kind", kind_str,
                                          decode_error) ||
         !server_request::optional_string(body, "file", file_filter,
+                                         decode_error) ||
+        !server_request::optional_string(body, "file_glob", file_glob,
                                          decode_error) ||
         !server_request::optional_string(body, "name", filter.name,
                                          decode_error) ||
@@ -181,6 +183,10 @@ void IndexServer::handle_list_symbols(const httplib::Request& req,
     for (auto fid : all_file_ids) {
         auto file_path = indexer_->get_file_path(fid);
         if (file_path.empty()) continue;
+        if (!file_glob.empty() &&
+            !glob_match_path_or_basename(file_glob, file_path)) {
+            continue;
+        }
 
         if (!file_filter.empty()) {
             auto base = std::filesystem::path(file_path).filename().string();
