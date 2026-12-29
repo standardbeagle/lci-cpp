@@ -1116,7 +1116,8 @@ TEST_F(HandlersFixture, GetContextByIdHonoursModeSectionsAndHierarchy) {
     ASSERT_FALSE(oid.empty());
     nlohmann::json params;
     params["id"] = oid;
-    params["include_sections"] = {"structure"};
+    // The hierarchy belongs to "relationships": a list without it leaves it out.
+    params["include_sections"] = {"structure", "relationships"};
     params["include_call_hierarchy"] = true;
     auto result = handle_get_context(params, *indexer_);
     ASSERT_FALSE(result.is_error) << result.text;

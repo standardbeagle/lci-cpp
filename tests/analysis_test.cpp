@@ -203,25 +203,25 @@ TEST(CouplingAnalyzer, SelfRefsAreCohesive) {
 
 // Two communities owned by ONE directory print the same label; the hub (the
 // member with the most intra-community call edges) is what tells them apart.
-// Each cluster is a hub calling three members plus one member-to-member edge,
-// so its hub has intra degree 3 and every other member at most 2; a single
-// cross edge joins the clusters.
+// Each cluster is a hub calling four members that call each other in pairs, so
+// its hub has intra degree 4 and every other member 2; a single cross edge
+// joins the clusters.
 TEST(ModuleAnalyzer, CommunitiesSharingADirectoryAreNamedByTheirHub) {
-    auto dispatch = make_sym("dispatch", SymbolType::Function, 1, 1);
-    auto parse = make_sym("parse", SymbolType::Function, 2, 1);
-    auto lex = make_sym("lex", SymbolType::Function, 3, 1);
-    auto emit = make_sym("emit", SymbolType::Function, 4, 1);
-    auto route = make_sym("route", SymbolType::Function, 5, 1);
-    auto bind = make_sym("bind", SymbolType::Function, 6, 1);
-    auto accept = make_sym("accept", SymbolType::Function, 7, 1);
-    auto close = make_sym("close", SymbolType::Function, 8, 1);
-    std::vector<FileSymbolData> files = {
-        make_file("core/engine.go", {&dispatch, &parse, &lex, &emit, &route,
-                                     &bind, &accept, &close}),
-    };
+    const std::vector<std::string> names = {
+        "dispatch", "parse", "lex",    "emit",  "flush",
+        "route",    "bind",  "accept", "close", "poll"};
+    std::vector<EnhancedSymbol> syms;
+    for (size_t i = 0; i < names.size(); ++i) {
+        syms.push_back(make_sym(names[i], SymbolType::Function,
+                                static_cast<SymbolID>(i + 1), 1));
+    }
+    std::vector<const EnhancedSymbol*> members;
+    for (const auto& sym : syms) members.push_back(&sym);
+    std::vector<FileSymbolData> files = {make_file("core/engine.go", members)};
     absl::flat_hash_map<SymbolID, std::vector<SymbolID>> edges = {
-        {1, {2, 3, 4}}, {2, {3}}, {4, {8}},  // cluster A + bridge 4 -> 8
-        {5, {6, 7, 8}}, {6, {7}},             // cluster B
+        {1, {2, 3, 4, 5}}, {2, {3}}, {4, {5}},    // cluster A
+        {6, {7, 8, 9, 10}}, {7, {8}}, {9, {10}},  // cluster B
+        {5, {10}},                                // the bridge
     };
     auto callees = [&](SymbolID id) -> std::vector<SymbolID> {
         auto it = edges.find(id);
