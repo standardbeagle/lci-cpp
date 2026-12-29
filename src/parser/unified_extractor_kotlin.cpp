@@ -8,8 +8,9 @@
 
 #include "unified_extractor_internal.h"
 
-// What only Kotlin needs of the extractor: its declarations, references and
-// type relationships. process_symbol_node and process_reference_node call it.
+// The part of UnifiedExtractor that serves Kotlin only. The dispatch in
+// process_symbol_node, process_reference_node and process_type_relationships
+// calls it.
 
 namespace lci::parser {
 
