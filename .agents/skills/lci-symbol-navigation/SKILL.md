@@ -67,6 +67,7 @@ Core
 - `src/core/symbol_store.cpp`, `include/lci/core/symbol_store.h` — `SymbolStore` (`get_symbols_by_file`, `get_symbols_by_name`, `get_entry_points`) and `SymbolLocationIndex` (`find_symbol_at_position`, `find_symbol_id_at_line`).
 - `src/analysis/call_graph.cpp`, `include/lci/analysis/call_graph.h` — `CallGraph` (Tarjan SCC, reach, betweenness, Louvain). Consumed by insight and module analysis, not by the navigation endpoints; callers/tree walk the tracker directly.
 - `include/lci/symbol.h` — `Symbol` (name, type, file_id, line/column, end_line, visibility, `declaration_only`), `EnhancedSymbol` (id, ref counts, `scope_chain`, `signature`, `doc_comment`, `complexity`, `receiver_type`, flags).
+- In C, C++ and TypeScript a call goes to a prototype only when no body is found: `resolve_reference_target` passes them over, then `resolve_to_prototype` looks for one and for its `Type::name` body. `find_symbols_by_name` gives bodies first.
 - `include/lci/reference.h` — `ReferenceType`, `RefStrength`, `Reference`, `Import`.
 - `include/lci/scope.h` — `BlockBoundary`, `ScopeInfo`, `SymbolScope` (scope chains behind `Scope:` lines and receiver derivation).
 - `include/lci/idcodec.h` — base-63 `encode_symbol_id` / `decode_symbol_id`, `encode_file_id`, `CompositeID` (ids are `file<<32|local`, not sequential).
