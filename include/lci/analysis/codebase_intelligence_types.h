@@ -358,21 +358,6 @@ struct SymbolRef {
     int complexity{};
 };
 
-/// Critical function signature.
-struct FunctionSignature {
-    std::string object_id;
-    std::string entity_id;
-    std::string name;
-    std::string module;
-    std::string signature;
-    double importance_score{};
-    int referenced_by{};
-    std::string symbol_type;
-    bool is_exported{};
-    std::string file_id;
-    std::string location;
-};
-
 /// Module boundary with metrics.
 struct ModuleBoundary {
     std::string entity_id;
@@ -420,19 +405,6 @@ struct EntryPointDef {
     // framework signature) — emitters keep pinned entries first and exempt
     // them from trivial-name demotion.
     bool pinned{};
-};
-
-/// Repository map.
-struct RepositoryMap {
-    std::vector<FunctionSignature> critical_functions;
-    std::vector<ModuleBoundary> module_boundaries;
-    std::vector<DomainTerm> domain_terms;
-    std::vector<EntryPointDef> entry_points;
-    std::chrono::system_clock::time_point analyzed_at;
-    int total_files{};
-    int total_functions{};
-    int total_symbols{};
-    std::string note;
 };
 
 /// Entry points list.
@@ -661,12 +633,12 @@ struct StatisticsReport {
 /// by extension ascending; `top_dirs` is sorted by file count descending.
 struct StructureAnalysis {
     // dir_count/file_count/symbol_count are the corpus census — one source of
-    // truth shared with the overview repository map (D4: modes must agree).
+    // truth shared with the overview SUMMARY (D4: modes must agree).
     // dir_count counts the root plus every distinct ancestor directory of an
     // indexed file, not just top-level segments (those live in top_dirs).
     int dir_count{};
     int file_count{};
-    int symbol_count{};   // ALL symbols, same census as RepositoryMap
+    int symbol_count{};   // ALL symbols, same census as == SUMMARY ==
     int function_count{}; // function-like (Function|Method) subset, explicit
     int max_depth{};
     std::vector<std::pair<std::string, int>> types;
@@ -698,7 +670,6 @@ struct CodebaseIntelligenceResponse {
     // "absent" is meaningful here — each is emitted only when the caller
     // asked for it via CodebaseIntelligenceInclude — and consumers test them
     // for null.
-    std::unique_ptr<RepositoryMap> repository_map;
     std::unique_ptr<HealthDashboard> health_dashboard;
     std::unique_ptr<EntryPointsList> entry_points;
     std::unique_ptr<SemanticVocabulary> semantic_vocabulary;
@@ -714,7 +685,6 @@ struct CodebaseIntelligenceResponse {
     std::string analysis_mode;
     int tier{};
     AnalysisMetadata analysis_metadata;
-    absl::flat_hash_map<std::string, std::string> navigation_hints;
 };
 
 }  // namespace lci

@@ -107,7 +107,6 @@ struct EngineData {
 };
 
 EngineData gather_engine(const InsightContext& ctx) {
-    const auto& params = ctx.params;
     auto& engine = ctx.engine;
     auto& indexer = ctx.indexer;
     SideEffectAnalyzer* analyzer = ctx.analyzer;
@@ -117,7 +116,6 @@ EngineData gather_engine(const InsightContext& ctx) {
     const auto& files_data = ctx.files();
     CodebaseIntelligenceParams ci;
     ci.mode = "overview";
-    ci.include.repository_map = true;
     ci.include.health_dashboard = true;
     ci.include.entry_points = true;
     {
@@ -125,9 +123,6 @@ EngineData gather_engine(const InsightContext& ctx) {
             indexer.config().insight, project_root, sem_annotator);
         ci.entry_point_pins = std::move(hints.pins);
         ci.entry_point_confidence = std::move(hints.confidence);
-    }
-    if (params.contains("max_results")) {
-        ci.max_results = params.value("max_results", 50);
     }
     EngineData d;
     d.result = engine.analyze(ci, files_data,

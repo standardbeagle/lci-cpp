@@ -22,7 +22,6 @@ namespace lci {
 
 /// Include flags for overview mode.
 struct IncludeFlags {
-    bool repository_map{};
     bool health_dashboard{};
     bool entry_points{};
 };
@@ -35,7 +34,6 @@ struct CodebaseIntelligenceParams {
     std::optional<std::string> analysis;
     std::optional<std::vector<std::string>> metrics;
     std::optional<std::string> granularity;
-    std::optional<int> max_results;
     std::optional<double> confidence_threshold;
     std::optional<std::string> domain;
     std::optional<std::string> query;
@@ -55,7 +53,6 @@ struct CodebaseIntelligenceParams {
 
 namespace ci_defaults {
 inline constexpr int kDefaultTier = 1;
-inline constexpr int kDefaultMaxResults = 50;
 inline constexpr double kDefaultConfidenceThreshold = 0.0;
 inline constexpr const char* kDefaultGranularity = "module";
 inline constexpr double kImportanceThresholdMetrics = 20.0;
@@ -84,7 +81,7 @@ class CodebaseIntelligenceEngine {
     /// Validates a mode string. Returns true if the mode is recognized.
     static bool is_valid_mode(std::string_view mode);
 
-    /// Runs the full analysis pipeline: validate, dispatch, metadata, budget.
+    /// Runs the overview/unified pipeline: validate, dispatch, metadata.
     /// Returns the response on success, or an error string on failure.
     struct Result {
         CodebaseIntelligenceResponse response;
@@ -177,10 +174,6 @@ class CodebaseIntelligenceEngine {
         return attr_registry_ ? HealthAnalyzer(*attr_registry_)
                               : HealthAnalyzer();
     }
-
-    /// Extracts critical functions sorted by importance.
-    std::vector<FunctionSignature> extract_critical_functions(
-        const std::vector<FileSymbolData>& files, int max_results) const;
 
     /// Builds entry points list from files. Pins from
     /// params.entry_point_pins are seated first (marked pinned) and the
