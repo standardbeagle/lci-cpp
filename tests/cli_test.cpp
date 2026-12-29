@@ -3884,6 +3884,79 @@ TEST(SymbolsPagingTest, FileGlobReturnsAllMatchesBeyondFirstServerPage) {
     fs::remove_all(root, ec);
 }
 
+// `--max 1` read the whole symbol table, one 500-row page at a time, and the
+// server collects and sorts every symbol again for each page: 115 requests and
+// two seconds for one row of redis.
+TEST(SymbolsPagingTest, AsksTheServerForNoMoreThanMax) {
+    namespace fs = std::filesystem;
+    const auto lci_bin = lci::test::lci_binary_path();
+    ASSERT_TRUE(fs::exists(lci_bin)) << lci_bin;
+    const auto root = lci::test::unique_temp_dir("lci_symbols_max_");
+    fs::create_directories(root);
+
+    constexpr int kFiles = 40;
+    constexpr int kPerFile = 500;
+    constexpr int kTotal = kFiles * kPerFile;
+    for (int f = 0; f < kFiles; ++f) {
+        std::string content;
+        for (int i = 0; i < kPerFile; ++i) {
+            // Ties and differences in every sort key.
+            content += "export function sym_" + std::to_string((i * 7) % 500) +
+                       "_" + std::to_string(f) + "(" +
+                       (i % 3 == 0 ? "a: number" : "") + "): void {}\n";
+        }
+        write_corpus_file(root, "part" + std::to_string(f) + ".ts", content);
+    }
+
+    auto list = [&](const std::string& sort, int max) {
+        std::string out;
+        EXPECT_TRUE(run_lci_search(lci_bin, root,
+                                   {lci_bin.string(), "symbols", "--json",
+                                    "--sort", sort, "-m", std::to_string(max)},
+                                   out))
+            << out;
+        return nlohmann::json::parse(out);
+    };
+
+    // The rows are the head of the whole sorted list, also past one page.
+    for (const std::string sort : {"name", "line", "params"}) {
+        const auto all = list(sort, kTotal);
+        ASSERT_EQ(all.at("symbols").size(), static_cast<size_t>(kTotal));
+        EXPECT_FALSE(all.at("has_more").get<bool>());
+        for (const int max : {1, 500, 700}) {
+            const auto head = list(sort, max);
+            ASSERT_EQ(head.at("symbols").size(), static_cast<size_t>(max));
+            EXPECT_EQ(head.at("total"), kTotal);
+            EXPECT_EQ(head.at("showing"), max);
+            EXPECT_TRUE(head.at("has_more").get<bool>());
+            for (int i = 0; i < max; ++i) {
+                ASSERT_EQ(head.at("symbols")[i], all.at("symbols")[i])
+                    << sort << " max " << max << " row " << i;
+            }
+        }
+    }
+
+    // One page against forty. Best of five, and a ratio: load on the machine
+    // slows both sides.
+    auto best_of_five = [&](int max) {
+        auto best = std::chrono::steady_clock::duration::max();
+        for (int i = 0; i < 5; ++i) {
+            const auto start = std::chrono::steady_clock::now();
+            list("name", max);
+            best = std::min(best, std::chrono::steady_clock::now() - start);
+        }
+        return std::chrono::duration<double, std::milli>(best).count();
+    };
+    const double one = best_of_five(1);
+    const double all = best_of_five(kTotal);
+    EXPECT_LT(one * 3, all) << "one row " << one << " ms, all rows " << all
+                            << " ms";
+
+    shutdown_lci_server(lci_bin, root);
+    std::error_code ec;
+    fs::remove_all(root, ec);
+}
+
 TEST(MemProfileTest, SizeTCountsFormatWithZu) {
     // Compile-time contract: size_t counts print with %zu, never %d/%ld.
     // -Wformat (in -Wall) rejects a mismatched conversion, so a %d/%ld
