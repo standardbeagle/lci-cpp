@@ -1,3 +1,13 @@
+---
+paths:
+  - "benchmarks/**"
+  - "scripts/**"
+  - "tests/benchmarks/**"
+  - "docs/benchmarks/**"
+  - "src/cli/grep_filters.cpp"
+  - "src/git/**"
+---
+
 # Bench-Harness Oracle Independence
 
 Lesson from the S1 exploration-corpus-forge review rewind (task

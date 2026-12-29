@@ -1,4 +1,10 @@
 ---
+paths:
+  - "src/core/context_*"
+  - "include/lci/core/context_*"
+  - "src/mcp/handlers_get_context.cpp"
+  - "tests/parity/**"
+  - "tests/integration/goldens/**"
 title: Reference-Port Discipline (Go → C++)
 role: steering
 scope: lci-cpp

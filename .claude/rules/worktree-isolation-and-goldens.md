@@ -1,3 +1,13 @@
+---
+paths:
+  - "src/**"
+  - "include/**"
+  - "tests/**"
+  - "benchmarks/**"
+  - "docs/plans/**"
+  - "docs/reviews/**"
+---
+
 # Worktree Isolation, Scope Gates, and Golden Portability
 
 Lessons from draining a task while a sibling live session held uncommitted
