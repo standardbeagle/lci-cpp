@@ -55,7 +55,7 @@ No `.lci.kdl` key or env var is read by get_context, the engine, or the manifest
 - `confidence_threshold` default 0.3; `include_ai_text` default true.
 - `context.max_tokens` (0 = unlimited; `handlers_context.cpp:585`), `format` full|signatures|outline, `filter`/`exclude` by role.
 - Engine defaults `include/lci/core/context_lookup.h`: `max_context_depth_{5}`, `include_ai_text_{true}`, `confidence_threshold_{0.3}`.
-- Indirect: `FeatureFlagsConfig.enable_relationship_analysis` (`include/lci/config.h:137`) has no reader in src; `SearchConfig.default_context_lines`/`max_context_lines` (`config.h:119,127`) govern search snippets, not this tool.
+- Indirect: `FeatureFlagsConfig.enable_relationship_analysis` (`include/lci/config.h:137`) has no reader in src; `SearchConfig.default_context_lines` is shown by `config show` only.
 
 ## Invariants and traps
 

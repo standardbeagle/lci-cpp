@@ -145,7 +145,6 @@ Config make_test_config(const std::string& root) {
     cfg.project.root = root;
     cfg.index.max_file_size = 10 * 1024 * 1024;
     cfg.index.respect_gitignore = false;
-    cfg.search.max_results = 100;
     cfg.include = {"**/*.go", "**/*.js", "**/*.py"};
     cfg.exclude = {};
     return cfg;

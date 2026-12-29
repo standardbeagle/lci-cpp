@@ -330,11 +330,11 @@ TEST(CliConfigFlagTest, NamedConfigFileIsActuallyLoaded) {
 
     {
         std::ofstream f(dir / ".lci.kdl");
-        f << "search {\n  max_results 11\n}\n";
+        f << "search {\n  default_context_lines 11\n}\n";
     }
     {
         std::ofstream f(dir / "alt.kdl");
-        f << "search {\n  max_results 77\n}\n";
+        f << "search {\n  default_context_lines 77\n}\n";
     }
 
     GlobalFlags flags;
@@ -344,7 +344,7 @@ TEST(CliConfigFlagTest, NamedConfigFileIsActuallyLoaded) {
     Config cfg;
     std::string err = load_config_with_overrides(flags, cfg);
     EXPECT_TRUE(err.empty()) << err;
-    EXPECT_EQ(cfg.search.max_results, 77);
+    EXPECT_EQ(cfg.search.default_context_lines, 77);
 
     // Discrimination partner: the default path still reads .lci.kdl.
     GlobalFlags defaults;
@@ -352,7 +352,7 @@ TEST(CliConfigFlagTest, NamedConfigFileIsActuallyLoaded) {
     Config default_cfg;
     err = load_config_with_overrides(defaults, default_cfg);
     EXPECT_TRUE(err.empty()) << err;
-    EXPECT_EQ(default_cfg.search.max_results, 11);
+    EXPECT_EQ(default_cfg.search.default_context_lines, 11);
 
     std::error_code ec;
     std::filesystem::remove_all(dir, ec);
@@ -394,6 +394,25 @@ TEST(CliConfigInitTest, KdlFormatCreatesFile) {
     EXPECT_NE(content.find("project"), std::string::npos);
     EXPECT_NE(content.find("index"), std::string::npos);
     std::remove(test_file.c_str());
+}
+
+// `config init` writes no key the loader would answer with a warning.
+TEST(CliConfigInitTest, GeneratedConfigsLoadWithoutWarnings) {
+    namespace fs = std::filesystem;
+    for (bool minimal : {false, true}) {
+        const auto dir = lci::test::unique_temp_dir("lci_config_init_");
+        fs::create_directories(dir);
+        GlobalFlags flags;
+        ASSERT_EQ(run_config_init(flags, "kdl", (dir / ".lci.kdl").string(),
+                                  false, minimal),
+                  0);
+        const auto result = load_config(dir.string());
+        ASSERT_TRUE(result.ok()) << result.error;
+        EXPECT_TRUE(result.warnings.empty())
+            << "minimal=" << minimal << ": " << result.warnings.front();
+        std::error_code ec;
+        fs::remove_all(dir, ec);
+    }
 }
 
 TEST(CliConfigInitTest, MinimalKdlCreatesFile) {
@@ -3053,13 +3072,13 @@ TEST(CliConfigGuardTest, RelativeConfigResolvesAgainstCwdNotRoot) {
 
     {
         std::ofstream f(cwd_dir / "custom.kdl");
-        f << "search {\n  max_results 66\n}\n";
+        f << "search {\n  default_context_lines 66\n}\n";
     }
     {
         // Same-named file under --root with a DIFFERENT value: reading it
         // instead of the cwd file is the silent wrong-config defect.
         std::ofstream f(root_dir / "custom.kdl");
-        f << "search {\n  max_results 99\n}\n";
+        f << "search {\n  default_context_lines 99\n}\n";
     }
 
     const fs::path old_cwd = fs::current_path();
@@ -3072,7 +3091,7 @@ TEST(CliConfigGuardTest, RelativeConfigResolvesAgainstCwdNotRoot) {
     fs::current_path(old_cwd);
 
     EXPECT_TRUE(err.empty()) << err;
-    EXPECT_EQ(cfg.search.max_results, 66)
+    EXPECT_EQ(cfg.search.default_context_lines, 66)
         << "relative -c must resolve against the cwd, not --root";
 
     std::error_code ec;

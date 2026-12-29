@@ -93,7 +93,6 @@ Docs
 No `.lci.kdl` key is specific to this area. What reaches it:
 - `include` / `exclude` (`Config::include`, `Config::exclude`, `include/lci/config.h:176-177`) and `index.respect_gitignore` (`IndexConfig`, `:48`) decide which files exist for `list`, `find_files`, `browse`.
 - `index.max_parse_file_size` (2 MB default, `:25`) — larger files are indexed for text but have no symbols, so `def`/`browse` miss them while `refs` still hits.
-- `search.max_results` (100, `:120`) and `search.max_context_lines` (100, `:127`) bound `/definition` and `/references` since both are search calls; CLI `refs -m` overrides per call.
 - `attributes` / test path rules (`Config::attributes`, `:188`) drive the test-caller demotion in `name_aggregation.h`.
 - Env: `LCI_MCP_MODE` (forces MCP stdio mode), `LCI_UPDATE_GOLDENS=1` (test-only). Only `LCI_ERROR_REPORT` and `LCI_MCP_MODE` are read by the binary.
 
