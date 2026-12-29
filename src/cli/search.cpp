@@ -669,7 +669,7 @@ int run_search(const GlobalFlags& flags, const SearchCommandOptions& options) {
                 cfg.attribute_defs, cfg.attributes, attr_error);
             j["results"] = rank_options::apply_rank(
                 std::move(raw), strategy, PathClassifier(attributes),
-                cfg.project.root);
+                served_root(*client, cfg.project.root));
         }
     }
 
