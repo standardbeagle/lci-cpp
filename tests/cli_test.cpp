@@ -5001,12 +5001,19 @@ TEST(CliGrepExcludeTests, TheSpellingOfTheRootDoesNotMatter) {
                 << spelling << "\n" << out;
             EXPECT_EQ(out.find("WorktreesTests.cs"), std::string::npos)
                 << spelling << "\n" << out;
-            EXPECT_EQ(run_cli_merged(lci_bin,
-                                     {"search", "PruneNeedle", "--rank-by",
-                                      "file-type", "--json", "-r", spelling},
-                                     out), 0) << out;
-            EXPECT_NE(out.find("\"score\": 50.0"), std::string::npos)
-                << spelling << "\n" << out;
+            // The regex has no text to look up: the command scans the files
+            // itself, and its rows have its own spelling of the root.
+            for (const std::vector<std::string>& pattern :
+                 {std::vector<std::string>{"PruneNeedle"},
+                  {"-E", "[P]\\w+"}}) {
+                std::vector<std::string> args = {"search"};
+                args.insert(args.end(), pattern.begin(), pattern.end());
+                args.insert(args.end(), {"--rank-by", "file-type", "--json",
+                                         "-r", spelling});
+                EXPECT_EQ(run_cli_merged(lci_bin, args, out), 0) << out;
+                EXPECT_NE(out.find("\"score\": 50.0"), std::string::npos)
+                    << pattern.back() << " " << spelling << "\n" << out;
+            }
         }
         shutdown_lci_server(lci_bin, root);
     }
