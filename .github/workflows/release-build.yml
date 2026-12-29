@@ -111,6 +111,8 @@ jobs:
       # The binary users get: out of the tarball, not out of the build tree. The bad
       # line makes the JSON parser throw, so the answer to the request after it shows
       # that an exception is caught in this linkage.
+      # --exclude makes this process read the input itself: without it, it passes each
+      # line to a shared index server, which drops the bad one without a message here.
       - name: The packaged binary is stripped, starts and handles an exception
         run: |
           unpacked="$(mktemp -d)"
@@ -130,7 +132,7 @@ jobs:
           git init -q
           printf '%s\n' '{not json' \
             '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"release","version":"0"}}}' |
-            timeout 60 "$bin" mcp >stdout 2>stderr
+            timeout 60 "$bin" --exclude "none/**" mcp >stdout 2>stderr
           cat stderr
           grep -F 'dropping unparseable input line' stderr
           grep -F '"serverInfo"' stdout
