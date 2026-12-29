@@ -1948,6 +1948,7 @@ TEST_F(ServerTest, GitAnalyzeRefusesWhatItCannotHonour) {
           nlohmann::json{{"scope", "range"}},
           nlohmann::json{{"scope", "staged"}, {"max_findings", 0}},
           nlohmann::json{{"scope", "staged"}, {"similarity_threshold", 2}},
+          nlohmann::json{{"scope", nullptr}},
           nlohmann::json::object()}) {
         auto cli = make_client();
         auto res = cli.Post("/git-analyze", bad.dump(), "application/json");

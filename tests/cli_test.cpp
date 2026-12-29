@@ -3490,6 +3490,14 @@ class SearchFlagEffectTest : public ::testing::Test {
     }
 };
 
+// The corpus is no git repository: an empty report would read as "no findings".
+TEST_F(SearchFlagEffectTest, GitAnalyzeWithoutARepositoryFails) {
+    std::string out;
+    EXPECT_FALSE(run_lci_search(
+        lci_bin, root, {lci_bin.string(), "git-analyze"}, out))
+        << out;
+}
+
 TEST_F(SearchFlagEffectTest, UnknownRankByOrContextFilterFails) {
     for (const auto& [flag, value] :
          {std::pair<std::string, std::string>{"--rank-by", "recencey"},

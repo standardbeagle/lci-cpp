@@ -100,6 +100,12 @@ int run_git_analyze(const GlobalFlags& flags, const std::string& scope,
         std::cout << report.dump(2) << "\n";
         return 0;
     }
+    // Without a repository there is no report to print, only a reason.
+    if (!result->value("available", true)) {
+        std::cerr << "Error: " << result->value("reason", "git unavailable")
+                  << "\n";
+        return 1;
+    }
 
     // Text output matching Go implementation
     std::printf("Git Change Analysis\n");

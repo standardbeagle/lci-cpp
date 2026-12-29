@@ -727,7 +727,8 @@ void IndexServer::handle_git_analyze(const httplib::Request& req,
     }
 
     // Required here alone: the other surfaces default it.
-    if (!body.is_object() || !body.contains("scope")) {
+    if (!body.is_object() || !body.contains("scope") ||
+        body["scope"].is_null()) {
         error_response(res, 400, "scope is required");
         return;
     }
