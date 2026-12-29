@@ -11,6 +11,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <limits>
 #include <map>
 #include <set>
 #include <string>
@@ -469,14 +470,6 @@ int run_symbols(const GlobalFlags& flags, const std::string& kind,
     req.name = name;
     req.receiver = receiver;
     req.sort = sort;
-    // Pull the server's full page size (server caps at 500) and page through
-    // with offset until a short page signals the end. Glob --file filtering
-    // and sorting run client-side, so reading a single page reported matches
-    // past row 500 as absent (certified absence). The user's --max is still
-    // applied client-side after sort/glob, so post-processing sees the full
-    // candidate set, not a server-truncated head.
-    constexpr int kSymbolsPageSize = 500;
-    req.max = kSymbolsPageSize;
     if (exported) {
         req.exported = true;
     }
@@ -487,10 +480,20 @@ int run_symbols(const GlobalFlags& flags, const std::string& kind,
         req.max_complexity = max_complexity;
     }
 
+    // The server sorts before it cuts a page (500 rows at most), so --max rows
+    // are the answer. It collects and sorts every symbol again for each page:
+    // read no page that is not needed. A glob --file is filtered here, and
+    // needs them all: a match past the first page would be reported absent.
+    constexpr int kSymbolsPageSize = 500;
+    const int effective_max = max_results > 0 ? max_results : 50;
+    const int rows_needed =
+        file_is_glob ? std::numeric_limits<int>::max() : effective_max;
+
     nlohmann::json all_symbols = nlohmann::json::array();
     nlohmann::json result;
-    for (int offset = 0;; offset += kSymbolsPageSize) {
-        req.offset = offset;
+    for (;;) {
+        req.offset = static_cast<int>(all_symbols.size());
+        req.max = std::min(kSymbolsPageSize, rows_needed - req.offset);
         std::string sym_err;
         auto page = client->list_symbols(req, sym_err);
         if (!page) {
@@ -505,7 +508,8 @@ int run_symbols(const GlobalFlags& flags, const std::string& kind,
             }
         }
         result = std::move(*page);
-        if (static_cast<int>(rows) < kSymbolsPageSize) break;  // short page
+        if (static_cast<int>(rows) < req.max) break;  // short page
+        if (static_cast<int>(all_symbols.size()) >= rows_needed) break;
     }
 
     // Client-side post-processing: glob file filter, sort, then --max.
@@ -515,13 +519,14 @@ int run_symbols(const GlobalFlags& flags, const std::string& kind,
     }
     symbols_arr = sym_sort_symbols(std::move(symbols_arr), sort);
 
-    int total_after_filter = static_cast<int>(symbols_arr.size());
-    int effective_max = max_results > 0 ? max_results : 50;
+    const int total_after_filter = file_is_glob
+                                       ? static_cast<int>(symbols_arr.size())
+                                       : result.at("total").get<int>();
     symbols_arr = sym_apply_max_limit(std::move(symbols_arr), effective_max);
 
     // Update the response envelope so JSON consumers see the post-processed
-    // counts and ordering. `total` reflects the count after client-side
-    // filtering (including glob); `showing` is what we're emitting now;
+    // counts and ordering. `total` counts every match, after the
+    // client-side glob; `showing` is what we're emitting now;
     // `has_more` is true iff the user's --max truncated the set.
     int showing = static_cast<int>(symbols_arr.size());
     result["symbols"] = symbols_arr;
