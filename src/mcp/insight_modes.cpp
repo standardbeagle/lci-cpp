@@ -269,19 +269,14 @@ ToolResult build_unified_report(const InsightContext& ctx) {
                                indexer, files_data, project_root));
     emit_dynamic(out, indexer, files_data, project_root, analyzer);
     if (hd) {
-        auto coupling = CouplingAnalyzer().analyze(
-            files_data, project_root, [&indexer](SymbolID id) {
-                return indexer.ref_tracker().get_outgoing_target_symbols(id);
-            });
-        QualityMetrics quality =
-            HealthAnalyzer::calculate_quality_from_complexity(hd->complexity);
-        // Same files-based debt as build_statistics, read straight from the
-        // dashboard the engine already computed through its registry-aware
-        // HealthAnalyzer — recomputing with a bare HealthAnalyzer() would
-        // silently ignore the project's `.lci.kdl` test attributes.
-        quality.technical_debt_ratio = hd->technical_debt.ratio;
-        emit_statistics(out, hd->complexity, coupling.coupling,
-                        coupling.cohesion, quality, d.purity.purity_ratio);
+        // Same producer as mode=statistics, so the two never disagree.
+        emit_statistics(out, ctx.engine.build_statistics(
+                                 files_data, project_root,
+                                 d.purity.purity_ratio,
+                                 [&indexer](SymbolID id) {
+                                     return indexer.ref_tracker()
+                                         .get_outgoing_target_symbols(id);
+                                 }));
     }
     emit_vocabulary(out, d.naming);
     if (objids) emit_object_ids_hint(out);
@@ -297,31 +292,26 @@ ToolResult build_statistics_report(const InsightContext& ctx) {
     const std::string& project_root = ctx.project_root;
     const auto& files_data = ctx.files();
     std::ostringstream out;
-    // Data comes from the engine (build_statistics runs the coupling
-    // analyzer + derives quality); the handler only renders LCF. purity
-    // is sourced from the side-effect analyzer, which the engine does not
-    // own, so it is passed in.
+    // Data comes from the engine's single statistics producer; this only
+    // renders LCF. purity is sourced from the side-effect analyzer, which the
+    // engine does not own, so it is passed in.
     if (files_data.empty()) {
         return make_error_response("code_insight",
                                    "no files provided for analysis");
     }
-    CodebaseIntelligenceParams sp;
-    sp.mode = "statistics";
     absl::flat_hash_set<std::string_view> scope_paths;
     scope_paths.reserve(files_data.size());
     for (const auto& fd : files_data) scope_paths.insert(fd.path);
-    double purity_ratio =
+    const double purity_ratio =
         tally_purity(analyzer, &scope_paths).purity_ratio;
-    auto resp = engine.build_statistics(
-        sp, files_data, project_root, purity_ratio,
-        [&indexer](SymbolID id) {
-            return indexer.ref_tracker().get_outgoing_target_symbols(id);
-        });
-    const auto& sr = *resp.statistics_report;
     emit_lcf_header_scoped(out, scope.label, "statistics", 1,
                     0);  // placeholder: finalize_lcf rewrites tokens= from the body
-    emit_statistics(out, sr.complexity, sr.coupling, sr.cohesion,
-                    sr.quality, sr.purity_ratio);
+    emit_statistics(out, engine.build_statistics(
+                             files_data, project_root, purity_ratio,
+                             [&indexer](SymbolID id) {
+                                 return indexer.ref_tracker()
+                                     .get_outgoing_target_symbols(id);
+                             }));
     return ToolResult{finalize_lcf(out), false};
 }
 

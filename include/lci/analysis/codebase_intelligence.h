@@ -120,14 +120,14 @@ class CodebaseIntelligenceEngine {
         const std::function<std::vector<SymbolID>(SymbolID)>& callees_of)
         const;
 
-    /// Builds statistics analysis (Tier 3). Runs the coupling analyzer and
-    /// derives quality from complexity, populating statistics_report.
-    /// `project_root` relativizes module paths and `purity_ratio` is supplied
-    /// by the caller (from the side-effect analyzer, which the engine does not
-    /// own). Both are required — they come from the index-backed caller, so
-    /// this builder is not reachable through the index-less analyze() dispatch.
-    CodebaseIntelligenceResponse build_statistics(
-        const CodebaseIntelligenceParams& params,
+    /// The ONE producer of == STATISTICS == data (mode=statistics and the
+    /// unified section both render it): complexity distribution, package
+    /// coupling/cohesion (CouplingAnalyzer over `targets_of` edges), quality
+    /// derived from complexity with the files-based debt ratio, and the
+    /// caller-supplied `purity_ratio` (from the side-effect analyzer, which
+    /// the engine does not own). `project_root` relativizes module paths.
+    /// Index-backed only: not reachable through analyze().
+    StatisticsReport build_statistics(
         const std::vector<FileSymbolData>& files,
         std::string_view project_root,
         double purity_ratio,

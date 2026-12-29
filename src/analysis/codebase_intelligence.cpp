@@ -281,32 +281,12 @@ CodebaseIntelligenceResponse CodebaseIntelligenceEngine::build_detailed(
 // Statistics (Tier 3)
 // ============================================================================
 
-CodebaseIntelligenceResponse CodebaseIntelligenceEngine::build_statistics(
-    const CodebaseIntelligenceParams& /*params*/,
+StatisticsReport CodebaseIntelligenceEngine::build_statistics(
     const std::vector<FileSymbolData>& files, std::string_view project_root,
     double purity_ratio,
     const std::function<std::vector<SymbolID>(SymbolID)>& targets_of) const {
-    CodebaseIntelligenceResponse response;
-
     HealthAnalyzer ha = make_health_analyzer();
     ComplexityMetrics complexity = ha.calculate_complexity_from_files(files);
-
-    // Health dashboard kept for callers that read it via analyze() (mirrors
-    // the previous behavior); the STATISTICS section renders from
-    // statistics_report below.
-    auto health = std::make_unique<HealthDashboard>();
-    health->complexity = complexity;
-    health->massive_files = ha.identify_massive_files(files);
-    health->overall_score = HealthAnalyzer::calculate_overall_health_score(
-        complexity, ha.calculate_tech_debt_ratio_from_files(files),
-        static_cast<int>(ha.identify_problematic_symbols(files).size()),
-        files.empty() ? 0.0
-                      : static_cast<double>(health->massive_files.size()) /
-                            static_cast<double>(files.size()));
-    health->analysis_metadata.analyzed_at = std::chrono::system_clock::now();
-    health->analysis_metadata.files_analyzed = static_cast<int>(files.size());
-    response.health_dashboard = std::move(health);
-
     auto coupling = CouplingAnalyzer().analyze(files, project_root, targets_of);
 
     StatisticsReport report;
@@ -322,9 +302,7 @@ CodebaseIntelligenceResponse CodebaseIntelligenceEngine::build_statistics(
     report.quality.technical_debt_ratio =
         ha.calculate_tech_debt_ratio_from_files(files);
     report.purity_ratio = purity_ratio;
-    response.statistics_report = std::move(report);
-
-    return response;
+    return report;
 }
 
 // ============================================================================

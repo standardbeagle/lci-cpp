@@ -680,7 +680,6 @@ struct CodebaseIntelligenceResponse {
     std::optional<LayerAnalysis> layer_analysis;
     std::optional<FeatureAnalysis> feature_analysis;
     std::vector<DomainTerm> domain_terms;
-    std::optional<StatisticsReport> statistics_report;
     std::optional<StructureAnalysis> structure_analysis;
     std::string analysis_mode;
     int tier{};

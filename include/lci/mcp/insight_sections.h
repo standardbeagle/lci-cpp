@@ -109,9 +109,9 @@ void emit_health(std::ostringstream& out, const HealthDashboard& hd,
                  bool fixpoint_truncated = false,
                  int fixpoint_max_iterations = 0);
 void emit_modules(std::ostringstream& out, const ModuleAnalysis& ma);
-void emit_statistics(std::ostringstream& out, const ComplexityMetrics& cm,
-                     const CouplingMetrics& cp, const CohesionMetrics& ch,
-                     const QualityMetrics& q, double purity_ratio);
+/// == STATISTICS == from the engine's single statistics producer
+/// (CodebaseIntelligenceEngine::build_statistics).
+void emit_statistics(std::ostringstream& out, const StatisticsReport& sr);
 void emit_git_changes(std::ostringstream& out, const git::AnalysisReport& r,
                       std::string_view root);
 void emit_git_hotspots(std::ostringstream& out,

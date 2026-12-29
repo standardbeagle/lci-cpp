@@ -288,9 +288,12 @@ void emit_modules(std::ostringstream& out, const ModuleAnalysis& ma) {
 
 // == STATISTICS == — complexity, coupling, cohesion, quality, plus the top-3
 // high-complexity functions and low-cohesion modules.
-void emit_statistics(std::ostringstream& out, const ComplexityMetrics& cm,
-                     const CouplingMetrics& cp, const CohesionMetrics& ch,
-                     const QualityMetrics& q, double purity_ratio) {
+void emit_statistics(std::ostringstream& out, const StatisticsReport& sr) {
+    const ComplexityMetrics& cm = sr.complexity;
+    const CouplingMetrics& cp = sr.coupling;
+    const CohesionMetrics& ch = sr.cohesion;
+    const QualityMetrics& q = sr.quality;
+    const double purity_ratio = sr.purity_ratio;
     out << "== STATISTICS ==\n";
     out << "complexity: avg=" << fmt2(cm.average_cc)
         << " median=" << fmt2(cm.median_cc) << "\n";
