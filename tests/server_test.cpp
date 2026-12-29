@@ -2737,6 +2737,41 @@ TEST(ServerLifecycleTest, ShutdownConvergesWhileBulkReindexParked) {
     indexer.set_post_parse_hook(nullptr);
 }
 
+// The pipeline is gone once the files are parsed, and integration follows:
+// /status must still say how far the first build is.
+TEST(ServerLifecycleTest, StatusReportsProgressWhileTheFirstBuildCommits) {
+    TempDir tmp;
+    for (int i = 0; i < 8; ++i) {
+        tmp.write_file("f" + std::to_string(i) + ".go",
+                       "package main\nfunc F" + std::to_string(i) + "() {}\n");
+    }
+    Config config;
+    config.project.root = tmp.path().string();
+    MasterIndex indexer(config);
+    // An external index with no engine yet: not ready until one is set.
+    IndexServer server(config, indexer, nullptr);
+    server.set_socket_path(test::next_test_server_address());
+    ASSERT_TRUE(server.start());
+
+    std::string during;
+    indexer.set_build_step_hook([&](MasterIndex::BuildStep step) {
+        if (step != MasterIndex::BuildStep::Committing) return;
+        auto cli = test::make_test_http_client(server.socket_path());
+        if (auto res = cli.Get("/status")) during = res->body;
+    });
+    ASSERT_TRUE(indexer.index_directory(config.project.root));
+    indexer.set_build_step_hook(nullptr);
+
+    ASSERT_FALSE(during.empty());
+    const auto j = nlohmann::json::parse(during);
+    EXPECT_FALSE(j["ready"].get<bool>());
+    EXPECT_EQ(j["indexing_progress"]["phase"], "merging") << during;
+    EXPECT_EQ(j["indexing_progress"]["files_total"], 8) << during;
+    EXPECT_EQ(j["indexing_progress"]["files_scanned"], 8) << during;
+    EXPECT_DOUBLE_EQ(j["progress"].get<double>(), 0.99) << during;
+    EXPECT_TRUE(server.shutdown());
+}
+
 TEST(ServerLifecycleTest, ReadRoutesStayServedDuringBulkReindex) {
     // index_directory() keeps the previous generation readable for the
     // whole bulk window, so /reindex must keep the readiness flag

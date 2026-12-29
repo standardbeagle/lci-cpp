@@ -532,13 +532,28 @@ Index status + health.
 | `include_components` | boolean | false | Force `component_health` in summary. |
 
 - **summary** → core metrics: `file_count`, `symbol_count`, `reference_count`,
-  `total_size_bytes`, `index_time_ms`, plus `timestamp`, `server_ready`,
-  `status` (`ready`/`indexing`), `progress` (when indexing).
+  `total_size_bytes`, `index_time_ms`, plus `timestamp`, `server_ready` (a
+  whole index is published), `status` (`ready`/`indexing`), `progress` (when
+  indexing) and `watcher` `{enabled, pending_events}` (only while the server
+  watches the root; `pending_events` counts changes not yet taken into a
+  batch).
 - **detailed** / **health** → adds `component_health`
   (`symbol_index_ready`, `trigram_index_ready`, `ref_tracker_ready`,
-  `call_graph_populated`, `file_content_store_ready`, `reference_stats`) +
-  `warnings[]`; **detailed** also adds `memory_usage`.
-- **progress** → summary with an inline `progress` object during indexing.
+  `call_graph_populated`, `file_content_store_ready`,
+  `trigram_filtered_files`, `content_store_files`, `reference_stats`) +
+  `warnings[]`; **detailed** also adds `memory_usage`. The index publishes in
+  one commit, so the `*_ready` flags change together.
+- **progress** → summary with the `progress` object, also when idle:
+  `is_indexing`, `phase` (`scanning`/`indexing`/`merging`/`idle`),
+  `total_files`, `files_scanned`, `files_processed`, `elapsed_ms`,
+  `overall_progress` (percent of files parsed; absent while the total is not
+  known).
+- `memory_usage` → `rss_bytes` of the process, `rss_anon_bytes` (Linux), and
+  `index` bytes by component: `postings_bytes`, `references_bytes`,
+  `symbols_bytes`, `trigram_bloom_bytes`, `content_store_bytes`,
+  `total_bytes` (`index_size_bytes` of `/stats`).
+
+**Errors**: unknown mode.
 
 **Not applicable**: index unavailable. `include_watch_mode` is not a
 parameter; passing it is an unknown-parameter error.

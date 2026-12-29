@@ -28,6 +28,7 @@ namespace lci {
 class MasterIndex;
 class SearchEngine;
 class WatchPipeline;
+struct WatchStatus;
 
 // -- Socket path helpers ------------------------------------------------------
 
@@ -548,6 +549,9 @@ class IndexServer {
 
     /// Returns true while the watch path follows the project root.
     bool is_watching() const;
+
+    /// The watch path's backlog; empty while it does not run.
+    std::optional<WatchStatus> watch_status() const;
 
   private:
     void register_handlers();

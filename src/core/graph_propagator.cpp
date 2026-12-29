@@ -48,6 +48,7 @@ void GraphPropagator::propagate() {
     iteration_count_ = 0;
     converged_ = false;
     label_cache_.clear();
+    carriers_.clear();
 
     for (int i = 0; i < config_.max_iterations && !converged_; ++i) {
         auto old_state = state_;
@@ -61,14 +62,29 @@ void GraphPropagator::propagate() {
         }
     }
 
-    // Build label cache for fast lookups
+    // Build both lookup directions: symbol -> labels and label -> carriers.
     for (const auto& [key, value] : state_) {
         if (key.type == "label") {
-            label_cache_[key.symbol_id].push_back(PropagatedLabel{
-                key.attribute, value.strength, value.source,
-                value.hops, value.strength});
+            PropagatedLabel pl{key.attribute, value.strength, value.source,
+                               value.hops, value.strength};
+            carriers_[key.attribute].push_back({key.symbol_id, pl});
+            label_cache_[key.symbol_id].push_back(std::move(pl));
         }
     }
+    // state_ is hash-ordered; sort so callers see one order per corpus.
+    for (auto& [label, carriers] : carriers_) {
+        std::sort(carriers.begin(), carriers.end(),
+                  [](const LabelCarrier& a, const LabelCarrier& b) {
+                      return a.symbol_id < b.symbol_id;
+                  });
+    }
+}
+
+const std::vector<GraphPropagator::LabelCarrier>& GraphPropagator::carriers_of(
+    std::string_view label) const {
+    static const std::vector<LabelCarrier> kNone;
+    auto it = carriers_.find(label);
+    return it == carriers_.end() ? kNone : it->second;
 }
 
 std::vector<PropagatedLabel> GraphPropagator::get_labels(
