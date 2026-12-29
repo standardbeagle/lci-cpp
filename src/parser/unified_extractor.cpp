@@ -1,4 +1,5 @@
 #include <lci/parser/parser.h>
+#include <lci/parser/parser_pool.h>
 #include "unified_extractor_internal.h"
 #include <lci/parser/unified_extractor.h>
 
@@ -10,13 +11,217 @@
 #include <lci/analysis/side_effect_analyzer.h>
 
 #include <absl/container/flat_hash_set.h>
+#include <absl/strings/ascii.h>
 #include <tree_sitter/api.h>
 
+#include <algorithm>
 #include <cstring>
 #include <filesystem>
+#include <iterator>
 #include <string>
+#include <utility>
+#include <vector>
 
 namespace lci::parser {
+
+namespace {
+
+// ---------------------------------------------------------------------------
+// `#if` inside a declaration. The C, C++ and C# grammars read neither branch of
+// it, and the declaration, or the whole class around it, becomes an error.
+// ---------------------------------------------------------------------------
+
+/// The text without its conditional directives and without every branch after
+/// the first. What is left out is blank, so that the rest keeps its place.
+struct FirstBranches {
+    std::string text;
+    /// By line, from 0: true in a branch after the first.
+    std::vector<bool> other_branch;
+    /// The lines of the conditional directives, from 0, in order.
+    std::vector<uint32_t> directives;
+};
+
+/// The word after the `#` that starts the line; empty when none does.
+std::string_view directive_word(std::string_view line) {
+    constexpr std::string_view kBlank = " \t";
+    std::size_t at = line.find_first_not_of(kBlank);
+    if (at == std::string_view::npos || line[at] != '#') return {};
+    at = line.find_first_not_of(kBlank, at + 1);
+    if (at == std::string_view::npos) return {};
+    std::size_t end = at;
+    while (end < line.size() &&
+           (absl::ascii_isalnum(static_cast<unsigned char>(line[end])) ||
+            line[end] == '_')) {
+        ++end;
+    }
+    return line.substr(at, end - at);
+}
+
+/// `joins_lines`: a `\\` at its end carries a directive on, as in C.
+FirstBranches first_branches(std::string_view content, bool joins_lines) {
+    FirstBranches out{std::string(content), {}, {}};
+    std::vector<bool> past_first;  // for each open `#if`
+    int hidden = 0;                // how many of them are past the first
+    bool joined = false;           // the line before goes on in this one
+    bool conditional = false;      // the line belongs to such a directive
+    for (std::size_t start = 0; start < content.size();) {
+        const std::size_t end =
+            std::min(content.find('\n', start), content.size());
+        std::string_view line = content.substr(start, end - start);
+        if (line.ends_with('\r')) line.remove_suffix(1);
+
+        constexpr std::string_view kByteOrderMark = "\xEF\xBB\xBF";
+        const bool marked = start == 0 && line.starts_with(kByteOrderMark);
+        const std::string_view word =
+            joined ? std::string_view{}
+                   : directive_word(
+                         line.substr(marked ? kByteOrderMark.size() : 0));
+        conditional = joined && conditional;
+        if (word == "if" || word == "ifdef" || word == "ifndef") {
+            conditional = true;
+            past_first.push_back(false);
+        } else if (word == "endif") {
+            conditional = true;
+            if (!past_first.empty()) {
+                if (past_first.back()) --hidden;
+                past_first.pop_back();
+            }
+        } else if (word == "else" || word == "elif" || word == "elifdef" ||
+                   word == "elifndef") {
+            conditional = true;
+            if (!past_first.empty() && !past_first.back()) {
+                past_first.back() = true;
+                ++hidden;
+            }
+        }
+        joined = joins_lines && line.ends_with('\\');
+
+        if (conditional) {
+            out.directives.push_back(
+                static_cast<uint32_t>(out.other_branch.size()));
+        }
+        out.other_branch.push_back(hidden > 0 && !conditional);
+        if (hidden > 0 || conditional) {
+            std::fill_n(out.text.begin() + static_cast<std::ptrdiff_t>(start),
+                        line.size(), ' ');
+        }
+        start = end + 1;
+    }
+    return out;
+}
+
+/// Calls `found` with each error node below `root`.
+template <typename Found>
+void for_each_error(TSNode root, const Found& found) {
+    // A cursor: the children by index would cost the square of their number.
+    TSTreeCursor cursor = ts_tree_cursor_new(root);
+    for (bool more = true; more;) {
+        const TSNode node = ts_tree_cursor_current_node(&cursor);
+        const bool inside = ts_node_has_error(node);
+        if (inside && (ts_node_is_error(node) || ts_node_is_missing(node))) {
+            found(node);
+        }
+        if (inside && ts_tree_cursor_goto_first_child(&cursor)) continue;
+        while (!ts_tree_cursor_goto_next_sibling(&cursor)) {
+            if (!ts_tree_cursor_goto_parent(&cursor)) {
+                more = false;
+                break;
+            }
+        }
+    }
+    ts_tree_cursor_delete(&cursor);
+}
+
+/// The tree of the first branches, if it has fewer errors than `root`; else
+/// null. It is only tried for an error that touches a conditional directive.
+UniqueTree parse_with_fewer_errors(const FirstBranches& first,
+                                   std::string_view ext, TSNode root) {
+    const auto& directives = first.directives;
+    int errors = 0;
+    bool at_directive = false;
+    for_each_error(root, [&](TSNode error) {
+        ++errors;
+        const uint32_t row = ts_node_start_point(error).row;
+        const auto next = std::lower_bound(
+            directives.begin(), directives.end(), row == 0 ? 0 : row - 1);
+        at_directive |= next != directives.end() &&
+                        *next <= ts_node_end_point(error).row + 1;
+    });
+    if (!at_directive) return nullptr;
+
+    Language language{};
+    if (!language_from_extension(ext, language)) return nullptr;
+    PooledParser parser(language);
+    if (!parser) return nullptr;
+    UniqueTree tree(ts_parser_parse_string(
+        parser.get(), nullptr, first.text.data(),
+        static_cast<uint32_t>(first.text.size())));
+    if (!tree) return nullptr;
+    int left = 0;
+    for_each_error(ts_tree_root_node(tree.get()), [&](TSNode) { ++left; });
+    return left < errors ? std::move(tree) : nullptr;
+}
+
+/// By line, from 0: true where an error of the tree below `root` can hide a
+/// function or a type: on its own lines, and in all of a declarator around it.
+std::vector<bool> damaged_lines(TSNode root, std::size_t lines) {
+    std::vector<bool> damaged(lines);
+    for_each_error(root, [&](TSNode error) {
+        const TSNode parent = ts_node_parent(error);
+        const bool in_declarator =
+            !ts_node_is_null(parent) &&
+            std::string_view(ts_node_type(parent)).ends_with("declarator");
+        const TSNode around = in_declarator ? parent : error;
+        const std::size_t end = std::min<std::size_t>(
+            ts_node_end_point(around).row + std::size_t{1}, lines);
+        for (std::size_t line = ts_node_start_point(around).row; line < end;
+             ++line) {
+            damaged[line] = true;
+        }
+    });
+    return damaged;
+}
+
+/// Whether `lines`, by line from 0, marks the line `line`, from 1.
+bool is_marked(const std::vector<bool>& lines, int line) {
+    return line >= 1 && line <= static_cast<int>(lines.size()) &&
+           lines[static_cast<std::size_t>(line - 1)];
+}
+
+bool is_function_or_type(const Symbol& symbol) {
+    switch (symbol.type) {
+        case SymbolType::Function:
+        case SymbolType::Method:
+        case SymbolType::Constructor:
+        case SymbolType::Class:
+        case SymbolType::Interface:
+        case SymbolType::Struct:
+        case SymbolType::Record:
+        case SymbolType::Enum:
+        case SymbolType::Delegate:
+        case SymbolType::Type:
+            return true;
+        default:
+            return false;
+    }
+}
+
+/// Keeps the entries whose line `lines` marks. `shapes` goes by the index of
+/// `complexity`.
+void keep_measured(std::vector<std::pair<PositionKey, int>>& complexity,
+                   std::vector<FunctionShape>& shapes,
+                   const std::vector<bool>& lines) {
+    std::size_t kept = 0;
+    for (std::size_t i = 0; i < complexity.size(); ++i) {
+        if (!is_marked(lines, complexity[i].first.line)) continue;
+        complexity[kept] = complexity[i];
+        shapes[kept++] = shapes[i];
+    }
+    complexity.resize(kept);
+    shapes.resize(kept);
+}
+
+}  // namespace
 
 // ---------------------------------------------------------------------------
 // UnifiedExtractor: init / reset / extract
@@ -136,7 +341,87 @@ void UnifiedExtractor::extract(TSTree* tree) {
     }
 
     current_level_ = 1;
+    FirstBranches first;
+    UniqueTree first_tree;
+    if ((is_c_family() || lang_ == LangId::CSharp) && ts_node_has_error(root)) {
+        first = first_branches(content_, is_c_family());
+        first_tree = parse_with_fewer_errors(first, ext_, root);
+    }
+    SideEffectResultMap other_files;
+    if (first_tree && side_effects_) other_files = side_effects_->take_results();
     visit_node(root);
+    if (first_tree) {
+        // The tree of the whole text tells about the other branches only, and
+        // about functions and types that an error left in this tree can hide.
+        const TSNode first_root = ts_tree_root_node(first_tree.get());
+        const std::vector<bool> damaged =
+            damaged_lines(first_root, first.other_branch.size());
+        std::vector<Symbol> named;
+        std::copy_if(symbols_.begin(), symbols_.end(),
+                     std::back_inserter(named), [&](const Symbol& symbol) {
+                         return is_function_or_type(symbol) &&
+                                is_marked(damaged, symbol.line);
+                     });
+        auto declarations = declarations_;
+        auto complexity = complexity_;
+        auto shapes = shapes_;
+        SideEffectResultMap records;
+        if (side_effects_) {
+            records = side_effects_->take_results();
+            side_effects_->merge_results(std::move(other_files));
+        }
+        keep_only(first.other_branch);
+        const std::string_view whole = std::exchange(content_, first.text);
+        visit_node(first_root);
+        content_ = whole;
+        lines_.clear();  // views into the text of the first branches
+        lines_initialized_ = false;
+
+        // Where this tree has a function or a type, the other misread it, or
+        // has the same one from another line on.
+        std::erase_if(named, [&](const Symbol& symbol) {
+            return std::any_of(
+                symbols_.begin(), symbols_.end(), [&](const Symbol& listed) {
+                    if (!is_function_or_type(listed)) return false;
+                    return listed.line == symbol.line ||
+                           (listed.type == symbol.type &&
+                            listed.name == symbol.name &&
+                            listed.line <= symbol.end_line &&
+                            symbol.line <= listed.end_line);
+                });
+        });
+        std::vector<bool> taken(first.other_branch.size());
+        for (Symbol& symbol : named) {
+            taken[static_cast<std::size_t>(symbol.line - 1)] = true;
+            symbols_.push_back(std::move(symbol));
+        }
+        // What stands first for a place counts.
+        absl::erase_if(declarations, [&](const auto& entry) {
+            return !is_marked(taken, entry.first.line + 1);
+        });
+        declarations_.insert(declarations.begin(), declarations.end());
+        keep_measured(complexity, shapes, taken);
+        complexity_.insert(complexity_.end(), complexity.begin(),
+                           complexity.end());
+        shapes_.insert(shapes_.end(), shapes.begin(), shapes.end());
+        if (side_effects_) {
+            absl::erase_if(records, [&](const auto& entry) {
+                const int line = entry.second.start_line;
+                return !is_marked(first.other_branch, line) &&
+                       !is_marked(taken, line);
+            });
+            side_effects_->merge_results(std::move(records));
+        }
+        const auto by_line = [](const auto& a, const auto& b) {
+            return a.line < b.line;
+        };
+        std::stable_sort(symbols_.begin(), symbols_.end(), by_line);
+        std::stable_sort(references_.begin(), references_.end(), by_line);
+        std::stable_sort(scopes_.begin(), scopes_.end(),
+                         [](const ScopeInfo& a, const ScopeInfo& b) {
+                             return a.start_line < b.start_line;
+                         });
+    }
     keep_one_reference_per_site();
 
     // Cython recovery: cpdef/cdef functions produce ERROR nodes the tree walk
@@ -145,6 +430,34 @@ void UnifiedExtractor::extract(TSTree* tree) {
     if (path_.ends_with(".pyx") || path_.ends_with(".pxd")) {
         recover_cython_callables();
     }
+}
+
+void UnifiedExtractor::keep_only(const std::vector<bool>& lines) {
+    const auto left_out = [&](int line) { return !is_marked(lines, line); };
+    const auto out_by_line = [&](const auto& found) {
+        return left_out(found.line);
+    };
+    std::erase_if(symbols_, out_by_line);
+    std::erase_if(references_, out_by_line);
+    std::erase_if(imports_, out_by_line);
+    std::erase_if(blocks_, [&](const BlockBoundary& block) {
+        return left_out(block.start + 1);
+    });
+    std::erase_if(scopes_, [&](const ScopeInfo& scope) {
+        return scope.type != ScopeType::File &&
+               scope.type != ScopeType::Folder && left_out(scope.start_line);
+    });
+    keep_measured(complexity_, shapes_, lines);
+    absl::erase_if(declarations_, [&](const auto& entry) {
+        return left_out(entry.first.line + 1);
+    });
+    absl::erase_if(declared_names_, [&](const auto& place) {
+        return left_out(place.first);
+    });
+    // Of a node and of a function of the tree just left.
+    handled_nodes_.clear();
+    else_ifs_.clear();
+    local_var_types_.clear();
 }
 
 ExtractionResults UnifiedExtractor::get_results() const {
@@ -726,6 +1039,7 @@ TSNode UnifiedExtractor::first_declaring_child(TSNode node) {
         TSNode child = ts_node_child(node, i);
         const std::string_view type = get_node_type(child);
         if (type == "attribute_list" || type == "attribute_declaration" ||
+            type == "preproc_if_in_attribute_list" ||
             type == "annotation" || type == "marker_annotation" ||
             type == "decorator") {
             after_attribute = true;
