@@ -51,7 +51,7 @@ _Avoid_: composite ID
 
 **Definition**: the place where a symbol is declared with its content. `lci def` finds it.
 
-**Declaration without a body**: a prototype or forward declaration in C and C++, or an overload signature in TypeScript. It has no symbol, so an outline only counts them. In Go, C#, Java, PHP and Kotlin, a method that an interface declares is a symbol like any other.
+**Declaration without a body**: a prototype or forward declaration in C and C++, or a function or method signature in TypeScript. A function has a symbol for each, marked `declaration`, and a call goes to it only when the index has no definition. A class that is only named (`class Edge;`) has none, so an outline counts it. In Go, C#, Java, PHP and Kotlin, a method that an interface declares is a symbol like any other.
 
 **Exported**: visible outside its file or module by the rules of its language.
 

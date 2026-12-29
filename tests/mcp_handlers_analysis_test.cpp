@@ -2866,6 +2866,7 @@ Symbol snc_sym(const std::string& name, SymbolType type, int line,
     s.end_line = line;
     s.end_column = 80;
     s.declaration_only = decl_only;
+    s.abstract_method = decl_only;
     return s;
 }
 

@@ -103,7 +103,9 @@ DeadCode find_dead_code(const InsightContext& ctx, bool flow) {
                 indexer.get_file_path(fid), project_root);
             for (const auto& sym :
                  rt_snap->get_file_enhanced_symbols(fid)) {
-                if (sym == nullptr || !sym->is_exported) continue;
+                if (sym == nullptr || !sym->is_exported ||
+                    sym->symbol.is_prototype())
+                    continue;
                 auto t = sym->symbol.type;
                 if (t != SymbolType::Function &&
                     t != SymbolType::Class &&
@@ -182,7 +184,7 @@ DeadCode find_dead_code(const InsightContext& ctx, bool flow) {
         for (auto fid : fids) {
             for (const auto& sym :
                  rt_snap->get_file_enhanced_symbols(fid)) {
-                if (sym != nullptr && sym->symbol.declaration_only)
+                if (sym != nullptr && sym->symbol.is_dispatched())
                     iface_method_names.insert(sym->symbol.name);
             }
         }

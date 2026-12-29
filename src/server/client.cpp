@@ -219,6 +219,7 @@ std::optional<DefinitionList> Client::get_definition(
             loc.line = d.value("line", 0);
             loc.column = d.value("column", 0);
             loc.signature = d.value("signature", "");
+            loc.declaration = d.value("declaration", false);
             loc.doc_comment = d.value("doc_comment", "");
             out.definitions.push_back(std::move(loc));
         }

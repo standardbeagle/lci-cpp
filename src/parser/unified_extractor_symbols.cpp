@@ -113,6 +113,20 @@ void UnifiedExtractor::process_symbol_node(TSNode node,
         // Rust trait method SIGNATURE (no body): a declaration-only Method.
         if (lang_ == LangId::Rust) extract_rust_method(node);
 
+    } else if (node_type == "function_signature") {
+        // TypeScript: an overload, or a function of `declare module`.
+        add_prototype(node, field(node, "name"), SymbolType::Function, false);
+
+    } else if (node_type == "method_signature" ||
+               node_type == "abstract_method_signature") {
+        // An interface has the same node: its members are no symbols.
+        const TSNode parent = ts_node_parent(node);
+        if (!ts_node_is_null(parent) &&
+            get_node_type(parent) == "class_body") {
+            add_prototype(node, field(node, "name"), SymbolType::Method,
+                          node_type == "abstract_method_signature");
+        }
+
     } else if (node_type == "macro_definition" && lang_ == LangId::Rust) {
         // macro_rules! name { ... } — the closest existing kind is Function;
         // no Macro variant exists in SymbolType.
@@ -341,7 +355,10 @@ void UnifiedExtractor::process_symbol_node(TSNode node,
         if (is_c_family()) extract_cpp_init_declarator(node);
 
     } else if (node_type == "declaration") {
-        if (is_c_family()) extract_cpp_local_declaration(node);
+        if (is_c_family()) {
+            extract_cpp_local_declaration(node);
+            extract_cpp_prototypes(node);
+        }
 
     } else if (node_type == "const_declaration") {
         if (lang_ == LangId::Go) {
@@ -416,6 +433,7 @@ void UnifiedExtractor::process_symbol_node(TSNode node,
             extract_csharp_field(node);
         } else if (is_c_family()) {
             extract_cpp_fields(node);
+            extract_cpp_prototypes(node);
         } else if (lang_ == LangId::Go &&
                    ts_node_is_null(ts_node_child_by_field_name(
                        node, "name",
@@ -650,6 +668,18 @@ Symbol* UnifiedExtractor::extract_method(TSNode node) {
     return sym;
 }
 
+void UnifiedExtractor::add_prototype(TSNode node, TSNode name_node,
+                                     SymbolType type, bool abstract) {
+    Symbol* sym = add_declaration(node, name_node, type);
+    if (sym == nullptr) return;
+    describe_callable(*sym, node);
+    // Of this function: `void f(int), g(int, int);` declares two.
+    sym->parameter_count = count_parameter_names(ts_node_parent(name_node));
+    sym->declaration_only = true;
+    sym->abstract_method = abstract;
+    note_declaration(node, extract_signature(node));
+}
+
 void UnifiedExtractor::extract_function_definition_method(TSNode node) {
     // Python's name field; C/C++ declarator peel — one shared resolver.
     std::string_view name = extract_function_name(node, "function_definition");
@@ -817,8 +847,16 @@ void UnifiedExtractor::extract_field(TSNode node) {
 void UnifiedExtractor::process_declaration_node(TSNode node,
                                                 std::string_view node_type) {
     if (!is_declaration_node(node_type)) return;
+    const bool callable =
+        node_type == "function_declaration" ||
+        node_type == "function_definition" || node_type == "function_item" ||
+        node_type == "method_declaration" ||
+        node_type == "method_definition" || node_type == "method" ||
+        node_type == "singleton_method";
+    note_declaration(node, callable ? extract_signature(node) : std::string{});
+}
 
-    std::string signature = extract_signature(node, node_type);
+void UnifiedExtractor::note_declaration(TSNode node, std::string signature) {
     std::string doc_comment = extract_doc_comment(node);
 
     TSPoint start = declaration_start(node);
@@ -832,16 +870,7 @@ void UnifiedExtractor::process_declaration_node(TSNode node,
     declarations_.try_emplace(key, std::move(info));
 }
 
-std::string UnifiedExtractor::extract_signature(TSNode node,
-                                                std::string_view node_type) {
-    if (node_type != "function_declaration" &&
-        node_type != "function_definition" && node_type != "function_item" &&
-        node_type != "method_declaration" &&
-        node_type != "method_definition" && node_type != "method" &&
-        node_type != "singleton_method") {
-        return {};
-    }
-
+std::string UnifiedExtractor::extract_signature(TSNode node) {
     TSNode first = first_declaring_child(node);
     uint32_t start_byte =
         ts_node_start_byte(ts_node_is_null(first) ? node : first);

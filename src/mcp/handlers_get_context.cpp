@@ -416,6 +416,7 @@ nlohmann::json build_object_context(const EnhancedSymbol& sym,
     }
     ctx["symbol_type"] = std::string(to_string(sym.symbol.type));
     ctx["symbol_name"] = sym.symbol.name;
+    ElementLevels::declaration(ctx, sym);
     ctx["is_exported"] = sym.is_exported;
     const std::string& definition =
         sym.signature.empty() ? sym.symbol.name : sym.signature;

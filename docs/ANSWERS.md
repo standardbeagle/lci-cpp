@@ -80,7 +80,6 @@ The functions and types of every file, not only of the sample, against `lci brow
 |---|---|---|
 | Functions and values held as members of an object literal (`{onDownloadProgress: () => ...}`), and Python's `self.x`, have no symbol, and nothing says so | `browse`, `symbols`, `def`, `inspect`, `get_context` | 01max3zw9pwkdz1q8rpk505fbv |
 | The use counts of `inspect` go by name: overloads and members of the same name are counted together (`Write` 24 for 6). A parameter that is called goes to a project function of its name | `inspect`, `callers`, `tree` | 01max3zwnzkm3qjc2nfr8nycm9 |
-| C and C++ prototypes and TypeScript overload signatures have no symbol. `browse` says how many it leaves out; `context` can give the text of another overload | `browse`, `context` | 01max3zvwqcps2a4dr6r41cc30 |
 | A declaration that `#if` cuts in two, and sometimes the class around it, has no symbol. `browse` says so; `def`, `refs` and `callers` do not | all by name | 01max926j9v04tm8weyqyyx32d |
 
 The other differences are not faults of lci, or are not decided:
@@ -105,4 +104,4 @@ The other differences are not faults of lci, or are not decided:
   `code_insight`, and effects that a function has only through what it calls were not held
   against an outside source.
 - The parser cannot always tell `const std::string dir(root);` outside a function from a
-  prototype; `browse` then counts one declaration too many.
+  prototype; `browse` then lists it as a declaration of a function.

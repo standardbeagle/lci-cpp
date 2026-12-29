@@ -156,7 +156,11 @@ GatheredCorpus gather_file_symbol_data(
         fsd.path = std::move(path);
         fsd.owner = rt_snap;
         fsd.symbols.reserve(syms.size());
-        for (const auto& sym : syms) fsd.symbols.push_back(sym.get());
+        for (const auto& sym : syms) {
+            // The function is counted where its body is.
+            if (!sym->symbol.is_prototype()) fsd.symbols.push_back(sym.get());
+        }
+        if (fsd.symbols.empty()) continue;
         corpus.analyzed.push_back(std::move(fsd));
     }
     return corpus;

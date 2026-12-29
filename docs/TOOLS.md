@@ -392,9 +392,12 @@ so: `total` counts every match, `showing` the listed ones, and `more_hint`
 names the `max` that lists them all. `locals_left_out` counts the matches that
 only `locals=true` lists. `symbols_unknown` (`oversize`, `minified_bundle` or
 `unsupported_grammar`) says that the file was indexed as text only: an empty
-list is then no proof of a file without symbols. `declarations_without_body` counts the C and C++
-prototypes and forward declarations (`class Edge;`) and the TypeScript overload
-signatures of the file, which have no symbol. `unread_parts` counts the parts
+list is then no proof of a file without symbols. A symbol with
+`"declaration": true` has its body elsewhere: a C or C++ prototype, a TypeScript
+overload signature, a method that a Go interface or a Rust trait declares.
+`def`, `get_context`, `list_symbols` and `inspect_symbol` say the same.
+`declarations_without_body` counts the C and C++ classes that the file only
+names (`class Edge;`), which have no symbol. `unread_parts` counts the parts
 that the parser could not read, often a declaration cut in two by `#if`: symbols
 in or around them can be missing. `stats`:
 `symbol_count`, `function_count`, `type_count`, `exported_count`,
