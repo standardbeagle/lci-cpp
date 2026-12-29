@@ -3936,19 +3936,21 @@ TEST(SymbolsPagingTest, AsksTheServerForNoMoreThanMax) {
         }
     }
 
-    // One page against forty. Best of five, and a ratio: load on the machine
-    // slows both sides.
-    auto best_of_five = [&](int max) {
-        auto best = std::chrono::steady_clock::duration::max();
-        for (int i = 0; i < 5; ++i) {
-            const auto start = std::chrono::steady_clock::now();
-            list("name", max);
-            best = std::min(best, std::chrono::steady_clock::now() - start);
-        }
-        return std::chrono::duration<double, std::milli>(best).count();
+    // One page against forty. Best of five, by turns, and a ratio: load on the
+    // machine slows both sides.
+    auto timed = [&](int max) {
+        const auto start = std::chrono::steady_clock::now();
+        list("name", max);
+        return std::chrono::duration<double, std::milli>(
+                   std::chrono::steady_clock::now() - start)
+            .count();
     };
-    const double one = best_of_five(1);
-    const double all = best_of_five(kTotal);
+    double one = timed(1);
+    double all = timed(kTotal);
+    for (int i = 1; i < 5; ++i) {
+        one = std::min(one, timed(1));
+        all = std::min(all, timed(kTotal));
+    }
     EXPECT_LT(one * 3, all) << "one row " << one << " ms, all rows " << all
                             << " ms";
 
