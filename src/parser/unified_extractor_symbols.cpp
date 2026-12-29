@@ -176,33 +176,6 @@ void UnifiedExtractor::extract_function(TSNode node,
         node);
 }
 
-// Rust inline test scaffolding: an item under a `mod tests` ancestor, or
-// carrying (or under a mod carrying) a #[cfg(test)] attribute. Preceding
-// attribute_item siblings hold the attributes in tree-sitter-rust.
-bool UnifiedExtractor::is_rust_test_scaffold(TSNode node) {
-    auto has_cfg_test_attr = [&](TSNode item) {
-        for (TSNode sib = ts_node_prev_named_sibling(item);
-             !ts_node_is_null(sib);
-             sib = ts_node_prev_named_sibling(sib)) {
-            std::string_view st = get_node_type(sib);
-            if (st != "attribute_item") break;
-            if (node_text(sib).find("cfg(test") != std::string_view::npos)
-                return true;
-        }
-        return false;
-    };
-    if (has_cfg_test_attr(node)) return true;
-    for (TSNode p = ts_node_parent(node); !ts_node_is_null(p);
-         p = ts_node_parent(p)) {
-        if (get_node_type(p) != "mod_item") continue;
-        TSNode nm =
-            ts_node_child_by_field_name(p, "name", static_cast<uint32_t>(4));
-        if (!ts_node_is_null(nm) && node_text(nm) == "tests") return true;
-        if (has_cfg_test_attr(p)) return true;
-    }
-    return false;
-}
-
 // Declared visibility adjusted for Rust semantics: no `pub` means
 // crate-private, and anything inside a `mod tests` block is test scaffolding
 // (ripgrep audit: #[cfg(test)] helpers dominated entry points, smells, and
@@ -321,13 +294,6 @@ void UnifiedExtractor::extract_function_definition_method(TSNode node) {
                is_constructor ? SymbolType::Constructor : SymbolType::Method,
                start, end)
         .parameter_count = count_parameter_names(node);
-}
-
-void UnifiedExtractor::extract_rust_method(TSNode node) {
-    Symbol* sym = extract_method(node);
-    // Rust trait method declarations (`fn method(&self);`) carry no body.
-    if (sym != nullptr && get_node_type(node) == "function_signature_item")
-        sym->declaration_only = true;
 }
 
 void UnifiedExtractor::extract_class(TSNode node) {
@@ -449,25 +415,6 @@ void UnifiedExtractor::extract_kotlin_property(TSNode node) {
     }
 
     add_declaration(node, name_node, kind);
-}
-
-void UnifiedExtractor::extract_impl(TSNode node) {
-    std::string_view name;
-    uint32_t count = ts_node_child_count(node);
-    for (uint32_t i = 0; i < count; ++i) {
-        TSNode child = ts_node_child(node, i);
-        std::string_view ct = get_node_type(child);
-        if (ct == "type_identifier" || ct == "generic_type") {
-            name = node_text(child);
-            break;
-        }
-    }
-    if (name.empty()) name = "impl";
-
-    const TSPoint start = declaration_start(node);
-    const TSPoint end = ts_node_end_point(node);
-    add_block(name, BlockType::Impl, start, end);
-    add_symbol(name, SymbolType::Impl, start, end);
 }
 
 void UnifiedExtractor::extract_variable(TSNode node) {
