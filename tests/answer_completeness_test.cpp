@@ -862,6 +862,20 @@ TEST_F(AnswerCompletenessTest, AFriendIsNoMemberOfItsClass) {
     }
 }
 
+// In a class, a template wraps another node than a plain member has.
+TEST_F(AnswerCompletenessTest, AMemberTemplateBelongsToItsClass) {
+    write("service.h",
+          "struct Service {\n  template <typename T>\n  void handle(T x);\n"
+          "};\n");
+    write("service.cc",
+          "template <typename T>\nvoid Service::handle(T x) {}\n"
+          "void Use() { Service s; s.handle(1); }\n");
+    write("other.cc", "void Unrelated() { handle(1); }\n");
+    index();
+    EXPECT_EQ(callees("Use"), (Names{"service.cc:Service::handle"}));
+    EXPECT_EQ(callees("Unrelated"), Names{});
+}
+
 TEST_F(AnswerCompletenessTest, EachPrototypeOfAStatementHasItsParameters) {
     write("both.h", "struct Both {\n  void One(int), Two(int, int);\n};\n");
     write("both.cc",

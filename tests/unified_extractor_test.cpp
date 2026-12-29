@@ -408,6 +408,8 @@ TEST(UnifiedExtractorTest, PrototypesAndSignaturesAreDeclarations) {
          "  explicit Plan(int n);\n  virtual ~Plan();\n"
          "  virtual int cost() const = 0;\n"
          "  bool operator==(const Plan& o) const;\n"
+         "  template <typename T> void keep(T x);\n"
+         "  template <typename T> friend void lend(T x);\n"
          "  FRIEND_TEST(Suite, Case);\n  int (*done)(int);\n"
          "  void stop() { Plan other(left); }\n  int left;\n};\n"
          "void run() { struct V { void in(); }; int near(int); }\n",
@@ -417,6 +419,8 @@ TEST(UnifiedExtractorTest, PrototypesAndSignaturesAreDeclarations) {
           {"~Plan", SymbolType::Method, 0, false},
           {"cost", SymbolType::Method, 0, true},
           {"operator==", SymbolType::Method, 1, false},
+          {"keep", SymbolType::Method, 1, false},
+          {"lend", SymbolType::Function, 1, false},
           {"in", SymbolType::Method, 0, false}}},
         {Language::TypeScript, ".ts",
          "export function size(x: string): number;\n"
