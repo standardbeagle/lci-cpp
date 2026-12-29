@@ -28,7 +28,7 @@ std::string plain_scope(std::string scope, std::string_view root) {
     }
     if (scope == root) return {};
     scope = std::string(relative_to_root(scope, root));
-    if (scope.starts_with("./")) scope.erase(0, 2);
+    while (scope.starts_with("./")) scope.erase(0, 2);
     return scope == "." ? std::string{} : scope;
 }
 
