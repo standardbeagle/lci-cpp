@@ -129,7 +129,7 @@ Targeted tests (build `lci_tests` only):
 ```
 cmake --build build/release --parallel --target lci_tests
 build/release/tests/lci_tests --gtest_filter='MasterIndexTest.*:FileScanner*:GitignoreParser*:GitignoreGitParity*:GeneratedArtifactsTest.*:FileContentStore*:FileWatcherTest.*:DebouncedRebuilderTest.*:PathClassifierTest.*'
-ctest --test-dir build/release -R 'lci_integration_suite|lci_index_size_smoke|lci_memory_soak' --output-on-failure
+ctest --test-dir build/release -R 'lci_integration_suite|IndexSizeSmoke|lci_memory_soak' --output-on-failure
 ```
 
 Goldens live in `tests/integration/goldens/{http,mcp,cli}`; the reindex golden substitutes `${CORPUS}` for the absolute path (`.claude/rules/worktree-isolation-and-goldens.md` rule 2 explains the worktree false failure).

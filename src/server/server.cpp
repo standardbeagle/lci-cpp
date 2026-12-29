@@ -1127,7 +1127,6 @@ void IndexServer::swap_indexing_thread(std::function<void()> body) {
 
 namespace {
 
-constexpr auto kReaperTick = std::chrono::milliseconds(500);
 // Registry-file mtime is the cross-process LRU key for eviction; refreshing
 // it on every request would be an fs write per request, so throttle.
 constexpr int64_t kRegistryTouchIntervalNs = 60'000'000'000;  // 60s
@@ -1140,6 +1139,12 @@ int64_t steady_now_ns() {
 }
 
 }  // namespace
+
+void IndexServer::set_reaper_timing_for_test(
+    std::chrono::milliseconds tick, std::chrono::milliseconds idle_timeout) {
+    reaper_tick_ = tick;
+    idle_timeout_for_test_ = idle_timeout;
+}
 
 void IndexServer::touch_activity() {
     const int64_t now_ns = steady_now_ns();
@@ -1457,13 +1462,14 @@ void IndexServer::reaper_loop() {
     // count.
     evict_excess_peers();
 
-    const auto idle_timeout =
-        std::chrono::seconds(config_.server.idle_timeout_sec);
+    const std::chrono::milliseconds idle_timeout =
+        idle_timeout_for_test_.value_or(
+            std::chrono::seconds(config_.server.idle_timeout_sec));
 
     for (;;) {
         {
             std::unique_lock lock(shutdown_mu_);
-            if (shutdown_cv_.wait_for(lock, kReaperTick, [this] {
+            if (shutdown_cv_.wait_for(lock, reaper_tick_, [this] {
                     return shutdown_requested_ ||
                            !running_.load(std::memory_order_acquire);
                 })) {
@@ -1565,7 +1571,7 @@ void IndexServer::reaper_loop() {
 
         // Idle exit is suppressed while indexing: a big initial index (or
         // /reindex) is work, not idleness.
-        if (idle_timeout > std::chrono::seconds(0) &&
+        if (idle_timeout > std::chrono::milliseconds(0) &&
             !indexing_active_.load(std::memory_order_acquire)) {
             const auto idle_ns =
                 steady_now_ns() -

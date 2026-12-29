@@ -444,6 +444,13 @@ class IndexServer {
     /// dir; the CLI server path enables it with the system temp dir.
     void enable_instance_registry(const std::string& dir);
 
+    /// Test hook: the lifecycle reaper's check interval (500 ms) and its idle
+    /// timeout (config.server.idle_timeout_sec, whole seconds), so that a test
+    /// sees an idle exit without waiting out real seconds. A zero timeout
+    /// disables idle exit, as in the config. Call before start().
+    void set_reaper_timing_for_test(std::chrono::milliseconds tick,
+                                    std::chrono::milliseconds idle_timeout);
+
     /// Publishes (or clears, with nullptr) an externally-built SearchEngine
     /// on a server constructed with an externally-managed index. Until an
     /// engine is published the server answers 503 "still indexing"; /status
@@ -703,6 +710,8 @@ class IndexServer {
     // shutdown_cv_, and the owner completes teardown via shutdown().
     std::thread reaper_thread_;
     std::atomic<int64_t> last_activity_ns_{0};
+    std::chrono::milliseconds reaper_tick_{500};
+    std::optional<std::chrono::milliseconds> idle_timeout_for_test_;
     std::atomic<int64_t> last_registry_touch_ns_{0};
     std::string registry_dir_;   // empty = registry/eviction disabled
     std::string registry_path_;  // this server's registry file, once published
