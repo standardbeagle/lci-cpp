@@ -2,6 +2,7 @@
 
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -202,8 +203,24 @@ class UnifiedExtractor {
     // --- Symbol/block/import extraction ---
     void process_symbol_node(TSNode node, std::string_view node_type);
 
+    /// The one place that adds a symbol. What more an extractor knows about it
+    /// goes into the returned one, which the next symbol may move.
+    Symbol& add_symbol(std::string_view name, SymbolType type, TSPoint start,
+                       TSPoint end);
+    void add_block(std::string_view name, BlockType type, TSPoint start,
+                   TSPoint end);
+    /// Adds what `node` declares under the name in `name_node`, with its block
+    /// if it has one. Where a declaration has no node of its own (a member of
+    /// an enum, a name in a pattern), its name is both. Null, and nothing
+    /// added, when there is no name.
+    Symbol* add_declaration(TSNode node, TSNode name_node, SymbolType type,
+                            std::optional<BlockType> block = std::nullopt);
+    void add_import(std::string_view path, TSNode node);
+    /// What every function and method says about itself in its declaration.
+    void describe_callable(Symbol& sym, TSNode node);
+
     void extract_function(TSNode node, std::string_view node_type);
-    void extract_method(TSNode node, std::string_view node_type);
+    Symbol* extract_method(TSNode node);
     /// Declared visibility from modifier children (private/protected/...).
     SymbolVisibility scan_declared_visibility(TSNode node);
     /// scan_declared_visibility adjusted for Rust (no pub = private; mod
@@ -221,30 +238,15 @@ class UnifiedExtractor {
     // Counts declared parameter names of a function/method node (the
     // Symbol::parameter_count writer). 0 when no parameter list resolves.
     uint8_t count_parameter_names(TSNode node);
-    void extract_class(TSNode node, std::string_view node_type);
-    void extract_interface(TSNode node);
+    void extract_class(TSNode node);
     void extract_type_declaration(TSNode node);
     void extract_type_alias(TSNode node);
     /// C-family `typedef ... Name;` (type_definition node) — the alias itself
     /// was never a symbol; a `typedef struct X {...} X;` only surfaced X:struct.
     void extract_c_typedef(TSNode node);
-    /// Rust `type Alias = T;` (type_item) -> Type.
-    void extract_rust_type_item(TSNode node);
-    /// Rust `const`/`static` item -> Constant / Variable.
-    void extract_rust_const(TSNode node, SymbolType kind);
-    /// Rust `union U { ... }` -> Struct.
-    void extract_rust_union(TSNode node);
-    /// Rust `macro_rules! name { ... }` -> Function (no Macro kind exists).
-    void extract_rust_macro(TSNode node);
     /// Kotlin `companion object [Name] { ... }` -> Companion.
     void extract_kotlin_companion(TSNode node);
-    void extract_struct(TSNode node);
-    void extract_enum(TSNode node);
-    void add_enum_member(TSNode name_node);
-    void extract_trait(TSNode node);
     void extract_impl(TSNode node);
-    void extract_module(TSNode node);
-    void extract_namespace(TSNode node);
     void extract_variable(TSNode node);
     /// Adds one variable per name that a destructuring pattern declares.
     void extract_pattern_variables(TSNode pattern);
@@ -252,10 +254,11 @@ class UnifiedExtractor {
     /// `a.b` and `a[0]` in it use `a` and are left out.
     void pattern_names(TSNode pattern, int depth,
                        std::vector<TSNode>& names);
-    void add_symbol(std::string_view name, SymbolType type, TSNode span);
     /// Python `name = value` at module or class-body level -> Variable.
     /// Function-local assignments are deliberately not indexed.
     void extract_python_assignment(TSNode node);
+    /// Adds the Cython functions that the Python grammar has no node for.
+    void recover_cython_callables();
     /// Ruby `CONST = value` -> Constant.
     void extract_ruby_constant(TSNode node);
     /// Ruby `attr_accessor :a, :b` -> one Method symbol per symbol argument.
@@ -276,39 +279,22 @@ class UnifiedExtractor {
     void extract_cpp_fields(TSNode node);
     void extract_go_embedded_field(TSNode node);
 
-    // --- Language-specific extraction (in parse_methods.cpp) ---
-    // Java
-    void extract_java_constructor(TSNode node);
+    // --- Language-specific extraction (in unified_extractor_<family>.cpp) ---
+    // Java and C#, so with the shared ones
+    void extract_constructor_declaration(TSNode node);
+    // C#
     /// Name of the C# type that `node` is declared in; empty outside one.
     std::string_view enclosing_type_name(TSNode node);
-    void extract_annotation_type(TSNode node);
-    void extract_java_import(TSNode node);
-    void extract_package_declaration(TSNode node);
-    // C#
-    void extract_record(TSNode node);
-    void extract_csharp_property(TSNode node);
     void extract_using_directive(TSNode node);
-    void extract_delegate(TSNode node);
     void extract_csharp_declarators(TSNode node, SymbolType type);
     void extract_event(TSNode node);
     void extract_csharp_field(TSNode node);
     // PHP
-    void extract_php_trait(TSNode node);
-    void extract_php_namespace(TSNode node);
-    void extract_php_use(TSNode node);
     void extract_php_const(TSNode node);
     void extract_php_property(TSNode node);
     // C/C++
-    void extract_struct_specifier(TSNode node);
-    void extract_enum_specifier(TSNode node);
-    void extract_cpp_namespace(TSNode node);
     void extract_preproc_include(TSNode node);
-    void extract_using_declaration(TSNode node);
-    // Rust
-    void extract_rust_use(TSNode node);
     // Kotlin
-    void extract_kotlin_object(TSNode node);
-    void extract_kotlin_import(TSNode node);
     /// Kotlin `val`/`var` property: Class body -> Property, file level ->
     /// Variable, `const val` -> Constant. Function-local declarations are
     /// skipped (they are not top-level symbols).
@@ -316,12 +302,10 @@ class UnifiedExtractor {
     // Zig
     void extract_zig_import(TSNode node);
     void extract_zig_struct(TSNode node);
-    // Ruby
 
     // Import extraction
     void extract_js_import(TSNode node);
-    void extract_python_import(TSNode node);
-    void extract_go_import(TSNode node, std::string_view node_type);
+    void extract_go_import(TSNode node);
 
     bool is_arrow_function_declarator(TSNode node);
 
@@ -332,7 +316,7 @@ class UnifiedExtractor {
     /// The string that opens the body of a function or class; empty if none.
     std::string_view python_docstring(TSNode node);
 
-    // --- Reference extraction ---
+    // --- Reference extraction (in unified_extractor_<family>.cpp) ---
     void process_reference_node(TSNode node, std::string_view node_type);
     void process_go_reference(TSNode node, std::string_view node_type);
     void process_js_reference(TSNode node, std::string_view node_type);
@@ -344,6 +328,13 @@ class UnifiedExtractor {
     void process_kotlin_reference(TSNode node, std::string_view node_type);
     void process_ruby_reference(TSNode node, std::string_view node_type);
     void process_zig_reference(TSNode node, std::string_view node_type);
+    void process_c_family_reference(TSNode node, std::string_view node_type);
+    // Of several languages, in unified_extractor_references.cpp:
+    /// Adds a call through a receiver, as "Type.method" where its type is known.
+    void add_qualified_call(Reference cref, std::string_view recv_text,
+                            std::string_view method_text);
+    void seed_method_types(TSNode node);
+    void add_constructor_call(TSNode node);
     Reference create_reference(TSNode node, ReferenceType ref_type,
                                RefStrength strength);
     // Call reference on the callee-name node with the call site's argument
@@ -355,7 +346,7 @@ class UnifiedExtractor {
     // --- Complexity tracking ---
     void count_complexity_point(TSNode node, std::string_view node_type);
 
-    // --- Type relationship extraction (in unified_extractor_types.cpp) ---
+    // --- Type relationship extraction (in unified_extractor_<family>.cpp) ---
     void process_type_relationships(TSNode node, std::string_view node_type);
     void process_go_type_relationships(TSNode node, std::string_view node_type);
     void process_js_type_relationships(TSNode node, std::string_view node_type);

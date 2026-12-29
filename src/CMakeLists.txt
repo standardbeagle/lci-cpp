@@ -23,13 +23,22 @@ add_library(lci_lib STATIC
     parser/parser.cpp
     parser/svelte_script.cpp
     parser/parser_pool.cpp
-    parser/parse_methods.cpp
     parser/unified_extractor.cpp
     parser/unified_extractor_symbols.cpp
     parser/unified_extractor_references.cpp
     parser/unified_extractor_side_effects.cpp
     parser/unified_extractor_catch_sites.cpp
-    parser/unified_extractor_types.cpp
+    parser/unified_extractor_go.cpp
+    parser/unified_extractor_js_ts.cpp
+    parser/unified_extractor_python.cpp
+    parser/unified_extractor_java.cpp
+    parser/unified_extractor_csharp.cpp
+    parser/unified_extractor_rust.cpp
+    parser/unified_extractor_php.cpp
+    parser/unified_extractor_kotlin.cpp
+    parser/unified_extractor_ruby.cpp
+    parser/unified_extractor_zig.cpp
+    parser/unified_extractor_c_family.cpp
     config/gitignore.cpp
     indexing/binary_detector.cpp
     indexing/generated_artifacts.cpp

@@ -10,160 +10,11 @@
 #include <absl/container/flat_hash_set.h>
 #include <tree_sitter/api.h>
 
-#include <algorithm>
 #include <cstring>
 #include <filesystem>
 #include <string>
 
 namespace lci::parser {
-
-namespace {
-
-// First named child of the given type, or a null node. Used to recover names
-// from fieldless grammars (tree-sitter-kotlin exposes no `name` field).
-
-// Bare Go type name from a decorated type token: "*chi.Mux"/"[]Mux" -> "Mux".
-std::string go_bare_type(std::string_view t) {
-    size_t i = 0;
-    while (i < t.size() &&
-           (t[i] == '*' || t[i] == '&' || t[i] == '[' || t[i] == ']'))
-        ++i;
-    t = t.substr(i);
-    if (auto d = t.rfind('.'); d != std::string_view::npos) t = t.substr(d + 1);
-    return std::string(t);
-}
-
-// Recovers Cython callable definitions that tree-sitter-python cannot parse.
-// `cpdef name(...)` / `cdef [ret] name(...)` degrade to an ERROR node under the
-// Python grammar (the leading keyword is read as a stray identifier), so no
-// function_definition is produced and the normal extractor path never fires.
-// A light per-line scan recovers the function symbol directly. Cython class
-// definitions (`cdef class Foo`) already recover as class_definition nodes and
-// plain `def` bodies parse normally, so only cpdef/cdef *functions* need this.
-/// True when a C/C++ class/struct/enum specifier carries a body — i.e. it
-/// is a DEFINITION. Bodyless specifiers are forward declarations or type
-/// usage (`struct Foo x;`) and must not create symbols.
-bool cpp_specifier_has_body(TSNode node) {
-    TSNode body = ts_node_child_by_field_name(
-        node, "body", static_cast<uint32_t>(4));
-    return !ts_node_is_null(body);
-}
-
-// True when a function_definition node is directly in a class body and is
-// therefore a METHOD, not a free Function. Python: a block under a
-// class_definition (climbing through decorated_definition wrappers). C/C++:
-// a field_declaration_list (the class/struct/union specifier body). The old
-// in_class_body_ flag spanned the whole class subtree, so a Python def
-// nested inside a method read as Method and a C++ in-class
-// function_definition (class_specifier was never flagged) read as Function.
-bool function_definition_is_method(TSNode node) {
-    TSNode p = ts_node_parent(node);
-    while (!ts_node_is_null(p) &&
-           std::string_view(ts_node_type(p)) == "decorated_definition") {
-        p = ts_node_parent(p);
-    }
-    if (ts_node_is_null(p)) return false;
-    std::string_view pt(ts_node_type(p));
-    if (pt == "block") {
-        TSNode gp = ts_node_parent(p);
-        return !ts_node_is_null(gp) &&
-               std::string_view(ts_node_type(gp)) == "class_definition";
-    }
-    return pt == "field_declaration_list";
-}
-
-bool is_ident_char(char c) {
-    return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
-           (c >= '0' && c <= '9') || c == '_';
-}
-
-bool is_type_def_keyword(std::string_view w) {
-    return w == "class" || w == "struct" || w == "union" || w == "enum" ||
-           w == "cppclass" || w == "packed" || w == "fused";
-}
-
-std::vector<Symbol> scan_cython_callables(std::string_view content,
-                                          FileID file_id) {
-    std::vector<Symbol> out;
-    size_t pos = 0;
-    int line_no = 0;
-    while (pos <= content.size()) {
-        ++line_no;
-        size_t eol = content.find('\n', pos);
-        std::string_view line =
-            content.substr(pos, eol == std::string_view::npos
-                                     ? std::string_view::npos
-                                     : eol - pos);
-        pos = (eol == std::string_view::npos) ? content.size() + 1 : eol + 1;
-
-        // Skip indentation, record it for the symbol column.
-        size_t indent = 0;
-        while (indent < line.size() &&
-               (line[indent] == ' ' || line[indent] == '\t'))
-            ++indent;
-        if (indent >= line.size() || line[indent] == '#') continue;
-
-        // Match a leading `cpdef` / `cdef` / `def` keyword on a word boundary.
-        // Plain `def` is included because tree-sitter's error recovery around a
-        // preceding cpdef/cdef often collapses following `def` bodies into the
-        // same ERROR node, so they never reach the grammar's function path.
-        std::string_view rest = line.substr(indent);
-        size_t kw_len = 0;
-        if (rest.rfind("cpdef", 0) == 0)
-            kw_len = 5;
-        else if (rest.rfind("cdef", 0) == 0)
-            kw_len = 4;
-        else if (rest.rfind("def", 0) == 0)
-            kw_len = 3;
-        else
-            continue;
-        if (kw_len < rest.size() && is_ident_char(rest[kw_len])) continue;
-
-        // The first word after the keyword may not introduce a type/aggregate
-        // definition (those recover through the grammar as their own nodes).
-        size_t after = kw_len;
-        while (after < rest.size() &&
-               (rest[after] == ' ' || rest[after] == '\t'))
-            ++after;
-        size_t word_end = after;
-        while (word_end < rest.size() && is_ident_char(rest[word_end]))
-            ++word_end;
-        if (is_type_def_keyword(rest.substr(after, word_end - after))) continue;
-
-        // The function name is the identifier immediately preceding the first
-        // parameter-list `(`.
-        size_t paren = rest.find('(', kw_len);
-        if (paren == std::string_view::npos) continue;
-
-        // An `=` before that paren means this is a typed assignment whose value
-        // is a call, e.g. `cdef int n = _effective_n_threads()`, not a
-        // definition. Reject so call sites are not mistaken for declarations.
-        if (rest.substr(kw_len, paren - kw_len).find('=') !=
-            std::string_view::npos)
-            continue;
-        size_t name_end = paren;
-        while (name_end > kw_len &&
-               (rest[name_end - 1] == ' ' || rest[name_end - 1] == '\t'))
-            --name_end;
-        size_t name_begin = name_end;
-        while (name_begin > kw_len && is_ident_char(rest[name_begin - 1]))
-            --name_begin;
-        if (name_begin >= name_end) continue;
-
-        Symbol sym;
-        sym.name = std::string(rest.substr(name_begin, name_end - name_begin));
-        sym.type = SymbolType::Function;
-        sym.file_id = file_id;
-        sym.line = line_no;
-        sym.column = static_cast<int>(indent + name_begin) + 1;
-        sym.end_line = line_no;
-        sym.end_column = static_cast<int>(indent + name_end) + 1;
-        out.push_back(std::move(sym));
-    }
-    return out;
-}
-
-}  // namespace
 
 // ---------------------------------------------------------------------------
 // UnifiedExtractor: init / reset / extract
@@ -288,20 +139,7 @@ void UnifiedExtractor::extract(TSTree* tree) {
     // cannot turn into symbols. Detect Cython by the real path (ext_ has been
     // normalised to ".py") and recover them from a light source scan.
     if (path_.ends_with(".pyx") || path_.ends_with(".pxd")) {
-        // One pass over existing symbols instead of an any_of scan per
-        // recovered callable — large .pyx files made that quadratic. Keys
-        // are owned copies: views into symbols_ would dangle when push_back
-        // reallocates the vector (SSO names relocate on move).
-        absl::flat_hash_set<std::pair<int, std::string>> seen;
-        seen.reserve(symbols_.size());
-        for (const Symbol& s : symbols_) {
-            seen.emplace(s.line, s.name);
-        }
-        for (auto& sym : scan_cython_callables(content_, file_id_)) {
-            if (seen.emplace(sym.line, sym.name).second) {
-                symbols_.push_back(std::move(sym));
-            }
-        }
+        recover_cython_callables();
     }
 }
 
@@ -590,6 +428,75 @@ bool UnifiedExtractor::is_loop_node(std::string_view t) {
            t == "foreach_statement";
 }
 
+bool UnifiedExtractor::is_c_family() const {
+    return family_ == LangFamily::kCFamily;
+}
+
+void UnifiedExtractor::count_complexity_point(TSNode node,
+                                              std::string_view node_type) {
+    if (complexity_stack_.empty()) return;
+    // Only named nodes are decision points. Every bundled grammar also emits
+    // ANONYMOUS keyword tokens whose type is the keyword itself (`if`,
+    // `for`, `while`, `when`, `rescue`), so matching on the type alone
+    // counted each `if` statement twice: once for `if_statement` and once
+    // for its `if` token. Ruby's bare names (if, while, when, rescue,
+    // conditional, binary, ...) are named statement nodes and still count.
+    if (!ts_node_is_named(node)) return;
+    int& top = complexity_stack_.back();
+
+    if (node_type == "if_statement" || node_type == "if_expression" ||
+        node_type == "if" || node_type == "unless" || node_type == "elsif" ||
+        node_type == "elif_clause" ||            // Python
+        node_type == "if_modifier" || node_type == "unless_modifier") {
+        ++top;
+    } else if (node_type == "for_statement" ||
+               node_type == "for_range_statement" ||
+               node_type == "for_in_statement" ||
+               node_type == "foreach_statement" ||  // C# / PHP
+               node_type == "while_statement" ||
+               node_type == "do_while_statement" ||
+               node_type == "while_expression" ||   // Rust
+               node_type == "for_expression" ||     // Rust
+               node_type == "for" || node_type == "while" ||
+               node_type == "until" ||
+               node_type == "while_modifier" ||
+               node_type == "until_modifier") {
+        ++top;
+    } else if (node_type == "case_clause" || node_type == "case_statement" ||
+               node_type == "expression_case" ||
+               node_type == "type_case" ||
+               node_type == "match_arm" ||          // Rust
+               node_type == "when_entry" ||         // Kotlin
+               node_type == "switch_case" ||        // JS / TS
+               node_type == "switch_default" ||     // JS / TS
+               node_type == "switch_label" ||       // Java
+               node_type == "switch_section" ||     // C#
+               node_type == "when" || node_type == "in_clause") {
+        ++top;
+    } else if (node_type == "conditional_expression" ||
+               node_type == "ternary_expression" ||
+               node_type == "conditional") {
+        ++top;
+    } else if (node_type == "catch_clause" ||
+               node_type == "except_clause" ||
+               node_type == "rescue" || node_type == "rescue_modifier") {
+        ++top;
+    } else if (node_type == "binary_expression" ||
+               node_type == "boolean_operator" ||   // Python
+               node_type == "binary") {
+        if (ts_node_child_count(node) >= 3) {
+            TSNode op = ts_node_child(node, 1);
+            if (!ts_node_is_null(op)) {
+                std::string_view op_type = get_node_type(op);
+                if (op_type == "&&" || op_type == "||" ||
+                    op_type == "and" || op_type == "or") {
+                    ++top;
+                }
+            }
+        }
+    }
+}
+
 bool UnifiedExtractor::is_declaration_node(std::string_view t) {
     return t == "function_declaration" || t == "method_declaration" ||
            t == "function_definition" || t == "function_item" ||
@@ -855,27 +762,6 @@ bool UnifiedExtractor::process_scope_node(TSNode node,
         scope_type = ScopeType::Class;
         name = std::string(node_text(n));
 
-    } else if (lang_ == LangId::Zig &&
-               node_type == "variable_declaration") {
-        // Zig: `const A = struct { ... };`. The container is an initializer of a
-        // variable_declaration; name the Class scope after the const identifier
-        // so member fns get an owning-type entry. Plain vars (no struct/union
-        // child) are left to fall through as non-scoping.
-        std::string_view zname;
-        bool is_container = false;
-        uint32_t cc = ts_node_child_count(node);
-        for (uint32_t i = 0; i < cc; ++i) {
-            TSNode c = ts_node_child(node, i);
-            std::string_view ct(ts_node_type(c));
-            if (ct == "identifier" && zname.empty())
-                zname = node_text(c);
-            else if (ct == "struct_declaration" || ct == "union_declaration")
-                is_container = true;
-        }
-        if (!is_container || zname.empty()) return false;
-        scope_type = ScopeType::Class;
-        name = std::string(zname);
-
     } else if (node_type == "function_declaration" ||
                node_type == "function_definition" ||
                node_type == "function_item") {
@@ -966,378 +852,5 @@ bool UnifiedExtractor::process_scope_node(TSNode node,
     out.end_line = end_line;
     return true;
 }
-
-std::string_view UnifiedExtractor::extract_go_type_name(TSNode node) {
-    uint32_t count = ts_node_child_count(node);
-    for (uint32_t i = 0; i < count; ++i) {
-        TSNode child = ts_node_child(node, i);
-        if (get_node_type(child) == "type_spec") {
-            uint32_t spec_count = ts_node_child_count(child);
-            for (uint32_t j = 0; j < spec_count; ++j) {
-                TSNode spec_child = ts_node_child(child, j);
-                if (get_node_type(spec_child) == "type_identifier") {
-                    return node_text(spec_child);
-                }
-            }
-        }
-    }
-    return {};
-}
-
-// ---------------------------------------------------------------------------
-// Symbol / block / import extraction
-// ---------------------------------------------------------------------------
-
-void UnifiedExtractor::process_symbol_node(TSNode node,
-                                           std::string_view node_type) {
-    // === FUNCTIONS ===
-    if (node_type == "function_declaration" ||
-        node_type == "generator_function_declaration" ||
-        node_type == "func_literal") {
-        extract_function(node, node_type);
-
-    } else if (node_type == "function_definition") {
-        if (function_definition_is_method(node)) {
-            extract_function_definition_method(node);
-        } else {
-            extract_function(node, node_type);
-        }
-
-    } else if (node_type == "function_item") {
-        if (in_trait_or_impl_body_) {
-            extract_rust_method(node);
-        } else {
-            extract_function(node, node_type);
-        }
-
-    } else if (node_type == "function_signature_item") {
-        // Rust trait method SIGNATURE (no body): a declaration-only Method.
-        if (lang_ == LangId::Rust) extract_rust_method(node);
-
-    } else if (node_type == "macro_definition" && lang_ == LangId::Rust) {
-        // macro_rules! name { ... } — the closest existing kind is Function;
-        // no Macro variant exists in SymbolType.
-        extract_rust_macro(node);
-
-    } else if (node_type == "method_definition" ||
-               node_type == "method_declaration" ||
-               node_type == "method" || node_type == "singleton_method") {
-        extract_method(node, node_type);
-
-    } else if (node_type == "arrow_function" ||
-               node_type == "function_expression" ||
-               node_type == "generator_function") {
-        TSNode parent = ts_node_parent(node);
-        if (!ts_node_is_null(parent) &&
-            get_node_type(parent) == "variable_declarator") {
-            extract_arrow_function_dual(node, parent);
-        }
-
-    // === CLASSES ===
-    } else if (node_type == "class_declaration" ||
-               node_type == "class_definition" ||
-               node_type == "class_specifier" ||
-               node_type == "class") {
-        // C/C++ specifiers without a body are forward declarations (or
-        // `struct Foo x;` usage sites), not definitions: they produced one
-        // phantom Class symbol PER forward declaration (7 for
-        // SideEffectAnalyzer alone), polluting `def`, making type-position
-        // resolution ambiguous, and flooding dead-export candidates.
-        if (node_type == "class_specifier" && !cpp_specifier_has_body(node))
-            return;
-        extract_class(node, node_type);
-
-    // === INTERFACES ===
-    } else if (node_type == "interface_declaration") {
-        extract_interface(node);
-
-    // === TYPES ===
-    } else if (node_type == "type_declaration") {
-        extract_type_declaration(node);
-
-    } else if (node_type == "type_item" && lang_ == LangId::Rust) {
-        extract_rust_type_item(node);
-
-    } else if (node_type == "type_definition") {
-        // C-family `typedef ... Name;`. The alias name was never a symbol:
-        // `typedef struct X {...} X;` surfaced only X:struct.
-        if (is_c_family()) extract_c_typedef(node);
-
-    } else if (node_type == "type_alias_declaration" ||
-               node_type == "type_alias" ||
-               node_type == "alias_declaration") {
-        extract_type_alias(node);
-
-    // === RUST CONST/STATIC ===
-    } else if (node_type == "const_item" && lang_ == LangId::Rust) {
-        extract_rust_const(node, SymbolType::Constant);
-
-    } else if (node_type == "static_item" && lang_ == LangId::Rust) {
-        extract_rust_const(node, SymbolType::Variable);
-
-    // === STRUCTS ===
-    } else if (node_type == "struct_item" ||
-               node_type == "struct_declaration") {
-        extract_struct(node);
-
-    } else if (node_type == "union_item" && lang_ == LangId::Rust) {
-        extract_rust_union(node);
-
-    } else if (node_type == "struct_specifier") {
-        if (!cpp_specifier_has_body(node)) return;  // fwd decl / usage
-        extract_struct_specifier(node);
-
-    // === ENUMS ===
-    } else if (node_type == "enum_declaration" ||
-               node_type == "enum_item") {
-        extract_enum(node);
-
-    } else if (node_type == "enum_specifier") {
-        if (!cpp_specifier_has_body(node)) return;  // fwd decl / usage
-        extract_enum_specifier(node);
-
-    } else if (node_type == "enum_member_declaration" ||  // C#
-               node_type == "enum_constant" ||            // Java
-               node_type == "enum_variant" ||             // Rust
-               node_type == "enumerator" ||               // C, C++
-               node_type == "enum_case" ||                // PHP
-               node_type == "enum_assignment") {          // TypeScript
-        add_enum_member(ts_node_child_by_field_name(
-            node, "name", static_cast<uint32_t>(std::strlen("name"))));
-
-    } else if (node_type == "enum_entry") {  // Kotlin
-        const uint32_t count = ts_node_named_child_count(node);
-        for (uint32_t i = 0; i < count; ++i) {
-            TSNode child = ts_node_named_child(node, i);
-            const std::string_view type = get_node_type(child);
-            if (type == "simple_identifier" || type == "identifier") {
-                add_enum_member(child);
-                break;
-            }
-        }
-
-    } else if (node_type == "enum_body" &&
-               family_ == LangFamily::kJsTs) {
-        // `enum State { Ready, Done }`: a member without a value has no node
-        // of its own around the name.
-        const uint32_t count = ts_node_named_child_count(node);
-        for (uint32_t i = 0; i < count; ++i) {
-            TSNode child = ts_node_named_child(node, i);
-            if (get_node_type(child) == "property_identifier") {
-                add_enum_member(child);
-            }
-        }
-
-    // === RECORDS (C#, Java) ===
-    } else if (node_type == "record_declaration") {
-        extract_record(node);
-
-    // === TRAITS/IMPLS (Rust) ===
-    } else if (node_type == "trait_item") {
-        extract_trait(node);
-
-    // === TRAITS (PHP) ===
-    } else if (node_type == "trait_declaration") {
-        extract_php_trait(node);
-
-    } else if (node_type == "impl_item") {
-        extract_impl(node);
-
-    // === MODULES/NAMESPACES ===
-    } else if (node_type == "module" || node_type == "mod_item") {
-        extract_module(node);
-
-    } else if (node_type == "namespace_declaration" ||
-               node_type == "file_scoped_namespace_declaration") {
-        extract_namespace(node);
-
-    } else if (node_type == "namespace_definition") {
-        if (lang_ == LangId::PHP) {
-            extract_php_namespace(node);
-        } else {
-            extract_cpp_namespace(node);
-        }
-
-    // === OBJECTS (Kotlin) ===
-    } else if (node_type == "object_declaration") {
-        extract_kotlin_object(node);
-
-    } else if (node_type == "companion_object" && lang_ == LangId::Kotlin) {
-        extract_kotlin_companion(node);
-
-    // === ANNOTATION TYPES (Java) ===
-    } else if (node_type == "annotation_type_declaration") {
-        extract_annotation_type(node);
-
-    // === DELEGATES (C#) ===
-    } else if (node_type == "delegate_declaration") {
-        extract_delegate(node);
-
-    // === EVENTS (C#) ===
-    } else if (node_type == "event_field_declaration") {
-        extract_event(node);
-
-    // === VARIABLES ===
-    } else if (node_type == "variable_declarator") {
-        TSNode parent = ts_node_parent(node);
-        TSNode grandparent = ts_node_is_null(parent) ? TSNode{}
-                                                    : ts_node_parent(parent);
-        const std::string_view parent_type =
-            ts_node_is_null(parent) ? std::string_view{} : get_node_type(parent);
-        const std::string_view grandparent_type =
-            ts_node_is_null(grandparent) ? std::string_view{}
-                                         : get_node_type(grandparent);
-        const bool owned_by_field =
-            parent_type == "field_declaration" ||
-            grandparent_type == "field_declaration" ||
-            parent_type == "event_field_declaration" ||
-            grandparent_type == "event_field_declaration";
-        if (!owned_by_field && !is_arrow_function_declarator(node)) {
-            extract_variable(node);
-        }
-
-    } else if (node_type == "for_in_statement") {
-        // `for (const [key, value] of pairs)` declares key and value;
-        // without const, let or var it assigns to names declared before.
-        TSNode kind = ts_node_child_by_field_name(
-            node, "kind", static_cast<uint32_t>(std::strlen("kind")));
-        TSNode left = ts_node_child_by_field_name(
-            node, "left", static_cast<uint32_t>(std::strlen("left")));
-        if (!ts_node_is_null(kind) && !ts_node_is_null(left)) {
-            extract_pattern_variables(left);
-        }
-
-    } else if (node_type == "assignment") {
-        // Python module/class-body assignments are data declarations; Ruby
-        // `CONST = value` is a Constant. Function-local assignments are not
-        // top-level symbols in either language.
-        if (lang_ == LangId::Python) {
-            extract_python_assignment(node);
-        } else if (lang_ == LangId::Ruby) {
-            extract_ruby_constant(node);
-        }
-
-    } else if (node_type == "call" && lang_ == LangId::Ruby) {
-        // `attr_accessor :a, :b` declares reader/writer methods with no body.
-        extract_ruby_attr_accessor(node);
-
-    } else if (node_type == "short_var_declaration" ||
-               node_type == "var_declaration") {
-        extract_go_variable(node, node_type);
-
-    // === C/C++ LOCALS + PARAMETERS ===
-    } else if (node_type == "parameter_declaration" ||
-               node_type == "optional_parameter_declaration") {
-        if (is_c_family()) extract_cpp_parameter(node);
-
-    } else if (node_type == "init_declarator") {
-        if (is_c_family()) extract_cpp_init_declarator(node);
-
-    } else if (node_type == "declaration") {
-        if (is_c_family()) extract_cpp_local_declaration(node);
-
-    } else if (node_type == "const_declaration") {
-        if (lang_ == LangId::Go) {
-            extract_go_variable(node, node_type);
-        } else if (lang_ == LangId::PHP) {
-            extract_php_const(node);
-        }
-
-    // === ZIG STRUCTS ===
-    } else if (node_type == "variable_declaration" &&
-               lang_ == LangId::Zig) {
-        extract_zig_import(node);
-        extract_zig_struct(node);
-
-    // === IMPORTS ===
-    } else if (node_type == "import_statement") {
-        if (lang_ == LangId::Python) {
-            extract_python_import(node);
-        } else {
-            extract_js_import(node);
-        }
-
-    } else if (node_type == "import_from_statement") {
-        extract_python_import(node);
-
-    } else if (node_type == "import_spec") {
-        extract_go_import(node, node_type);
-
-    } else if (node_type == "import_declaration") {
-        if (lang_ == LangId::Java) {
-            extract_java_import(node);
-        } else if (lang_ == LangId::Go) {
-            extract_go_import(node, node_type);
-        } else if (lang_ == LangId::Kotlin) {
-            extract_kotlin_import(node);
-        }
-
-    } else if (node_type == "import_header" && lang_ == LangId::Kotlin) {
-        extract_kotlin_import(node);
-
-    } else if (node_type == "package_declaration") {
-        extract_package_declaration(node);
-
-    // === C/C++ IMPORTS ===
-    } else if (node_type == "preproc_include") {
-        extract_preproc_include(node);
-
-    } else if (node_type == "using_declaration") {
-        extract_using_declaration(node);
-
-    // === C# IMPORTS ===
-    } else if (node_type == "using_directive") {
-        extract_using_directive(node);
-
-    // === RUST IMPORTS ===
-    } else if (node_type == "use_declaration") {
-        extract_rust_use(node);
-
-    // === PHP IMPORTS ===
-    } else if (node_type == "namespace_use_declaration") {
-        extract_php_use(node);
-
-    // === CONSTRUCTORS ===
-    } else if (node_type == "constructor_definition") {
-        extract_constructor(node);
-
-    } else if (node_type == "constructor_declaration") {
-        extract_java_constructor(node);
-
-    // === PROPERTIES/FIELDS ===
-    } else if (node_type == "property_definition" ||
-               node_type == "public_field_definition" ||
-               node_type == "field_definition") {
-        extract_property(node);
-
-    } else if (node_type == "property_declaration") {
-        if (lang_ == LangId::CSharp) {
-            extract_csharp_property(node);
-        } else if (lang_ == LangId::PHP) {
-            extract_php_property(node);
-        } else if (lang_ == LangId::Kotlin) {
-            extract_kotlin_property(node);
-        }
-
-    } else if (node_type == "field_declaration") {
-        if (lang_ == LangId::CSharp) {
-            extract_csharp_field(node);
-        } else if (is_c_family()) {
-            extract_cpp_fields(node);
-        } else if (lang_ == LangId::Go &&
-                   ts_node_is_null(ts_node_child_by_field_name(
-                       node, "name",
-                       static_cast<uint32_t>(std::strlen("name"))))) {
-            extract_go_embedded_field(node);
-        } else {
-            extract_field(node);
-        }
-    }
-}
-
-// ---------------------------------------------------------------------------
-// Individual symbol extractors
-// ---------------------------------------------------------------------------
-
 
 }  // namespace lci::parser

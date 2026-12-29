@@ -4,6 +4,7 @@
 // translation units. Not part of the public parser interface.
 
 #include <cstdint>
+#include <cstring>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -11,6 +12,7 @@
 #include <tree_sitter/api.h>
 
 #include <lci/side_effects.h>
+#include <lci/symbol.h>
 
 namespace lci::parser {
 
@@ -85,6 +87,21 @@ inline bool is_identifier_type(std::string_view t) {
            t == "shorthand_property_identifier" || t == "variable_name" ||
            t == "name" || t == "dotted_name";
 }
+
+// -- What the reference handlers of several languages share, defined in
+// unified_extractor_references.cpp.
+
+/// A spelling of "the current object": a call through it can be recursion.
+bool is_self_receiver(std::string_view recv);
+/// "*chi.Mux" and "[]Mux" -> "Mux".
+std::string go_bare_type(std::string_view t);
+/// ": ns.Foo<Bar>" and "Foo[]" -> "Foo".
+std::string js_bare_type(std::string_view t);
+/// The last segment of `ns.Foo`, `ns::Foo` or `ns\Foo`.
+std::string explicit_receiver_type(std::string_view text);
+/// True when `text` names a type that this file declares.
+bool is_declared_type_receiver(const std::vector<Symbol>& symbols,
+                               std::string_view text);
 
 inline int line_of(TSNode node) {
     return static_cast<int>(ts_node_start_point(node).row) + 1;
