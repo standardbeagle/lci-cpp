@@ -24,10 +24,12 @@ namespace {
 // only ever passes real files or directory prefixes, never globs, so the glob
 // branch is unneeded.
 
-/// Normalizes a raw scope token: strips a leading "./" and any trailing '/'.
+/// Normalizes a raw scope token: strips every leading "./" (also ".//") and any
+/// trailing '/'.
 std::string_view normalize_scope(std::string_view scope) {
-    if (scope.size() >= 2 && scope[0] == '.' && scope[1] == '/') {
-        scope.remove_prefix(2);
+    while (scope.starts_with("./")) {
+        scope.remove_prefix(
+            std::min(scope.find_first_not_of('/', 1), scope.size()));
     }
     while (scope.size() > 1 && scope.back() == '/') {
         scope.remove_suffix(1);

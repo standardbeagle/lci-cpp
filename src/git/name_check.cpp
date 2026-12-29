@@ -11,6 +11,7 @@
 #include <lci/git/analyzer.h>
 #include <lci/indexing/master_index.h>
 #include <lci/search/element_search.h>
+#include <lci/search/file_scope.h>
 #include <lci/search/search_engine.h>
 
 namespace lci {
@@ -81,7 +82,8 @@ std::optional<NamingFinding> NameCheck::of_case(const SymbolInfo& named) const {
         is_valid_case_style(language, kind, style)) {
         return std::nullopt;
     }
-    if (index_.is_test_path(named.file_path)) {
+    if (index_.is_test_path(
+            plain_scope(named.file_path, index_.config().project.root))) {
         if (const auto it = tests_by_case_.find(language);
             it != tests_by_case_.end()) {
             int all = 0;
@@ -199,7 +201,7 @@ std::vector<NamingFinding> NameCheck::of_words(const SymbolInfo& named) {
 std::optional<NamingFinding> NameCheck::of_search(const SymbolInfo& named) {
     constexpr size_t kShown = 3;
     const auto self = indexed(named);
-    if (!self || index_.is_test_path(named.file_path)) return std::nullopt;
+    if (!self || index_.is_test_file(self->symbol.file_id)) return std::nullopt;
     const std::string question = dictionary().summary_of(*self).text;
     if (question.empty()) return std::nullopt;
     const auto results = dictionary().find(question, kShown);
@@ -222,11 +224,11 @@ ReferenceTracker::Snapshot::SymbolHandle NameCheck::indexed(
     const SymbolInfo& named) const {
     if (named.file_path.empty()) return {};
     const std::string& root = index_.config().project.root;
-    const std::string path = normalize_rel(named.file_path, root);
+    const std::string path = plain_scope(named.file_path, root);
     ReferenceTracker::Snapshot::SymbolHandle best;
     for (const auto& sym : symbols_->find_symbols_by_name(named.name)) {
         if (!ProjectDictionary::holds(*sym) ||
-            normalize_rel(index_.get_file_path(sym->symbol.file_id), root) !=
+            plain_scope(index_.get_file_path(sym->symbol.file_id), root) !=
                 path) {
             continue;
         }
