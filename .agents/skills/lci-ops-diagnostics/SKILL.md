@@ -23,7 +23,7 @@ for footprint comparisons with other tools.
 | `lci --profile-cpu PATH` / `--profile-memory PATH` (hidden global) | `src/cli/main.cpp:88`, `:91`, pre-parse at `:1015-1034` | gperftools; fail fast when built without `LCI_ENABLE_GPERFTOOLS` (`src/cli/profiling.cpp:37`, `:65`). |
 | `lci search --cpu-profile/--mem-profile/--compare-search` | `src/cli/main.cpp:228-238`, `src/cli/search.cpp:147`, `:278` | Per-search profile scope. `--compare-search` prints a note that the legacy path is gone. |
 | `lci debug info [-v] [--incremental]` (alias `dbg i`) | `src/cli/main.cpp:716` -> `src/cli/debug.cpp:77` | Root, socket, ready/indexing state, file/symbol counts, threads, RSS. |
-| `lci debug validate` | `src/cli/main.cpp:741` -> `src/cli/debug.cpp:154` | Fail-fast stub, exit 1: no server-side consistency check exists. |
+| `lci debug validate` | `src/cli/debug.cpp` `run_debug_validate` -> `POST /validate` | Seven checks over one index generation (`src/indexing/index_consistency.cpp`); exit 1 on a violation or with no server. |
 | `lci debug deps` / `lci debug graph` | `src/cli/main.cpp:754`, `:792` -> `src/cli/debug.cpp:170`, `:174` | Fail-fast stubs, exit 1: symbol-linker engine deleted (S9). |
 | `lci debug export -o FILE` | `src/cli/main.cpp:767` -> `src/cli/debug.cpp:180` | Writes status+stats JSON to a file. |
 | `lci debug memprofile [--ratio] [--floor-mb] [--top]` (alias `mem`) | `src/cli/main.cpp:806` -> `src/cli/memprofile.cpp:93` | Indexes one file at a time, reports VmRSS delta offenders. |
@@ -75,7 +75,7 @@ There is no `.lci.kdl` key for update channel, telemetry, or profiling; those ar
 
 ## Invariants and traps
 
-- `debug validate` must never print a pass verdict: `/status` has no `error` writer, so the old branch fabricated "All consistency checks passed!" for every server. Now a fail-fast stub, exit 1. `.claude/rules/karpathy-principles.md` rule 6; `src/cli/debug.cpp:147-159`; pinned by `CliDebugValidateTest`.
+- `debug validate` passes only on what `/validate` counted: every check says how many items it examined. `.claude/rules/karpathy-principles.md` rule 6; pinned by `CliDebugValidateTest` and `IndexConsistencyTest`.
 - `debug deps` / `debug graph` are stubs because the symbol-linker engine they read was deleted (Go imports always external, SymbolID collisions past 10k). `src/cli/debug.cpp:162-176`. Their registrations still exist in `main.cpp` pending removal.
 - `status` text and `--json` must come from the server, not the CLI's own `/proc/self`; the RED for this needed an independent producer (`lci::Client::get_stats`). `.claude/rules/worktree-isolation-and-goldens.md` rule 6; `src/cli/status.cpp:16`; `CliStatusTest.ThreadsAndRssMatchServerStatusJson`.
 - Self-update trusts nothing from the API response: URLs must be https on a GitHub host (`is_safe_download_url`), asset names have no path or shell metachars, the release must ship `SHA256SUMS` or the updater refuses (`updater.cpp:553-560`), the download lands in a private 0700 workdir, and the swap is `rename(2)` with rollback. `install.sh:136-139` is weaker: it warns and continues when `SHA256SUMS` is missing.
@@ -104,7 +104,7 @@ $LCI status -r $ROOT; $LCI status --json -r $ROOT
 $LCI list -r $ROOT | wc -l          # 1356 on 2026-09-08
 $LCI --test-run -r $ROOT | head
 $LCI debug info -r $ROOT; $LCI debug info --incremental -r $ROOT
-$LCI debug validate; echo "exit=$?"  # expect exit 1 with the stub message
+$LCI debug validate; echo "exit=$?"  # 0 and seven checks with a server running
 $LCI debug export -o $S/dbg.json -r $ROOT
 $LCI debug memprofile --top 10 -r $ROOT
 $LCI update --check                  # network; string-equality compare (see traps)
@@ -150,13 +150,13 @@ Comparison axes:
 | Runtime deps | libc, libstdc++, libssl, brotli, zlib (dynamic); tree-sitter grammars static | `ldd` / `otool -L` on the competitor binary; `pip show` deps for Python tools | ripgrep is typically fully static or libc-only (unverified). Serena requires a Python runtime plus per-language LSP servers (unverified). |
 | Self-update | `lci update` with SHA256SUMS verification | grep competitor for `self-update`/`upgrade` subcommand | ripgrep, ctags, Zoekt have none in-binary; they rely on package managers (unverified, from model knowledge). |
 | Platform matrix | Linux x64, Windows x64, macOS arm64 (universal option in CMake); no Linux arm64 artifact | Release page asset list | Linux arm64 gap is explicit in `updater_test.cpp:38` and `postinstall.js:31`. |
-| Diagnostics | `status`, `debug info/export`, `list`, `memprofile`, optional gperftools flags | ripgrep `--debug`/`--trace`; ctags `--list-*`, `--_interactive`; Zoekt web `/debug`; Sourcegraph admin UI | lci has no consistency validator (`debug validate` is a stub). |
+| Diagnostics | `status`, `debug info/export`, `list`, `memprofile`, optional gperftools flags | ripgrep `--debug`/`--trace`; ctags `--list-*`, `--_interactive`; Zoekt web `/debug`; Sourcegraph admin UI | `debug validate` checks that the file map, symbols and references agree. |
 | Persistence | None; rebuild per server start | Zoekt/Sourcegraph/ctags write index files; ripgrep has no index | Both a simplicity win and a cold-start cost; measure with `status` build time. |
 | Memory bound | `server.max_rss_mb` self-cap, idle timeout, LRU eviction of peer servers | Look for cgroup/ulimit guidance in competitor docs | Sourcegraph and Zoekt are server deployments with their own sizing guides (unverified). |
 | Fuzz/sanitizer coverage | 8 libFuzzer targets, ASan/TSan CI legs on main | Check competitor CI config for `cargo fuzz`, oss-fuzz entries | ripgrep and tree-sitter are in OSS-Fuzz (unverified, from model knowledge). |
 | CI matrix | gcc-13, clang-18, MSVC (full unit suite), AppleClang; sanitizer+tsan main-only | Competitor workflow files | Only the macOS leg is billed. |
 
-Honest gaps vs the field: no distro packaging (Homebrew formula in-tree only, not a tap release you have verified); npm and pip wrappers are stale at 0.6.0 and unpublished by CI; no Linux arm64 build; the binary is an order of magnitude larger than ripgrep because 13 tree-sitter grammars, RE2, abseil and httplib are linked in; no on-disk index so every server start re-parses the corpus; the updater cannot tell newer from older; `debug validate/deps/graph` are stubs; profiling flags require a dev build.
+Honest gaps vs the field: no distro packaging (Homebrew formula in-tree only, not a tap release you have verified); npm and pip wrappers are stale at 0.6.0 and unpublished by CI; no Linux arm64 build; the binary is an order of magnitude larger than ripgrep because 13 tree-sitter grammars, RE2, abseil and httplib are linked in; no on-disk index so every server start re-parses the corpus; the updater cannot tell newer from older; `debug deps/graph` are stubs; profiling flags require a dev build.
 
 ## Related skills
 

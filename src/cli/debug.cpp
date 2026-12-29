@@ -140,19 +140,66 @@ int run_debug_info(const GlobalFlags& flags, bool verbose, bool incremental) {
 
 // -- debug validate -----------------------------------------------------------
 //
-// There is no server-side consistency check in the C++ port: /status never
-// emits an `error` field on a 200 (server_endpoints.cpp), so the previous
-// `status->error.empty()` branch printed "All consistency checks passed!"
-// for EVERY reachable server — an unconditional, fabricated verdict
-// (karpathy-principles rule 6). Fail fast like deps/graph instead of
-// inventing a check.
+// The server's /validate check (lci/indexing/index_consistency.h), each check
+// with how many items it examined. The exit code is 0 only when every check
+// ran and found nothing.
 
-int run_debug_validate(const GlobalFlags& /*flags*/, bool /*incremental*/) {
-    std::printf(
-        "debug validate: unavailable — no server-side consistency check "
-        "exists in the C++ port; the previous unconditional pass verdict "
-        "was fabricated (S9)\n");
-    return 1;
+int run_debug_validate(const GlobalFlags& flags, bool incremental) {
+    Config cfg;
+    if (std::string err = load_config_with_overrides(flags, cfg); !err.empty()) {
+        std::cerr << "Error: " << err << "\n";
+        return 1;
+    }
+    if (incremental) {
+        std::printf(
+            "debug validate: --incremental is not supported — the running "
+            "server checks its whole index\n");
+        return 1;
+    }
+
+    const std::string root = display_root(cfg).string();
+    std::string address;
+    std::string neighbour;
+    const auto server = find_server_for_root(root, address, neighbour);
+    if (!server) {
+        std::printf("server not running\n");
+        if (!neighbour.empty()) {
+            std::fprintf(stderr, "The server on this root's address serves %s\n",
+                         neighbour.c_str());
+        }
+        return 1;
+    }
+    std::string err;
+    const auto report = server->validate(err);
+    if (!report) {
+        std::fprintf(stderr, "Error: failed to check the index: %s\n",
+                     err.c_str());
+        return 1;
+    }
+
+    std::printf("Index consistency check: %s\n", root.c_str());
+    int64_t examined = 0;
+    for (const auto& check : report->at("checks")) {
+        const auto checked = check.at("checked").get<int64_t>();
+        examined += checked;
+        std::printf("  %-24s checked %8lld  violations %lld\n",
+                    check.at("name").get<std::string>().c_str(),
+                    static_cast<long long>(checked),
+                    static_cast<long long>(
+                        check.at("violations").get<int64_t>()));
+    }
+    const auto violations = report->at("violation_count").get<int64_t>();
+    if (violations != 0) {
+        std::printf("\n%lld violation(s):\n",
+                    static_cast<long long>(violations));
+        for (const auto& line : report->at("violation_samples")) {
+            std::printf("  %s\n", line.get<std::string>().c_str());
+        }
+        return 1;
+    }
+    std::printf("\nNo violations in %lld examined items\n",
+                static_cast<long long>(examined));
+    return 0;
 }
 
 // -- debug export -------------------------------------------------------------

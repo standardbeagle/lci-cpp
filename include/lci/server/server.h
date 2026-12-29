@@ -101,13 +101,13 @@ inline constexpr int kHttpApiVersion = 1;
 /// Every POST route the index server registers (GET aliases exist for
 /// /ping, /status and /stats). /status echoes it as `routes`;
 /// ServerTest.StatusRoutesAreAllRegistered holds it to register_handlers.
-inline constexpr std::array<std::string_view, 23> kHttpRoutes = {
+inline constexpr std::array<std::string_view, 24> kHttpRoutes = {
     "/browse-file",    "/callers",      "/changed", "/definition", "/dict",
     "/fileinfo",
     "/git-analyze",    "/inspect-symbol", "/list-symbols", "/mcp", "/modules",
     "/ping",           "/references",   "/reindex", "/search",     "/show",
     "/shutdown",       "/stats",        "/status",  "/summary",    "/symbol",
-    "/tree",           "/worktree"};
+    "/tree",           "/validate",     "/worktree"};
 
 /// How long `lci shutdown` waits for a server to exit. Longer than the 5 s
 /// after which a forced shutdown ends a process whose teardown hangs.
@@ -561,6 +561,7 @@ class IndexServer {
     void handle_shutdown(const httplib::Request& req, httplib::Response& res);
     void handle_reindex(const httplib::Request& req, httplib::Response& res);
     void handle_stats(const httplib::Request& req, httplib::Response& res);
+    void handle_validate(const httplib::Request& req, httplib::Response& res);
     void handle_definition(const httplib::Request& req, httplib::Response& res);
     void handle_references(const httplib::Request& req, httplib::Response& res);
     void handle_callers(const httplib::Request& req, httplib::Response& res);

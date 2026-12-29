@@ -88,6 +88,8 @@ class Client {
 
     /// Retrieves index statistics.
     std::optional<StatsResponse> get_stats(std::string& error);
+    /// The answer of /validate: checks, violation_count, violation_samples.
+    std::optional<nlohmann::json> validate(std::string& error);
 
     /// Waits until the index is ready. `timeout` bounds STALL, not total
     /// wall clock: while the server reports forward progress (progress or

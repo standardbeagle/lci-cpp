@@ -3998,27 +3998,53 @@ TEST(CliDebugInfoTest, NoServerExitsNonZeroWithServerNotRunning) {
     fs::remove_all(root, ec);
 }
 
-TEST(CliDebugValidateTest, NeverClaimsAllChecksPassedAgainstPopulatedIndex) {
+TEST(CliDebugValidateTest, RunsRealChecksAgainstPopulatedIndex) {
     namespace fs = std::filesystem;
-    const auto lci_bin =
-        lci::test::lci_binary_path();
+    const auto lci_bin = lci::test::lci_binary_path();
     ASSERT_TRUE(fs::exists(lci_bin)) << lci_bin;
-    const auto root = lci::test::unique_temp_dir("lci_s9_validate_srv_");
+    const auto root = lci::test::unique_temp_dir("lci_validate_srv_");
     fs::create_directories(root);
     ensure_lci_server_indexed(lci_bin, root);
 
     std::string out;
-    // The pre-fix command printed "All consistency checks passed!" for EVERY
-    // reachable server: it branched on status->error.empty(), and /status
-    // never emits an error field on a 200, so the verdict was unconditional
-    // — fabricated. The command must fail fast instead.
-    EXPECT_FALSE(run_lci_search(lci_bin, root,
-                                {lci_bin.string(), "debug", "validate"}, out))
+    EXPECT_TRUE(run_lci_search(lci_bin, root,
+                               {lci_bin.string(), "debug", "validate"}, out))
         << out;
-    EXPECT_EQ(out.find("All consistency checks passed"), std::string::npos)
+    for (const char* check :
+         {"file_map_bijective", "symbol_file_ids", "symbol_ref_counts",
+          "symbols_by_file_index", "reference_endpoints",
+          "reference_adjacency", "stats_totals"}) {
+        EXPECT_NE(out.find(check), std::string::npos) << check << "\n" << out;
+    }
+    // main.go is the one indexed file.
+    EXPECT_NE(out.find("file_map_bijective       checked        1"),
+              std::string::npos)
+        << out;
+    EXPECT_NE(out.find("No violations in"), std::string::npos) << out;
+
+    EXPECT_FALSE(run_lci_search(
+        lci_bin, root,
+        {lci_bin.string(), "debug", "validate", "--incremental"}, out))
         << out;
 
     shutdown_lci_server(lci_bin, root);
+    std::error_code ec;
+    fs::remove_all(root, ec);
+}
+
+TEST(CliDebugValidateTest, NoServerExitsNonZeroWithServerNotRunning) {
+    namespace fs = std::filesystem;
+    const auto lci_bin = lci::test::lci_binary_path();
+    ASSERT_TRUE(fs::exists(lci_bin)) << lci_bin;
+    const auto root = lci::test::unique_temp_dir("lci_validate_nosrv_");
+    fs::create_directories(root);
+
+    std::string out;
+    EXPECT_FALSE(run_lci_search(lci_bin, root,
+                                {lci_bin.string(), "debug", "validate"}, out))
+        << out;
+    EXPECT_NE(out.find("server not running"), std::string::npos) << out;
+
     std::error_code ec;
     fs::remove_all(root, ec);
 }

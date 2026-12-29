@@ -309,6 +309,10 @@ std::optional<StatsResponse> Client::get_stats(std::string& error) {
     return stats;
 }
 
+std::optional<nlohmann::json> Client::validate(std::string& error) {
+    return post_json("/validate", nlohmann::json::object(), error);
+}
+
 bool Client::wait_for_ready(std::chrono::milliseconds timeout,
                             std::string& error) {
     // `timeout` bounds STALL, not total wall clock: a large corpus

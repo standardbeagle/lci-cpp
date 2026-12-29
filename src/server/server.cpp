@@ -1653,6 +1653,10 @@ void IndexServer::register_handlers() {
               [this](const httplib::Request& r, httplib::Response& s) {
                   handle_stats(r, s);
               });
+    svr_.Post("/validate",
+              [this](const httplib::Request& r, httplib::Response& s) {
+                  handle_validate(r, s);
+              });
     svr_.Post("/definition",
               [this](const httplib::Request& r, httplib::Response& s) {
                   handle_definition(r, s);

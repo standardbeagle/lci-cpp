@@ -795,13 +795,14 @@ int main(int argc, char* argv[]) {
     });
 
     auto* debug_validate_cmd =
-        debug_cmd->add_subcommand("validate", "Validate system consistency")
+        debug_cmd->add_subcommand(
+            "validate", "Check that the running server's index is consistent")
             ->alias("v");
 
     bool debug_validate_incremental = false;
     debug_validate_cmd->add_flag("--incremental,--inc",
                                  debug_validate_incremental,
-                                 "Run incremental-mode consistency checks");
+                                 "Not supported: the whole index is checked");
 
     debug_validate_cmd->callback([&]() {
         std::exit(run_debug_validate(gflags, debug_validate_incremental));

@@ -27,6 +27,8 @@
 
 namespace lci {
 
+struct IndexConsistencyReport;
+
 /// Immutable snapshot of file path <-> FileID mappings.
 ///
 /// Snapshots are swapped atomically so readers never block.
@@ -238,6 +240,11 @@ class MasterIndex {
     /// hardcoded to 0.
     size_t index_size_bytes() const;
     bool is_indexing() const;
+
+    /// Checks that the stores of the published generation agree
+    /// (index_consistency.h). Lock-free, but walks every symbol and reference:
+    /// for diagnosis, not for a query.
+    IndexConsistencyReport check_consistency() const;
 
     /// Phase of the indexing pipeline as observed by external monitors
     /// such as /status. Maps the underlying ProgressTracker state into
