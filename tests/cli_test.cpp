@@ -330,11 +330,11 @@ TEST(CliConfigFlagTest, NamedConfigFileIsActuallyLoaded) {
 
     {
         std::ofstream f(dir / ".lci.kdl");
-        f << "search {\n  max_results 11\n}\n";
+        f << "search {\n  default_context_lines 11\n}\n";
     }
     {
         std::ofstream f(dir / "alt.kdl");
-        f << "search {\n  max_results 77\n}\n";
+        f << "search {\n  default_context_lines 77\n}\n";
     }
 
     GlobalFlags flags;
@@ -344,7 +344,7 @@ TEST(CliConfigFlagTest, NamedConfigFileIsActuallyLoaded) {
     Config cfg;
     std::string err = load_config_with_overrides(flags, cfg);
     EXPECT_TRUE(err.empty()) << err;
-    EXPECT_EQ(cfg.search.max_results, 77);
+    EXPECT_EQ(cfg.search.default_context_lines, 77);
 
     // Discrimination partner: the default path still reads .lci.kdl.
     GlobalFlags defaults;
@@ -352,7 +352,7 @@ TEST(CliConfigFlagTest, NamedConfigFileIsActuallyLoaded) {
     Config default_cfg;
     err = load_config_with_overrides(defaults, default_cfg);
     EXPECT_TRUE(err.empty()) << err;
-    EXPECT_EQ(default_cfg.search.max_results, 11);
+    EXPECT_EQ(default_cfg.search.default_context_lines, 11);
 
     std::error_code ec;
     std::filesystem::remove_all(dir, ec);
@@ -394,6 +394,25 @@ TEST(CliConfigInitTest, KdlFormatCreatesFile) {
     EXPECT_NE(content.find("project"), std::string::npos);
     EXPECT_NE(content.find("index"), std::string::npos);
     std::remove(test_file.c_str());
+}
+
+// `config init` writes no key the loader would answer with a warning.
+TEST(CliConfigInitTest, GeneratedConfigsLoadWithoutWarnings) {
+    namespace fs = std::filesystem;
+    for (bool minimal : {false, true}) {
+        const auto dir = lci::test::unique_temp_dir("lci_config_init_");
+        fs::create_directories(dir);
+        GlobalFlags flags;
+        ASSERT_EQ(run_config_init(flags, "kdl", (dir / ".lci.kdl").string(),
+                                  false, minimal),
+                  0);
+        const auto result = load_config(dir.string());
+        ASSERT_TRUE(result.ok()) << result.error;
+        EXPECT_TRUE(result.warnings.empty())
+            << "minimal=" << minimal << ": " << result.warnings.front();
+        std::error_code ec;
+        fs::remove_all(dir, ec);
+    }
 }
 
 TEST(CliConfigInitTest, MinimalKdlCreatesFile) {
@@ -3053,13 +3072,13 @@ TEST(CliConfigGuardTest, RelativeConfigResolvesAgainstCwdNotRoot) {
 
     {
         std::ofstream f(cwd_dir / "custom.kdl");
-        f << "search {\n  max_results 66\n}\n";
+        f << "search {\n  default_context_lines 66\n}\n";
     }
     {
         // Same-named file under --root with a DIFFERENT value: reading it
         // instead of the cwd file is the silent wrong-config defect.
         std::ofstream f(root_dir / "custom.kdl");
-        f << "search {\n  max_results 99\n}\n";
+        f << "search {\n  default_context_lines 99\n}\n";
     }
 
     const fs::path old_cwd = fs::current_path();
@@ -3072,7 +3091,7 @@ TEST(CliConfigGuardTest, RelativeConfigResolvesAgainstCwdNotRoot) {
     fs::current_path(old_cwd);
 
     EXPECT_TRUE(err.empty()) << err;
-    EXPECT_EQ(cfg.search.max_results, 66)
+    EXPECT_EQ(cfg.search.default_context_lines, 66)
         << "relative -c must resolve against the cwd, not --root";
 
     std::error_code ec;
@@ -3470,6 +3489,23 @@ class SearchFlagEffectTest : public ::testing::Test {
         return nlohmann::json::parse(out);
     }
 };
+
+TEST_F(SearchFlagEffectTest, UnknownRankByOrContextFilterFails) {
+    for (const auto& [flag, value] :
+         {std::pair<std::string, std::string>{"--rank-by", "recencey"},
+          {"--context-filter", "nowhere"}}) {
+        std::string out;
+        EXPECT_FALSE(run_lci_search(
+            lci_bin, root,
+            {lci_bin.string(), "search", "token", flag, value}, out))
+            << out;
+    }
+    // The documented aliases still rank by relevance.
+    for (const char* alias : {"proximity", "similarity"}) {
+        EXPECT_EQ(search_json({"--rank-by", alias}).value("count", -1), 3)
+            << alias;
+    }
+}
 
 TEST_F(SearchFlagEffectTest, IncludeFiltersResults) {
     auto j = search_json({"--include", "alpha"});
@@ -3930,6 +3966,14 @@ TEST(CliDebugInfoTest, NeverPrintsFabricatedZerosAgainstPopulatedIndex) {
     // appear against a populated index.
     EXPECT_EQ(out.find("Total Symbols: 0"), std::string::npos) << out;
     EXPECT_EQ(out.find("0 files processed"), std::string::npos) << out;
+    // The server counts no searches, so neither text report gives a number.
+    EXPECT_EQ(out.find("Searches:"), std::string::npos) << out;
+    EXPECT_EQ(out.find("search time"), std::string::npos) << out;
+    ASSERT_TRUE(run_lci_search(lci_bin, root,
+                               {lci_bin.string(), "status", "--verbose"}, out))
+        << out;
+    EXPECT_NE(out.find("Detailed Information"), std::string::npos) << out;
+    EXPECT_EQ(out.find("Search Statistics"), std::string::npos) << out;
 
     shutdown_lci_server(lci_bin, root);
     std::error_code ec;
@@ -3954,27 +3998,53 @@ TEST(CliDebugInfoTest, NoServerExitsNonZeroWithServerNotRunning) {
     fs::remove_all(root, ec);
 }
 
-TEST(CliDebugValidateTest, NeverClaimsAllChecksPassedAgainstPopulatedIndex) {
+TEST(CliDebugValidateTest, RunsRealChecksAgainstPopulatedIndex) {
     namespace fs = std::filesystem;
-    const auto lci_bin =
-        lci::test::lci_binary_path();
+    const auto lci_bin = lci::test::lci_binary_path();
     ASSERT_TRUE(fs::exists(lci_bin)) << lci_bin;
-    const auto root = lci::test::unique_temp_dir("lci_s9_validate_srv_");
+    const auto root = lci::test::unique_temp_dir("lci_validate_srv_");
     fs::create_directories(root);
     ensure_lci_server_indexed(lci_bin, root);
 
     std::string out;
-    // The pre-fix command printed "All consistency checks passed!" for EVERY
-    // reachable server: it branched on status->error.empty(), and /status
-    // never emits an error field on a 200, so the verdict was unconditional
-    // — fabricated. The command must fail fast instead.
-    EXPECT_FALSE(run_lci_search(lci_bin, root,
-                                {lci_bin.string(), "debug", "validate"}, out))
+    EXPECT_TRUE(run_lci_search(lci_bin, root,
+                               {lci_bin.string(), "debug", "validate"}, out))
         << out;
-    EXPECT_EQ(out.find("All consistency checks passed"), std::string::npos)
+    for (const char* check :
+         {"file_map_bijective", "symbol_file_ids", "symbol_ref_counts",
+          "symbols_by_file_index", "reference_endpoints",
+          "reference_adjacency", "stats_totals"}) {
+        EXPECT_NE(out.find(check), std::string::npos) << check << "\n" << out;
+    }
+    // main.go is the one indexed file.
+    EXPECT_NE(out.find("file_map_bijective       checked        1"),
+              std::string::npos)
+        << out;
+    EXPECT_NE(out.find("No violations in"), std::string::npos) << out;
+
+    EXPECT_FALSE(run_lci_search(
+        lci_bin, root,
+        {lci_bin.string(), "debug", "validate", "--incremental"}, out))
         << out;
 
     shutdown_lci_server(lci_bin, root);
+    std::error_code ec;
+    fs::remove_all(root, ec);
+}
+
+TEST(CliDebugValidateTest, NoServerExitsNonZeroWithServerNotRunning) {
+    namespace fs = std::filesystem;
+    const auto lci_bin = lci::test::lci_binary_path();
+    ASSERT_TRUE(fs::exists(lci_bin)) << lci_bin;
+    const auto root = lci::test::unique_temp_dir("lci_validate_nosrv_");
+    fs::create_directories(root);
+
+    std::string out;
+    EXPECT_FALSE(run_lci_search(lci_bin, root,
+                                {lci_bin.string(), "debug", "validate"}, out))
+        << out;
+    EXPECT_NE(out.find("server not running"), std::string::npos) << out;
+
     std::error_code ec;
     fs::remove_all(root, ec);
 }

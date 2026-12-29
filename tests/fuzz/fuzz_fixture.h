@@ -47,7 +47,6 @@ inline const std::filesystem::path& fuzz_root() {
 /// (context manifest save) aims at the checkout.
 inline Config make_fuzz_config() {
     Config cfg = make_default_config();
-    cfg.search.max_results = 16;
     cfg.project.root = fuzz_root().string();
     return cfg;
 }

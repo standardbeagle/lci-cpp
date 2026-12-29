@@ -49,6 +49,7 @@ add_library(lci_lib STATIC
     indexing/pipeline.cpp
     indexing/master_index.cpp
     indexing/master_index_search.cpp
+    indexing/index_consistency.cpp
     indexing/deleted_file_tracker.cpp
     indexing/debounced_rebuilder.cpp
     indexing/watcher.cpp

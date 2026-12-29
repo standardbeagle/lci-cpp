@@ -23,6 +23,7 @@
 #include <lci/git/analyzer.h>
 #include <lci/git/provider.h>
 #include <lci/idcodec.h>
+#include <lci/indexing/index_consistency.h>
 #include <lci/indexing/master_index.h>
 #include <lci/language_map.h>
 #include <lci/search/search_engine.h>
@@ -520,6 +521,26 @@ void IndexServer::handle_stats(const httplib::Request& /*req*/,
         j["num_threads"] = threads;
     }
     j["uptime_seconds"] = uptime;
+    json_response(res, j);
+}
+
+// -- Endpoint: /validate ------------------------------------------------------
+
+void IndexServer::handle_validate(const httplib::Request& /*req*/,
+                                  httplib::Response& res) {
+    if (!require_ready(res)) return;
+
+    const IndexConsistencyReport report = indexer_->check_consistency();
+    nlohmann::json checks = nlohmann::json::array();
+    for (const auto& c : report.checks) {
+        checks.push_back({{"name", c.name},
+                          {"checked", c.checked},
+                          {"violations", c.violations}});
+    }
+    nlohmann::json j;
+    j["checks"] = std::move(checks);
+    j["violation_count"] = report.total_violations();
+    j["violation_samples"] = report.samples;
     json_response(res, j);
 }
 

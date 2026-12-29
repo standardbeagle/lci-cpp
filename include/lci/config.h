@@ -43,12 +43,6 @@ struct IndexConfig {
     // or tighten excludes than run partial.
     std::string overflow_policy = "reduced";
     bool follow_symlinks = false;
-    // Parsed and stored, but no production reader exists outside config
-    // code itself (grep-confirmed) — kept rather than deleted because
-    // tests/helpers/real_project_helpers.h (out of this slice's file
-    // scope) still assigns them. Tracked as dead in docs/reviews.
-    bool smart_size_control = true;
-    std::string priority_mode = "recent";
     bool respect_gitignore = true;
     bool watch_mode = true;
     int watch_debounce_ms = 300;
@@ -59,10 +53,6 @@ struct IndexConfig {
 struct PerformanceConfig {
     int max_memory_mb = 500;
     int max_goroutines = 0;                          // 0 = auto-detect
-    // Parsed and stored, but no production reader outside config code
-    // (grep-confirmed) — kept because tests/helpers/real_project_helpers.h
-    // (out of this slice's file scope) still assigns it.
-    int debounce_ms = 100;
     int parallel_file_workers = 0;                   // 0 = auto-detect
     int indexing_timeout_sec = 120;
 };
@@ -88,24 +78,9 @@ struct ServerConfig {
     int max_rss_mb = 4096;
 };
 
-// default_context_lines is the only field with a real consumer path
-// (SearchEngine's context-line default). search.ranking.* (the former
-// SearchRankingConfig), SemanticConfig, SemanticScoringConfig and
-// FeatureFlagsConfig had no production reader anywhere outside config
-// code and no test-file consumer either — deleted rather than kept "for
-// later" (karpathy-principles.md: dead code is deleted, not stubbed).
-// The remaining fields below (max_results, max_context_lines,
-// enable_fuzzy, merge_file_results, ensure_complete_stmt) are equally
-// unread in production, but tests/helpers/real_project_helpers.h and
-// three other test files outside this slice's file scope still assign
-// them, so deleting them here would break builds this slice cannot fix.
+// default_context_lines is shown by `lci config show`; no request reads it.
 struct SearchConfig {
     int default_context_lines = 0;
-    int max_results = 100;
-    int max_context_lines = 100;
-    bool enable_fuzzy = true;
-    bool merge_file_results = true;
-    bool ensure_complete_stmt = false;
 };
 
 /// code_insight analysis gates. The error-handling / resource-management
