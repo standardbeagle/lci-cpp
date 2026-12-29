@@ -300,7 +300,8 @@ void UnifiedExtractor::note_declared_name(TSNode node,
     if (node_type.ends_with("_definition") ||
         node_type.ends_with("_declaration") || node_type.ends_with("_spec") ||
         node_type.ends_with("_declarator") || node_type.ends_with("_item") ||
-        node_type.ends_with("_elem") || node_type == "class") {
+        node_type.ends_with("_elem") || node_type.ends_with("_signature") ||
+        node_type == "class") {
         note_field("name");
     }
     // `for _, x = range xs` assigns to an x that is declared elsewhere.

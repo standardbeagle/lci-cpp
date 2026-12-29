@@ -7,6 +7,8 @@
 #include <cctype>
 #include <cstddef>
 #include <filesystem>
+#include <functional>
+#include <iterator>
 #include <numeric>
 #include <span>
 #include <string>
@@ -171,7 +173,7 @@ ReferenceTracker::Snapshot::classify_same_name_calls(
                 // for every dead-code candidate reached through an
                 // interface.
                 const auto* tsym = symbols.get(r.target_symbol);
-                if (tsym != nullptr && tsym->symbol.declaration_only)
+                if (tsym != nullptr && tsym->symbol.is_dispatched())
                     ++out.dynamic;
                 continue;
             }
@@ -194,7 +196,7 @@ ReferenceTracker::Snapshot::call_resolution_totals() const {
                 // concrete implementation is chosen at runtime. Only a call
                 // to a real (bodied) function is statically pinned.
                 const auto* tsym = symbols.get(r.target_symbol);
-                if (tsym != nullptr && tsym->symbol.declaration_only)
+                if (tsym != nullptr && tsym->symbol.is_dispatched())
                     ++t.dynamic;
                 else
                     ++t.resolved;
@@ -298,7 +300,7 @@ ReferenceTracker::Snapshot::collect_callers(std::string_view name) const {
             if (r.target_symbol != 0) {
                 if (!def_ids.contains(r.target_symbol)) continue;
                 const auto* tsym = symbols.get(r.target_symbol);
-                if (tsym != nullptr && tsym->symbol.declaration_only) {
+                if (tsym != nullptr && tsym->symbol.is_dispatched()) {
                     // Runtime dispatch through an interface/abstract spec:
                     // never a confirmed static caller (consistent with
                     // call_resolution_totals). The site keeps the
@@ -379,14 +381,18 @@ ReferenceTracker::Snapshot::find_symbols_by_name(std::string_view name) const {
     const auto exact = symbols.get_symbols_by_name(name);
     const auto members = symbols.get_members_by_last_name(name);
     std::vector<SymbolHandle> result;
+    std::vector<SymbolHandle> declared;
     result.reserve(exact.size() + members.size());
     for (const auto ids : {exact, members}) {
         for (SymbolID id : ids) {
             if (const auto* s = symbols.get(id)) {
-                result.emplace_back(shared_from_this(), s);
+                (s->symbol.declaration_only ? declared : result)
+                    .emplace_back(shared_from_this(), s);
             }
         }
     }
+    result.insert(result.end(), std::make_move_iterator(declared.begin()),
+                  std::make_move_iterator(declared.end()));
     return result;
 }
 
@@ -937,12 +943,19 @@ void ReferenceTracker::bind_references(bool anew) {
         // the references are bound.
         absl::flat_hash_map<FileID, std::vector<const EnhancedSymbol*>>
             symbols_by_file;
+        absl::flat_hash_map<std::string_view, std::vector<SymbolID>> prototypes;
         SymbolID first_symbol = next_symbol_id_;
         s.symbols.range([&](SymbolID id, const EnhancedSymbol& es) {
             symbols_by_file[es.symbol.file_id].push_back(&es);
+            // An abstract one too: C++ `= 0` is all that a call can reach.
+            if (es.symbol.declaration_only) {
+                prototypes[es.symbol.name].push_back(id);
+            }
             first_symbol = std::min(first_symbol, id);
             return true;
         });
+        // A file that was removed leaves the symbols in another order.
+        for (auto& [name, ids] : prototypes) std::sort(ids.begin(), ids.end());
         RefsBySymbol incoming(first_symbol, next_symbol_id_);
         RefsBySymbol outgoing(first_symbol, next_symbol_id_);
 
@@ -976,6 +989,12 @@ void ReferenceTracker::bind_references(bool anew) {
             if (anew) ref.source_symbol = ref.target_symbol = 0;
             SymbolID source_id = ref.source_symbol;
             SymbolID target_id = ref.target_symbol;
+            // A file that came since may have the body.
+            if (target_id != 0 && !prototypes.empty()) {
+                const auto* target = s.symbols.get(target_id);
+                if (target != nullptr && target->symbol.is_prototype())
+                    target_id = 0;
+            }
 
             if (source_id == 0) {
                 source_id = find_symbol_at_location(s, owner_fid, ref.line,
@@ -988,6 +1007,16 @@ void ReferenceTracker::bind_references(bool anew) {
             if (target_id == 0) {
                 target_id = resolve_reference_target(s, ref, owner_fid, name,
                                                      file_syms, extends);
+                // Few names have a prototype, and most references that found
+                // nothing have another name.
+                if (target_id == 0 && !prototypes.empty()) {
+                    const auto declared =
+                        prototypes.find(name.substr(name.rfind('.') + 1));
+                    if (declared != prototypes.end()) {
+                        target_id = resolve_to_prototype(s, ref, owner_fid, name,
+                                                         declared->second);
+                    }
+                }
                 ref.target_symbol = target_id;
             }
             // Most are resolved already, and a file whose references all are
@@ -1649,6 +1678,194 @@ std::string file_stem_of_path(std::string_view path) {
 }
 }  // namespace
 
+std::pair<std::string_view, std::string_view>
+ReferenceTracker::receiver_and_name(std::string_view full_name) const {
+    const auto dot = full_name.rfind('.');
+    if (dot == std::string_view::npos) return {{}, full_name};
+    std::string_view receiver = full_name.substr(0, dot);
+    // Field-access chain: the receiver is itself "Owner.field" (the
+    // extractor emits "RequestEvent.App.Method" for e.App.Method() where
+    // e is typed RequestEvent). Resolve the field's type from the
+    // cross-file field table and continue as if the receiver were that
+    // type — one level of field access.
+    if (auto fdot = receiver.rfind('.'); fdot != std::string_view::npos) {
+        if (auto oit = field_types_->find(std::string(receiver.substr(0, fdot)));
+            oit != field_types_->end()) {
+            if (auto fit =
+                    oit->second.find(std::string(receiver.substr(fdot + 1)));
+                fit != oit->second.end()) {
+                receiver = fit->second;
+            }
+        }
+    }
+    return {receiver, full_name.substr(dot + 1)};
+}
+
+namespace {
+/// Takes the last name off `Outer<A::B>::Type` and gives it without its
+/// template arguments: `Type`, then `Outer`.
+std::string_view take_last_scope(std::string_view& qualifier) {
+    size_t start = qualifier.size();
+    for (int depth = 0; start > 0; --start) {
+        const char c = qualifier[start - 1];
+        if (c == '>') ++depth;
+        if (c == '<') --depth;
+        if (c == ':' && depth == 0) break;
+    }
+    const std::string_view name = qualifier.substr(start);
+    qualifier = qualifier.substr(0, start < 2 ? 0 : start - 2);
+    return name.substr(0, name.find('<'));
+}
+
+/// Whether a definition under this qualifier, `space::Outer::Type`, can be the
+/// one of `prototype`.
+bool names_the_scope(const SymbolStore& symbols, std::string_view qualifier,
+                     const EnhancedSymbol& prototype) {
+    const ScopeChain& scopes = prototype.scope_chain;
+    for (size_t i = scopes.size(); i > 0; --i) {
+        const ScopeInfo& scope = scopes[i - 1];
+        if (scope.type != ScopeType::Class && scope.type != ScopeType::Struct)
+            continue;
+        if (take_last_scope(qualifier) != scope.name) return false;
+    }
+    // A C++ namespace is no scope of the chain, but it is a symbol.
+    while (!qualifier.empty()) {
+        const auto spaces =
+            symbols.get_symbols_by_name(take_last_scope(qualifier));
+        if (std::none_of(spaces.begin(), spaces.end(), [&](SymbolID id) {
+                const auto* space = symbols.get(id);
+                return space != nullptr &&
+                       space->symbol.type == SymbolType::Namespace &&
+                       space->symbol.file_id == prototype.symbol.file_id &&
+                       space->symbol.line <= prototype.symbol.line &&
+                       space->symbol.end_line >= prototype.symbol.end_line;
+            }))
+            return false;
+    }
+    return true;
+}
+}  // namespace
+
+SymbolID ReferenceTracker::Snapshot::body_of_prototype(
+    const EnhancedSymbol& prototype) const {
+    // `Type::name` or `space::name`, out of line. A body under the bare name
+    // is for resolve_reference_target to find.
+    const EnhancedSymbol* body = nullptr;
+    for (SymbolID id :
+         symbols.get_members_by_last_name(prototype.symbol.name)) {
+        const auto* sym = symbols.get(id);
+        if (sym == nullptr || sym->symbol.declaration_only ||
+            sym->parameter_count != prototype.parameter_count)
+            continue;
+        const std::string_view full = sym->symbol.name;
+        if (!names_the_scope(
+                symbols,
+                full.substr(0, full.size() - prototype.symbol.name.size() - 2),
+                prototype))
+            continue;
+        // Two types of that name: the prototype is what is known.
+        if (body != nullptr && body->symbol.file_id != sym->symbol.file_id)
+            return prototype.id;
+        if (body == nullptr) body = sym;
+    }
+    return body != nullptr ? body->id : prototype.id;
+}
+
+SymbolID ReferenceTracker::resolve_to_prototype(
+    const Snapshot& s, const StoredRef& ref, FileID owner_fid,
+    std::string_view full_name, std::span<const SymbolID> declared) const {
+    const auto split = receiver_and_name(full_name);
+    const std::string_view receiver = split.first;
+    const std::string_view name = split.second;
+    if (ref.type_position) return 0;
+    // The type of the receiver is not known, so any type could be meant.
+    if (ref.foreign_receiver && receiver.empty()) return 0;
+    const auto owner = file_resolution_meta_.find(owner_fid);
+    if (owner == file_resolution_meta_.end()) return 0;
+    const FileResolutionMeta& here = owner->second;
+    if (here.language_family != LangFamily::kCFamily &&
+        here.language_family != LangFamily::kJsTs)
+        return 0;
+    const auto eligible = [&](const EnhancedSymbol* sym) {
+        if (sym == nullptr) return false;
+        const auto meta = file_resolution_meta_.find(sym->symbol.file_id);
+        return meta != file_resolution_meta_.end() &&
+               meta->second.language_family == here.language_family &&
+               (!meta->second.low_quality || here.low_quality);
+    };
+
+    // The type whose member can be meant. Without a receiver it is the one of
+    // the method that calls: C++ needs no `this->` for its own members.
+    std::string_view type = bare_type_name(receiver);
+    if (receiver.empty() && !ref.never_member &&
+        here.language_family == LangFamily::kCFamily) {
+        if (const auto* source = s.symbols.get(ref.source_symbol))
+            type = source->receiver_type;
+    }
+    type = type.substr(0, type.find('<'));
+    using Found = absl::InlinedVector<const EnhancedSymbol*, 4>;
+    Found members, functions;
+    for (SymbolID id : declared) {
+        const auto* sym = s.symbols.get(id);
+        if (sym == nullptr) continue;
+        const bool member = !type.empty() && sym->receiver_type == type;
+        const bool function =
+            receiver.empty() && sym->symbol.type == SymbolType::Function;
+        if ((!member && !function) || !eligible(sym)) continue;
+        // Outside of `List`, the name `Iterator` is not `List::Iterator`.
+        if (!receiver.empty() &&
+            std::count_if(sym->scope_chain.begin(), sym->scope_chain.end(),
+                          [](const ScopeInfo& scope) {
+                              return scope.type == ScopeType::Class ||
+                                     scope.type == ScopeType::Struct;
+                          }) != 1)
+            continue;
+        (member ? members : functions).push_back(sym);
+    }
+    if (members.empty()) {
+        if (functions.empty()) return 0;
+        if (ref.never_member &&
+            import_resolver_.is_from_runtime(owner_fid, name))
+            return 0;
+        // Several bodies are as good as each other: that stays unresolved.
+        for (SymbolID id : s.symbols.get_symbols_by_name(name)) {
+            const auto* sym = s.symbols.get(id);
+            if (eligible(sym) && !sym->symbol.is_local &&
+                !sym->symbol.declaration_only &&
+                sym->symbol.type != SymbolType::Method &&
+                is_callable_definition(sym->symbol.type))
+                return 0;
+        }
+    }
+    Found& found = members.empty() ? functions : members;
+
+    const auto prefer = [&found](const auto& better) {
+        if (std::any_of(found.begin(), found.end(), better)) {
+            found.erase(
+                std::remove_if(found.begin(), found.end(), std::not_fn(better)),
+                found.end());
+        }
+    };
+    prefer([&](const EnhancedSymbol* sym) {
+        return sym->symbol.file_id == owner_fid;
+    });
+    prefer([&](const EnhancedSymbol* sym) {
+        return sym->parameter_count == ref.stored_arg_count();
+    });
+    // A function may be declared in many files, but it has one body.
+    SymbolID target = 0;
+    for (const auto* sym : found) {
+        const SymbolID body = s.body_of_prototype(*sym);
+        if (target == 0) {
+            target = body;
+        } else if (target != body &&
+                   sym->symbol.file_id != found.front()->symbol.file_id) {
+            return 0;
+        }
+    }
+    return target;
+}
+
 SymbolID ReferenceTracker::resolve_reference_target(
     const Snapshot& s, const StoredRef& ref, FileID owner_fid,
     std::string_view full_name,
@@ -1665,12 +1882,20 @@ SymbolID ReferenceTracker::resolve_reference_target(
     // keyed by the source as well — sharing the bare-name entry would leak
     // one caller's exclusion to every other call site of the name.
     uint64_t name_hash = fnv1a_hash_name(full_name);
-    bool rust_owner = false;
+    LangFamily owner_language = LangFamily::kUnknown;
     if (auto mit = file_resolution_meta_.find(owner_fid);
-        mit != file_resolution_meta_.end() &&
-        mit->second.language_family == LangFamily::kRust) {
-        rust_owner = true;
+        mit != file_resolution_meta_.end()) {
+        owner_language = mit->second.language_family;
     }
+    const bool rust_owner = owner_language == LangFamily::kRust;
+    // In these languages a declaration without a body says that the body is
+    // elsewhere: resolve_to_prototype takes it when the index has no body. A
+    // Go interface or a Rust trait is itself what a call reaches.
+    const bool bodies_only = owner_language == LangFamily::kCFamily ||
+                             owner_language == LangFamily::kJsTs;
+    const auto passed_over = [bodies_only](const EnhancedSymbol& sym) {
+        return bodies_only && sym.symbol.declaration_only;
+    };
     if (ref.foreign_receiver || rust_owner) {
         // Rust bare-call resolution is source-dependent (a method's bare
         // self-name call is the shadowing free function), so Rust refs get
@@ -1703,31 +1928,12 @@ SymbolID ReferenceTracker::resolve_reference_target(
     // methods. Bare lookup name is M; on no receiver-type match we fall through
     // to the name-based path on M (so unknown/dynamic receivers degrade to the
     // existing behavior rather than failing).
-    std::string_view name = full_name;
-    std::string_view recv_type;
+    const auto split = receiver_and_name(full_name);
+    const std::string_view recv_type = split.first;
+    const std::string_view name = split.second;
     bool typed_receiver_miss = false;
-    std::string recv_type_holder;
-    if (auto dot = full_name.rfind('.'); dot != std::string::npos) {
-        recv_type = std::string_view(full_name).substr(0, dot);
-        name = std::string_view(full_name).substr(dot + 1);
-        // Field-access chain: recv_type is itself "Owner.field" (the
-        // extractor emits "RequestEvent.App.Method" for e.App.Method() where
-        // e is typed RequestEvent). Resolve the field's type from the
-        // cross-file field table and continue as if the receiver were that
-        // type — one level of field access.
-        if (auto fdot = recv_type.rfind('.'); fdot != std::string_view::npos) {
-            std::string owner(recv_type.substr(0, fdot));
-            std::string field(recv_type.substr(fdot + 1));
-            if (auto oit = field_types_->find(owner);
-                oit != field_types_->end()) {
-                if (auto fit = oit->second.find(field);
-                    fit != oit->second.end()) {
-                    recv_type_holder = fit->second;
-                    recv_type = recv_type_holder;
-                }
-            }
-        }
-        if (!recv_type.empty() && !name.empty()) {
+    if (!recv_type.empty()) {
+        if (!name.empty()) {
             // Among the type's same-named methods (overloads), a known
             // call-site argument count picks the exact-arity sibling;
             // without one — or with no exact match (default/variadic
@@ -1794,7 +2000,9 @@ SymbolID ReferenceTracker::resolve_reference_target(
                 auto typed_candidate = [&](SymbolID id,
                                            bool receiver_in_name) -> SymbolID {
                     const auto* sym = s.symbols.get(id);
-                    if (sym == nullptr || other_family(*sym)) return 0;
+                    if (sym == nullptr || other_family(*sym) ||
+                        passed_over(*sym))
+                        return 0;
                     if (!receiver_in_name &&
                         !symbol_matches_receiver_type(*sym, rtype) &&
                         !stem_matches(*sym, rtype))
@@ -1888,7 +2096,7 @@ SymbolID ReferenceTracker::resolve_reference_target(
             if (sym->symbol.name != name) continue;
             if (ref.type_position && !is_type_like_symbol(sym->symbol.type))
                 continue;
-            if (is_uncallable(sym->symbol.type)) continue;
+            if (is_uncallable(sym->symbol.type) || passed_over(*sym)) continue;
             if (first_match == 0) first_match = sym->id;
             if (sym->id != ref.source_symbol && other_match == 0)
                 other_match = sym->id;
@@ -1972,7 +2180,7 @@ SymbolID ReferenceTracker::resolve_reference_target(
             // use into an ambiguous no-edge.
             if (ref.type_position && !is_type_like_symbol(sym->symbol.type))
                 continue;
-            if (is_uncallable(sym->symbol.type)) continue;
+            if (is_uncallable(sym->symbol.type) || passed_over(*sym)) continue;
             // C++ `find(...)` is not the parameter `find` of a function in
             // another file.
             if (sym->symbol.is_local && sym->symbol.file_id != owner_fid) {

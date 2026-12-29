@@ -678,7 +678,8 @@ std::vector<SearchResult> SearchEngine::search_one_generation(
         if (!symbols.empty()) {
             definition_sites.reserve(symbols.size());
             for (const auto& h : symbols) {
-                if (h && is_navigable_definition(h->symbol.type)) {
+                if (h && is_navigable_definition(h->symbol.type) &&
+                    !h->symbol.is_prototype()) {
                     definition_sites.emplace(
                         static_cast<uint64_t>(h->symbol.file_id),
                         h->symbol.line);

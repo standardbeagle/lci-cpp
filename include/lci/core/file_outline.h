@@ -42,8 +42,8 @@ struct FileGaps {
     /// Why the index cannot say which symbols the file has: `oversize`,
     /// `minified_bundle` or `unsupported_grammar`. Empty when it can.
     std::string_view symbols_unknown;
-    /// C and C++ prototypes and classes (`class Edge;`) and the overload
-    /// signatures of TypeScript. The index has no symbol for them.
+    /// C and C++ classes that are only named (`class Edge;`). The index has no
+    /// symbol for them.
     int declarations_without_body{};
     /// Parts the grammar could not read, such as a signature cut in two by
     /// `#if`. The symbols in and around them can be missing.

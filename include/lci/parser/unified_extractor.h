@@ -268,6 +268,12 @@ class UnifiedExtractor {
     void extract_cpp_parameter(TSNode node);
     void extract_cpp_init_declarator(TSNode node);
     void extract_cpp_local_declaration(TSNode node);
+    /// `int f(int);` and, in a class, `void m();`: declarations of functions
+    /// whose body is elsewhere.
+    void extract_cpp_prototypes(TSNode node);
+    /// A function that `node` declares without a body.
+    void add_prototype(TSNode node, TSNode name_node, SymbolType type,
+                       bool abstract);
     /// Digs through pointer/reference/array/parenthesized declarators to
     /// the named identifier; null node if none.
     TSNode declarator_identifier(TSNode declarator);
@@ -311,7 +317,11 @@ class UnifiedExtractor {
 
     // --- Declaration metadata extraction ---
     void process_declaration_node(TSNode node, std::string_view node_type);
-    std::string extract_signature(TSNode node, std::string_view node_type);
+    /// Keeps the signature and the comment for the symbol that starts where
+    /// `node` does.
+    void note_declaration(TSNode node, std::string signature);
+    /// The text of a function's declaration, without its body.
+    std::string extract_signature(TSNode node);
     std::string extract_doc_comment(TSNode node);
     /// The string that opens the body of a function or class; empty if none.
     std::string_view python_docstring(TSNode node);

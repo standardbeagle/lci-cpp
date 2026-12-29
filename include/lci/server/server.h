@@ -208,6 +208,8 @@ struct DefinitionLocation {
     int column{};
     std::string signature;
     std::string doc_comment;
+    /// The body is elsewhere: a prototype, or a method of an interface.
+    bool declaration{};
 };
 
 struct DefinitionList {

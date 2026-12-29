@@ -133,6 +133,12 @@ void ElementLevels::name(nlohmann::json& out, const EnhancedSymbol& sym,
     out["type"] = to_string(sym.symbol.type);
     if (!path.empty()) out["file"] = path;
     out["line"] = sym.symbol.line;
+    declaration(out, sym);
+}
+
+void ElementLevels::declaration(nlohmann::json& out,
+                                const EnhancedSymbol& sym) {
+    if (sym.symbol.declaration_only) out["declaration"] = true;
 }
 
 void ElementLevels::id(nlohmann::json& out, const EnhancedSymbol& sym) {
