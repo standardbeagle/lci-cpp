@@ -23,24 +23,4 @@ void UnifiedExtractor::extract_constructor_declaration(TSNode node) {
                     BlockType::Constructor);
 }
 
-// ---------------------------------------------------------------------------
-// C/C++ additional extraction
-// ---------------------------------------------------------------------------
-
-void UnifiedExtractor::extract_preproc_include(TSNode node) {
-    TSNode path_node = ts_node_child_by_field_name(
-        node, "path", static_cast<uint32_t>(std::strlen("path")));
-    if (ts_node_is_null(path_node)) return;
-
-    std::string_view path = node_text(path_node);
-    // Remove surrounding quotes and angle brackets
-    if (path.size() >= 2) {
-        char first = path.front();
-        if (first == '"' || first == '\'' || first == '<') {
-            path = path.substr(1, path.size() - 2);
-        }
-    }
-    add_import(path, node);
-}
-
 }  // namespace lci::parser

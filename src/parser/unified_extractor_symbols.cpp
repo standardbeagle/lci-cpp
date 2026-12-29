@@ -332,27 +332,6 @@ void UnifiedExtractor::extract_type_alias(TSNode node) {
     add_declaration(node, name_node, SymbolType::Type, BlockType::Other);
 }
 
-// C-family `typedef ... Name;`. `typedef struct X {...} X;` yields BOTH
-// X:struct (the specifier) and X:type (this alias); an anonymous
-// `typedef struct {...} Anon, *AnonPtr;` yields Anon:type and AnonPtr:type.
-void UnifiedExtractor::extract_c_typedef(TSNode node) {
-    const uint32_t count = ts_node_child_count(node);
-    for (uint32_t i = 0; i < count; ++i) {
-        const char* of = ts_node_field_name_for_child(node, i);
-        if (of == nullptr || std::string_view(of) != "declarator") continue;
-        // The name of `typedef Edge* const* Edges;` and of
-        // `typedef int (*Compare)(Edge*);` is below other declarators.
-        TSNode name_node = ts_node_child(node, i);
-        for (TSNode inner = name_node; !ts_node_is_null(inner);
-             inner = inner_declarator(inner)) {
-            name_node = inner;
-        }
-        const std::string_view type = get_node_type(name_node);
-        if (!type.ends_with("identifier") && type != "primitive_type") continue;
-        add_declaration(node, name_node, SymbolType::Type);
-    }
-}
-
 void UnifiedExtractor::extract_variable(TSNode node) {
     TSNode name_node = ts_node_child_by_field_name(
         node, "name", static_cast<uint32_t>(std::strlen("name")));
@@ -411,19 +390,6 @@ void UnifiedExtractor::extract_pattern_variables(TSNode pattern) {
     pattern_names(pattern, visit_depth_, names);
     for (TSNode name : names) {
         add_declaration(name, name, SymbolType::Variable);
-    }
-}
-
-void UnifiedExtractor::extract_cpp_fields(TSNode node) {
-    const uint32_t count = ts_node_child_count(node);
-    for (uint32_t i = 0; i < count; ++i) {
-        const char* field = ts_node_field_name_for_child(node, i);
-        if (field == nullptr || std::string_view(field) != "declarator") {
-            continue;
-        }
-        // A method's declaration has no variable in its declarator.
-        TSNode id = declarator_identifier(ts_node_child(node, i));
-        add_declaration(id, id, SymbolType::Field);
     }
 }
 
@@ -674,123 +640,6 @@ void UnifiedExtractor::count_complexity_point(TSNode node,
 
 bool UnifiedExtractor::is_c_family() const {
     return family_ == LangFamily::kCFamily;
-}
-
-TSNode UnifiedExtractor::declarator_identifier(TSNode declarator) {
-    TSNode n = declarator;
-    for (int depth = 0; depth < 8 && !ts_node_is_null(n); ++depth) {
-        std::string_view t = get_node_type(n);
-        if (t == "identifier" || t == "field_identifier") return n;
-        // A function_declarator here means a prototype/function, not a
-        // variable. `void (*callback)(int)` is the exception: a pointer in
-        // parentheses is a variable that holds a function.
-        TSNode inner = ts_node_child_by_field_name(
-            n, "declarator", static_cast<uint32_t>(std::strlen("declarator")));
-        if (t == "function_declarator" &&
-            (ts_node_is_null(inner) ||
-             get_node_type(inner) != "parenthesized_declarator")) {
-            return TSNode{};
-        }
-        if (ts_node_is_null(inner)) {
-            // reference_declarator has no field in some grammar versions;
-            // fall back to the first named child.
-            if (t == "reference_declarator" || t == "pointer_declarator" ||
-                t == "parenthesized_declarator") {
-                if (ts_node_named_child_count(n) == 0) return TSNode{};
-                inner = ts_node_named_child(n, 0);
-            } else {
-                return TSNode{};
-            }
-        }
-        n = inner;
-    }
-    return TSNode{};
-}
-
-namespace {
-
-// True when `node` sits inside a function DEFINITION (or lambda) body /
-// signature rather than a bare prototype or field declaration. Prototype
-// parameters must not become symbols: a header full of declarations would
-// scatter Variable symbols through class scopes, where the class_variables
-// getter would misread them as members.
-bool inside_function_definition(TSNode node) {
-    TSNode p = ts_node_parent(node);
-    for (int depth = 0; depth < 24 && !ts_node_is_null(p); ++depth) {
-        std::string_view t = ts_node_type(p);
-        // A body reached from below: we are inside real function code.
-        // (Locals sit in declaration -> compound_statement, so plain
-        // "declaration" is NOT decisive on its own.)
-        if (t == "compound_statement" || t == "function_definition" ||
-            t == "lambda_expression") {
-            return true;
-        }
-        // File / namespace / class level reached without crossing a body:
-        // prototype parameter or global — not this extractor's business.
-        if (t == "translation_unit" || t == "namespace_definition" ||
-            t == "field_declaration_list") {
-            return false;
-        }
-        p = ts_node_parent(p);
-    }
-    return false;
-}
-
-}  // namespace
-
-void UnifiedExtractor::extract_cpp_parameter(TSNode node) {
-    if (!inside_function_definition(node)) return;
-    TSNode decl = ts_node_child_by_field_name(
-        node, "declarator", static_cast<uint32_t>(std::strlen("declarator")));
-    if (ts_node_is_null(decl)) return;  // unnamed parameter
-    TSNode id = declarator_identifier(decl);
-    if (ts_node_is_null(id)) return;
-    const Symbol* sym = add_declaration(id, id, SymbolType::Variable);
-    if (sym == nullptr) return;
-
-    // Parameter marker scope (context_lookup_variables trap 6d): a
-    // Variable-type scope whose name equals the symbol's own name marks it
-    // as a parameter. This was previously producer-less in the port, so
-    // only same-line-as-function parameters classified; wrapped signatures
-    // mis-bucketed parameters as locals.
-    ScopeInfo scope;
-    scope.type = ScopeType::Variable;
-    scope.name = sym->name;
-    scope.full_path = build_full_qualified_name(scope.name);
-    scope.start_line = sym->line;
-    scope.end_line = sym->line;
-    scope.level = current_level_;
-    scopes_.push_back(std::move(scope));
-}
-
-void UnifiedExtractor::extract_cpp_init_declarator(TSNode node) {
-    if (!inside_function_definition(node)) return;
-    TSNode decl = ts_node_child_by_field_name(
-        node, "declarator", static_cast<uint32_t>(std::strlen("declarator")));
-    if (ts_node_is_null(decl)) return;
-    TSNode id = declarator_identifier(decl);
-    add_declaration(id, id, SymbolType::Variable);
-}
-
-void UnifiedExtractor::extract_cpp_local_declaration(TSNode node) {
-    // Uninitialized locals ("int x;", "Foo a, b;"). Initialized declarators
-    // are init_declarator nodes and get their own visit; anything reaching
-    // a function_declarator is a prototype and is skipped by
-    // declarator_identifier.
-    if (!inside_function_definition(node)) return;
-    uint32_t n = ts_node_named_child_count(node);
-    for (uint32_t i = 0; i < n; ++i) {
-        TSNode child = ts_node_named_child(node, i);
-        std::string_view t = get_node_type(child);
-        if (t == "init_declarator") continue;  // separate visit
-        if (t != "identifier" && t != "pointer_declarator" &&
-            t != "reference_declarator" && t != "array_declarator" &&
-            t != "parenthesized_declarator") {
-            continue;  // type nodes, qualifiers
-        }
-        TSNode id = declarator_identifier(child);
-        add_declaration(id, id, SymbolType::Variable);
-    }
 }
 
 }  // namespace lci::parser

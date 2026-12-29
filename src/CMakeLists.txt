@@ -40,6 +40,7 @@ add_library(lci_lib STATIC
     parser/unified_extractor_kotlin.cpp
     parser/unified_extractor_ruby.cpp
     parser/unified_extractor_zig.cpp
+    parser/unified_extractor_c_family.cpp
     config/gitignore.cpp
     indexing/binary_detector.cpp
     indexing/generated_artifacts.cpp
