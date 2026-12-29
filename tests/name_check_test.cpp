@@ -91,6 +91,19 @@ TEST_F(NameCheckTest, TwoWordsForOneConceptAreMixed) {
     EXPECT_EQ(found[0].issue_type, NamingIssueType::MixedTerms);
 }
 
+TEST_F(NameCheckTest, ANameInTheCodeIsNoWordToAvoid) {
+    write("docs/glossary.md",
+          "**Detachable session**\n"
+          "A session that goes on when nobody is attached.\n"
+          "- In the code: `session-host`.\n"
+          "- Avoid: session host, remote session\n");
+    index();
+    EXPECT_TRUE(words("SessionHostOwner").empty());
+    const auto found = words("RemoteSessionOwner");
+    ASSERT_EQ(found.size(), 1u);
+    EXPECT_EQ(found[0].issue_type, NamingIssueType::SynonymSplit);
+}
+
 TEST_F(NameCheckTest, TheSameWordsInAnotherOrderAreFound) {
     index();
     const auto found = words("ForFolder", "method", "src/Other.cs");

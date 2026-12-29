@@ -140,6 +140,47 @@ TEST_F(ProjectDictionaryTest, PhraseToAvoidFindsWhatTheTermNames) {
     EXPECT_EQ(first("branch area"), "BranchArea");
 }
 
+TEST_F(ProjectDictionaryTest, AGlossaryUnderDocsIsRead) {
+    std::filesystem::create_directories(root_ / "docs");
+    write("src/Paths.cs",
+          "public class Paths { public string BranchArea() { return null; } }\n");
+    write("docs/glossary.md",
+          "# Glossary\n\n"
+          "**Private zone**\n"
+          "A place of its own for the work of one\n"
+          "**branch** of the repository.\n"
+          "- In the code: `branch-area` (`src/Paths.cs`), also in names such as "
+          "BA.\n"
+          "- Avoid: sandbox, own corner\n");
+    index();
+    ASSERT_EQ(index_->dictionary()->terms().size(), 1u);
+    const json term = word("sandbox")["term"];
+    EXPECT_EQ(term["name"], "Private zone");
+    EXPECT_EQ(term["meaning"],
+              "A place of its own for the work of one **branch** of the "
+              "repository.");
+    EXPECT_EQ(term["in_code"], json{"branch-area"});
+    EXPECT_EQ(term["avoid"], (json{"sandbox", "own corner"}));
+    EXPECT_EQ(term["file"], "docs/glossary.md");
+    EXPECT_EQ(word("BranchArea")["term"]["name"], "Private zone");
+    for (const char* question : {"private zone", "sandbox", "own corner"}) {
+        EXPECT_EQ(first(question), "BranchArea") << question;
+    }
+}
+
+TEST_F(ProjectDictionaryTest, AGlossaryHasOneOfItsUsualNames) {
+    std::filesystem::create_directories(root_ / "docs");
+    write("Glossary.md", "**Lease**: who may work on it.\n");
+    write("docs/domain-dictionary.md", "**Epic**: tasks of one goal.\n");
+    write("docs/Ubiquitous-Language.md", "**Slice**: a part of an epic.\n");
+    write("docs/notes.md", "**Card**: not of the glossary.\n");
+    index();
+    EXPECT_EQ(word("lease")["term"]["file"], "Glossary.md");
+    EXPECT_EQ(word("epic")["term"]["file"], "docs/domain-dictionary.md");
+    EXPECT_EQ(word("slice")["term"]["file"], "docs/Ubiquitous-Language.md");
+    EXPECT_FALSE(word("card").contains("term"));
+}
+
 TEST_F(ProjectDictionaryTest, DividersInAGlossaryAreNoTerms) {
     write("GLOSSARY.md",
           "**Worktree**: a second folder.\n\n###\n\n```sh\n########\n```\n"
