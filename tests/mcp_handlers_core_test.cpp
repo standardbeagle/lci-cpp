@@ -2643,6 +2643,47 @@ TEST_F(VariableContextFixture, StructLeavesClassVariablesEmptyForGoParity) {
     EXPECT_TRUE(ctx.variable_context.global_variables.empty());
 }
 
+// The variables of a constructor are no members, though it opens no scope, and
+// a class inside a function keeps its attributes, though the parser marks
+// everything in that function as local.
+TEST_F(VariableContextFixture, ClassVariablesAreItsMembersOnly) {
+    std::filesystem::create_directories(temp_dir_ / "Gadget");
+    std::ofstream(temp_dir_ / "Gauge.java") << R"(class Gauge {
+    int level;
+
+    Gauge() {
+        int start = 1;
+        level = start;
+    }
+}
+)";
+    std::ofstream(temp_dir_ / "Gadget" / "make.py") << R"(def make():
+    class Gadget:
+        size = 1
+
+        def grow(self):
+            step = 2
+            return step
+
+    return Gadget
+)";
+    indexer_->index_directory(temp_dir_.string());
+
+    ContextLookupEngine engine(*indexer_);
+    const auto members = [&](const std::string& name) {
+        bool ok = false;
+        const auto ctx = engine.get_context(object_id_for(name), ok);
+        EXPECT_TRUE(ok) << name;
+        std::vector<std::string> names;
+        for (const auto& v : ctx.variable_context.class_variables)
+            names.push_back(v.name);
+        return names;
+    };
+    // Both constructor and class are called Gauge; the class comes first.
+    EXPECT_EQ(members("Gauge"), std::vector<std::string>{"level"});
+    EXPECT_EQ(members("Gadget"), std::vector<std::string>{"size"});
+}
+
 // A function object populates local_variables from `var`-declared locals with
 // is_mutable=true and the symbol-KIND type string (trap 4 local path).
 TEST_F(VariableContextFixture, FunctionPopulatesLocalsAndPinsParamsReturns) {

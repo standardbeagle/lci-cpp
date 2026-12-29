@@ -133,15 +133,27 @@ std::vector<VariableInfo> get_used_global_variables(const Snapshot& snap,
 
 }  // namespace
 
-bool is_local_in_class(const EnhancedSymbol& sym, std::string_view class_name) {
+bool is_local_in_class(const EnhancedSymbol& sym, const EnhancedSymbol& owner) {
     // A field that a method body declares (self.x = ...) stays a member.
     if (sym.symbol.type != SymbolType::Variable) return false;
+    const auto is_function = [](const ScopeInfo& scope) {
+        return scope.type == ScopeType::Function ||
+               scope.type == ScopeType::Method;
+    };
+    // The parser marks the variables of every function body, also of those that
+    // open no scope (constructors, accessors, lambdas). In a class that itself
+    // lies in a function it marks the members too: there the scopes decide.
+    if (std::none_of(owner.scope_chain.begin(), owner.scope_chain.end(),
+                     is_function)) {
+        return sym.symbol.is_local;
+    }
     bool in_class = false;  // the chain runs from outermost to innermost
     for (const auto& scope : sym.scope_chain) {
-        if (scope.type == ScopeType::Function ||
-            scope.type == ScopeType::Method) {
+        if (is_function(scope)) {
             if (in_class) return true;
-        } else if (scope.name == class_name) {
+        } else if (scope.name == owner.symbol.name &&
+                   (scope.type == ScopeType::Class ||
+                    scope.type == ScopeType::Struct)) {
             in_class = true;
         }
     }
@@ -180,7 +192,7 @@ std::vector<VariableInfo> get_class_variables(const Snapshot& snap,
                 break;
             }
         }
-        if (!belongs || is_local_in_class(*sym, oid.name)) continue;
+        if (!belongs || is_local_in_class(*sym, *target)) continue;
 
         VariableInfo info;
         info.name = std::string(sym->symbol.name);

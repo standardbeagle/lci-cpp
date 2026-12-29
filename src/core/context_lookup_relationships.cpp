@@ -383,7 +383,7 @@ std::vector<ObjectReference> get_class_fields(const Snapshot& snap,
                 break;
             }
         }
-        if (!is_direct_member || is_local_in_class(*sym, oid.name)) continue;
+        if (!is_direct_member || is_local_in_class(*sym, *class_symbol)) continue;
 
         ObjectReference field;
         field.object_id.file_id = sym->symbol.file_id;

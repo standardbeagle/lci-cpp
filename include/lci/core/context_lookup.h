@@ -134,8 +134,8 @@ class ContextLookupEngine {
     SemanticAnnotator* semantic_annotator_{nullptr};
 };
 
-/// Whether `sym` is a variable of a function inside the class or struct
-/// `class_name`: it lies in the class, but is no member of it.
-bool is_local_in_class(const EnhancedSymbol& sym, std::string_view class_name);
+/// Whether `sym`, a symbol inside the class or struct `owner`, is a variable of
+/// a function in it and so no member.
+bool is_local_in_class(const EnhancedSymbol& sym, const EnhancedSymbol& owner);
 
 }  // namespace lci
