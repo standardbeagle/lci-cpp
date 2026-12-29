@@ -19,19 +19,6 @@ bool path_in_scope(std::string_view rel, std::string_view scope,
            rel.substr(0, scope.size()) == scope && rel[scope.size()] == '/';
 }
 
-/// `./src/`, `src\\` and `<root>/src` are `src`; `.` and the root are all.
-std::string plain_scope(std::string scope, std::string_view root) {
-    std::replace(scope.begin(), scope.end(), '\\', '/');
-    while (scope.size() > 1 && scope.ends_with('/')) scope.pop_back();
-    while (root.size() > 1 && (root.ends_with('/') || root.ends_with('\\'))) {
-        root.remove_suffix(1);
-    }
-    if (scope == root) return {};
-    scope = std::string(relative_to_root(scope, root));
-    while (scope.starts_with("./")) scope.erase(0, 2);
-    return scope == "." ? std::string{} : scope;
-}
-
 std::unique_ptr<RE2> compiled(const std::string& pattern, const char* option,
                               std::string& error) {
     if (pattern.empty()) return nullptr;
@@ -45,6 +32,20 @@ std::unique_ptr<RE2> compiled(const std::string& pattern, const char* option,
 }
 
 }  // namespace
+
+std::string plain_scope(std::string scope, std::string_view root) {
+    std::replace(scope.begin(), scope.end(), '\\', '/');
+    while (scope.size() > 1 && scope.ends_with('/')) scope.pop_back();
+    while (root.size() > 1 && (root.ends_with('/') || root.ends_with('\\'))) {
+        root.remove_suffix(1);
+    }
+    if (scope == root) return {};
+    scope = std::string(relative_to_root(scope, root));
+    while (scope.starts_with("./")) {
+        scope.erase(0, std::min(scope.find_first_not_of('/', 1), scope.size()));
+    }
+    return scope == "." ? std::string{} : scope;
+}
 
 FileScope::FileScope(const SearchOptions& options, std::string_view root)
     : options_(options),
