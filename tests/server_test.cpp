@@ -1542,6 +1542,8 @@ TEST_F(ServerTest, ShowEndpoint) {
     EXPECT_EQ(j["not_found"], nlohmann::json({"NoSuchName"}));
     for (const nlohmann::json& bad :
          {nlohmann::json{{"targets", "Add"}}, nlohmann::json::object(),
+          nlohmann::json{{"targets", nlohmann::json::array()},
+                         {"levels", "name"}},
           nlohmann::json{{"targets", {"Add"}}, {"max_lines", 0}}}) {
         EXPECT_TRUE(post("/show", bad).contains("error")) << bad;
     }

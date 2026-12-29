@@ -541,6 +541,10 @@ void IndexServer::handle_show(const httplib::Request& req,
     nlohmann::json j{{"text", std::move(shown.text)},
                      {"not_found", std::move(shown.not_found)}};
     if (commit) j["commit"] = commit->commit;
+        if (j.at("symbols").empty() && j.at("not_found").empty()) {
+            error_response(res, 400, "targets is required");
+            return;
+        }
     json_response(res, j);
 }
 

@@ -276,6 +276,33 @@ TEST_F(ElementLevelsTest, ManifestAddsToWhatTheCodeSays) {
               "From the manifest.");
 }
 
+TEST_F(ElementLevelsTest, RelatedIsOfTheGenerationThatIsRead) {
+    const auto then = index_->ref_tracker().pin();
+    const auto find = then->find_symbol_by_name("Find");
+    ASSERT_TRUE(find);
+    // The next one gives the same ids to other elements.
+    write("orders/Queue.cs",
+          "class A {\n  void Other() { Second(); }\n  void Second() { Third(); }\n"
+          "  void Third() { Other(); }\n}\n");
+    ASSERT_TRUE(index_->index_directory(root_.string()));
+    json out;
+    ElementLevels(*index_, *then)
+        .write(out, *find, "", {Level::Related}, ElementLevels::Detail::Full);
+    EXPECT_EQ(out["callers"], json{"TakeNext"});
+    EXPECT_EQ(out["callees"], json::array());
+}
+
+TEST_F(ElementLevelsTest, ShowWithLevelsNeedsATarget) {
+    for (const char* none : {"", " , "}) {
+        const auto result = mcp::handle_show(
+            {{"targets", none}, {"levels", "name"}}, *index_);
+        EXPECT_TRUE(result.is_error);
+        EXPECT_NE(result.text.find("'targets' parameter is required"),
+                  std::string::npos)
+            << result.text;
+    }
+}
+
 TEST_F(ElementLevelsTest, AChangeOfTheIndexChangesTheWords) {
     EXPECT_EQ(one("Find", "summary")["summary"]["from"], "none");
     const std::string text =

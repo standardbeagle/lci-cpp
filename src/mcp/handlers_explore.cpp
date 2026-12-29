@@ -429,6 +429,10 @@ ToolResult handle_show(const nlohmann::json& params, MasterIndex& indexer) {
         const auto asked = parse_levels(list, error);
         if (!asked) return make_error_response("show", error);
         const auto found = levels_of(indexer, {targets}, *asked, max_lines);
+        if (found.at("symbols").empty() && found.at("not_found").empty()) {
+            return make_error_response("show",
+                                       "'targets' parameter is required");
+        }
         return {dump_json_lossy(found), found.at("symbols").empty()};
     }
     ShownSource shown = show_source(indexer, {targets}, max_lines);
