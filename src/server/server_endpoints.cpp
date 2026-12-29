@@ -22,6 +22,7 @@
 #include <lci/file_info.h>
 #include <lci/git/analyzer.h>
 #include <lci/git/provider.h>
+#include <lci/git/request.h>
 #include <lci/idcodec.h>
 #include <lci/indexing/index_consistency.h>
 #include <lci/indexing/master_index.h>
@@ -725,37 +726,29 @@ void IndexServer::handle_git_analyze(const httplib::Request& req,
         return;
     }
 
-    auto scope = body.value("scope", "");
-    if (scope.empty()) {
+    // Required here alone: the other surfaces default it.
+    if (!body.is_object() || !body.contains("scope")) {
         error_response(res, 400, "scope is required");
+        return;
+    }
+    git::AnalysisParams params;
+    std::string error;
+    if (!git::parse_analysis_request(body, params, error)) {
+        error_response(res, 400, error);
         return;
     }
 
     git::Provider provider;
-    if (!git::Provider::create(config_.project.root, provider)) {
+    const git::RepositoryCheck repo =
+        git::open_repository(config_.project.root, provider);
+    if (!repo.available) {
         // Absent precondition, not a request error: 200 with an explicit
         // not-applicable payload, matching the MCP git surfaces.
         nlohmann::json na;
         na["available"] = false;
-        na["reason"] = "not a git repository";
+        na["reason"] = repo.nested ? repo.reason : "not a git repository";
         json_response(res, na);
         return;
-    }
-
-    git::AnalysisParams params = git::AnalysisParams::defaults();
-    if (auto parsed = git::parse_analysis_scope(scope)) {
-        params.scope = *parsed;
-    } else {
-        error_response(res, 400, "invalid scope");
-        return;
-    }
-
-    params.base_ref = body.value("base_ref", "");
-    params.target_ref = body.value("target_ref", "");
-    params.similarity_threshold = body.value("similarity_threshold", 0.8);
-    params.max_findings = body.value("max_findings", 20);
-    if (body.contains("focus") && body["focus"].is_array()) {
-        params.focus = body["focus"].get<std::vector<std::string>>();
     }
 
     git::Analyzer analyzer(provider, *indexer_);

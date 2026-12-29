@@ -117,6 +117,20 @@ bool parse_attribute_scope(const nlohmann::json& params,
     return false;
 }
 
+std::vector<IndexedFile> indexed_files_by_path(const MasterIndex& indexer) {
+    std::vector<IndexedFile> files;
+    for (auto fid : indexer.get_all_file_ids()) {
+        auto path = indexer.get_file_path(fid);
+        if (path.empty()) continue;
+        files.push_back({std::move(path), fid});
+    }
+    std::sort(files.begin(), files.end(),
+              [](const IndexedFile& a, const IndexedFile& b) {
+                  return a.path < b.path;
+              });
+    return files;
+}
+
 GatheredCorpus gather_file_symbol_data(
     MasterIndex& indexer, const AttributeScope& scope,
     const std::function<bool(std::string_view)>& include_path) {
@@ -127,10 +141,9 @@ GatheredCorpus gather_file_symbol_data(
     auto& ref = indexer.ref_tracker();
     auto rt_snap = ref.pin();
     auto file_snap = indexer.load_snapshot();
-    for (auto fid : indexer.get_all_file_ids()) {
+    for (auto& [path, fid] : indexed_files_by_path(indexer)) {
         auto syms = rt_snap->get_file_enhanced_symbols(fid);
         if (syms.empty()) continue;
-        std::string path = indexer.get_file_path(fid);
         if (include_path && !include_path(path)) continue;
         PathAttrId attr = file_snap->attr_of(fid);
         if (!scope.allows(attr)) {

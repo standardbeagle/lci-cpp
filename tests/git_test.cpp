@@ -24,6 +24,7 @@
 #include <lci/git/analyzer.h>
 #include <lci/git/frequency_analyzer.h>
 #include <lci/git/provider.h>
+#include <lci/git/request.h>
 #include <lci/git/types.h>
 
 namespace lci {
@@ -2266,6 +2267,162 @@ TEST_F(GitDuplicates, CopyUnderAnotherNameIsStillReported) {
                           d.existing_code.symbol_name == "Total");
     }
     EXPECT_TRUE(found) << "the copy of Total under the name Sum was not reported";
+}
+
+// ============================================================================
+// GitRequest — the one change-analysis request definition every surface
+// (MCP git_analysis and code_insight, HTTP /git-analyze, CLI) parses.
+// ============================================================================
+
+AnalysisParams parse_ok(const nlohmann::json& j) {
+    AnalysisParams p;
+    std::string err;
+    EXPECT_TRUE(parse_analysis_request(j, p, err)) << err;
+    return p;
+}
+
+std::string parse_err(const nlohmann::json& j) {
+    AnalysisParams p;
+    std::string err;
+    EXPECT_FALSE(parse_analysis_request(j, p, err));
+    return err;
+}
+
+TEST(GitRequest, DefaultsAreStagedWithAllFocusAreas) {
+    auto p = parse_ok(nlohmann::json::object());
+    EXPECT_EQ(p.scope, AnalysisScope::Staged);
+    EXPECT_TRUE(p.base_ref.empty());
+    EXPECT_TRUE(p.target_ref.empty());
+    EXPECT_EQ(p.focus,
+              (std::vector<std::string>{"duplicates", "naming", "metrics"}));
+    EXPECT_DOUBLE_EQ(p.similarity_threshold, 0.8);
+    EXPECT_EQ(p.max_findings, 20);
+}
+
+TEST(GitRequest, ScopesMapToTheirGitMeaning) {
+    EXPECT_EQ(parse_ok({{"scope", "staged"}}).scope, AnalysisScope::Staged);
+    EXPECT_EQ(parse_ok({{"scope", "wip"}}).scope, AnalysisScope::WIP);
+    EXPECT_EQ(parse_ok({{"scope", "commit"}}).scope, AnalysisScope::Commit);
+    auto r = parse_ok({{"scope", "range"}, {"base_ref", "main"},
+                       {"target_ref", "HEAD~1"}});
+    EXPECT_EQ(r.scope, AnalysisScope::Range);
+    EXPECT_EQ(r.base_ref, "main");
+    EXPECT_EQ(r.target_ref, "HEAD~1");
+    // Empty refs are unset (the CLI always sends both ref fields).
+    EXPECT_EQ(parse_ok({{"scope", "wip"}, {"base_ref", ""}}).scope,
+              AnalysisScope::WIP);
+}
+
+TEST(GitRequest, BadValuesAreErrorsNeverDefaults) {
+    EXPECT_NE(parse_err({{"scope", "bogus"}}).find("invalid scope 'bogus'"),
+              std::string::npos);
+    EXPECT_NE(parse_err({{"scope", 3}}).find("scope must be a string"),
+              std::string::npos);
+    EXPECT_NE(parse_err({{"scope", "range"}}).find("requires base_ref"),
+              std::string::npos);
+    EXPECT_NE(parse_err({{"scope", "staged"}, {"base_ref", "main"}})
+                  .find("takes no base_ref"),
+              std::string::npos);
+    EXPECT_NE(parse_err({{"scope", "wip"}, {"target_ref", "main"}})
+                  .find("takes no base_ref"),
+              std::string::npos);
+    EXPECT_NE(parse_err({{"scope", "commit"}, {"target_ref", "HEAD"}})
+                  .find("not target_ref"),
+              std::string::npos);
+    EXPECT_NE(parse_err({{"scope", "range"}, {"base_ref", "--output=x"}})
+                  .find("not a valid git revision"),
+              std::string::npos);
+    EXPECT_NE(parse_err({{"focus", {"duplicates", "style"}}})
+                  .find("invalid focus 'style'"),
+              std::string::npos);
+    EXPECT_NE(parse_err({{"focus", "naming"}}).find("focus must be"),
+              std::string::npos);
+    EXPECT_NE(parse_err({{"scope", ""}}).find("invalid scope"),
+              std::string::npos);
+    EXPECT_NE(parse_err({{"similarity_threshold", 1.5}}).find("[0, 1]"),
+              std::string::npos);
+    EXPECT_NE(parse_err({{"similarity_threshold", "high"}}).find("number"),
+              std::string::npos);
+    EXPECT_NE(parse_err({{"max_findings", 0}}).find(">= 1"),
+              std::string::npos);
+    EXPECT_NE(parse_err({{"max_findings", 2.5}}).find("integer"),
+              std::string::npos);
+    EXPECT_NE(parse_err(nlohmann::json::array()).find("JSON object"),
+              std::string::npos);
+}
+
+TEST(GitRequest, EveryFocusAreaAndAnEmptyListAreAccepted) {
+    auto p = parse_ok({{"focus", {"words", "all"}}});
+    EXPECT_EQ(p.focus, (std::vector<std::string>{"words", "all"}));
+    EXPECT_TRUE(parse_ok({{"focus", nlohmann::json::array()}}).focus.empty());
+}
+
+TEST(GitRequest, KnobsAreRead) {
+    auto p = parse_ok({{"focus", {"naming"}},
+                       {"similarity_threshold", 0.5},
+                       {"max_findings", 3}});
+    EXPECT_EQ(p.focus, (std::vector<std::string>{"naming"}));
+    EXPECT_DOUBLE_EQ(p.similarity_threshold, 0.5);
+    EXPECT_EQ(p.max_findings, 3);
+}
+
+TEST(GitRequest, ChangeScopeLeavesTheOtherFieldsAlone) {
+    // impact reads only the change set; the knobs it does not take stay at
+    // whatever the caller seeded.
+    AnalysisParams p = AnalysisParams::defaults();
+    p.max_findings = 7;
+    std::string err;
+    ASSERT_TRUE(parse_change_scope({{"scope", "wip"}}, AnalysisScope::Staged,
+                                   p, err))
+        << err;
+    EXPECT_EQ(p.scope, AnalysisScope::WIP);
+    EXPECT_EQ(p.max_findings, 7);
+    ASSERT_TRUE(parse_change_scope(nlohmann::json::object(),
+                                   AnalysisScope::WIP, p, err))
+        << err;
+    EXPECT_EQ(p.scope, AnalysisScope::WIP);
+}
+
+TEST(GitRequest, HotspotsWindowIsValidatedNotDefaulted) {
+    ChangeFrequencyParams fp;
+    std::string err;
+    ASSERT_TRUE(parse_hotspots_request(nlohmann::json::object(), fp, err));
+    EXPECT_EQ(fp.time_window, "30d");
+    ASSERT_TRUE(parse_hotspots_request(
+        {{"time_window", "1y"}, {"file_pattern", "src/*.cpp"}}, fp, err));
+    EXPECT_EQ(fp.time_window, "1y");
+    EXPECT_EQ(fp.file_pattern, "src/*.cpp");
+    for (const char* spelling : {"7days", "week", "month", "quarter", "365d"})
+        EXPECT_TRUE(parse_hotspots_request({{"time_window", spelling}}, fp, err))
+            << spelling << ": " << err;
+    // parse_time_window maps unknown strings to 30d; the request must not.
+    EXPECT_FALSE(parse_hotspots_request({{"time_window", "2w"}}, fp, err));
+    EXPECT_NE(err.find("invalid time_window '2w'"), std::string::npos);
+}
+
+TEST(GitRequest, OpenRepositoryRefusesNonGitAndNestedUntrackedRoots) {
+    const auto dir = lci::test::unique_temp_dir("lci_git_request_");
+    std::filesystem::create_directories(dir / "inner");
+    Provider provider;
+    auto none = open_repository(dir.string(), provider);
+    EXPECT_FALSE(none.available);
+    EXPECT_NE(none.reason.find("not a git repository"), std::string::npos);
+
+    std::ofstream(dir / "a.go") << "package main\nfunc A() {}\n";
+    ASSERT_TRUE(lci::test::run_git(dir, "init -q"));
+    ASSERT_TRUE(lci::test::run_git(dir, "add -A"));
+    ASSERT_TRUE(lci::test::run_git(
+        dir,
+        "-c user.email=fixture@lci.test -c user.name=lci-fixture "
+        "-c commit.gpgsign=false commit -q -m fixture"));
+    auto nested = open_repository((dir / "inner").string(), provider);
+    EXPECT_FALSE(nested.available);
+    EXPECT_TRUE(nested.nested);
+    EXPECT_NE(nested.reason.find("untracked"), std::string::npos);
+
+    auto top = open_repository(dir.string(), provider);
+    EXPECT_TRUE(top.available) << top.reason;
+    std::filesystem::remove_all(dir);
 }
 
 }  // namespace

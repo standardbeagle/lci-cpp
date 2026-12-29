@@ -74,7 +74,8 @@ bool is_middleware_chain_call(std::string_view caller, std::string_view callee) 
 GraphSignals compute_graph_signals(const MasterIndex& indexer,
                                    const std::vector<FileSymbolData>& files,
                                    std::string_view project_root, size_t top_n,
-                                   const GraphPropagator* propagator) {
+                                   const GraphPropagator* propagator,
+                                   ListCap cap) {
     const auto& ref = indexer.ref_tracker();
 
     std::vector<SymbolID> nodes;
@@ -167,13 +168,13 @@ GraphSignals compute_graph_signals(const MasterIndex& indexer,
     // CYCLES section only ever shows genuine multi-symbol loops.
     for (auto& cyc : graph.cycles()) {
         if (cyc.size() == 1) {
-            if (sig.recursion.size() < 8) {
+            if (sig.recursion.size() < cap(8)) {
                 const auto& m = meta[graph.id_at(cyc.front())];
                 sig.recursion.emplace_back(m.first, m.second);
             }
             continue;
         }
-        if (sig.cycles.size() >= 5) continue;
+        if (sig.cycles.size() >= cap(5)) continue;
         CycleGroup g;
         g.total_size = static_cast<int>(cyc.size());
         for (int idx : cyc) {
@@ -253,7 +254,7 @@ GraphSignals compute_graph_signals(const MasterIndex& indexer,
             if (a.size != b.size) return a.size > b.size;
             return a.exemplars < b.exemplars;
         });
-        if (all.size() > 6) all.resize(6);
+        if (all.size() > cap(6)) all.resize(cap(6));
         sig.clusters = std::move(all);
     }
 
@@ -308,7 +309,8 @@ GraphSignals compute_graph_signals(const MasterIndex& indexer,
                   if (a.caller != b.caller) return a.caller < b.caller;
                   return a.callee < b.callee;
               });
-    if (sig.layer_violations.size() > 8) sig.layer_violations.resize(8);
+    if (sig.layer_violations.size() > cap(8))
+        sig.layer_violations.resize(cap(8));
 
     return sig;
 }
@@ -675,7 +677,8 @@ ImportDeps compute_import_dependencies(
 // (afferent coupling = number of other packages that depend on this one) and
 // how unstable each is. Sourced from CouplingAnalyzer (the engine's dependency
 // graph is still a node-only stub). C++-only session-startup section.
-void emit_dependencies(std::ostringstream& out, const ImportDeps& deps) {
+void emit_dependencies(std::ostringstream& out, const ImportDeps& deps,
+                       ListCap cap) {
     std::vector<std::pair<std::string, int>> aff;
     aff.reserve(deps.in.size());
     for (const auto& [pkg, srcs] : deps.in)
@@ -690,7 +693,7 @@ void emit_dependencies(std::ostringstream& out, const ImportDeps& deps) {
     });
     out << "== DEPENDENCIES ==\n";
     out << "most_depended_on:\n";
-    size_t lim = std::min(aff.size(), size_t{8});
+    size_t lim = std::min(aff.size(), cap(8));
     for (size_t i = 0; i < lim; ++i) {
         const auto& [pkg, n] = aff[i];
         // Instability I = Ce/(Ca+Ce) over the same import-evidence counts.
@@ -708,7 +711,7 @@ void emit_dependencies(std::ostringstream& out, const ImportDeps& deps) {
         out << "import_cycles=" << deps.cycles.size()
             << " (mutual package imports; break with an interface or a "
                "shared package):\n";
-        size_t cl = std::min(deps.cycles.size(), size_t{5});
+        size_t cl = std::min(deps.cycles.size(), cap(5));
         for (size_t i = 0; i < cl; ++i) {
             out << "  ";
             for (size_t k = 0; k < deps.cycles[i].size(); ++k) {

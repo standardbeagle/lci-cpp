@@ -80,7 +80,6 @@ add_library(lci_lib STATIC
     analysis/naming_analyzer.cpp
     analysis/code_similarity.cpp
     analysis/clone_detector.cpp
-    analysis/token_budget.cpp
     analysis/codebase_intelligence.cpp
     core/graph_propagator.cpp
     core/semantic_annotator.cpp
@@ -112,6 +111,9 @@ add_library(lci_lib STATIC
     mcp/handlers_find_files.cpp
     mcp/insight_graph.cpp
     mcp/insight_sections.cpp
+    mcp/insight_modes.cpp
+    mcp/insight_detailed.cpp
+    mcp/insight_dynamic.cpp
     mcp/insight_model.cpp
     mcp/handlers_explore.cpp
     mcp/handlers_index.cpp
@@ -144,6 +146,7 @@ add_library(lci_lib STATIC
     git/analyzer.cpp
     git/name_check.cpp
     git/serialize.cpp
+    git/request.cpp
     git/frequency_analyzer.cpp
 )
 

@@ -244,7 +244,8 @@ struct GitAnalyzeRequest {
     std::string base_ref;
     std::string target_ref;
     std::vector<std::string> focus;
-    double similarity_threshold{};
+    // Unset leaves the server's default.
+    std::optional<double> similarity_threshold;
     int max_findings{};
 };
 

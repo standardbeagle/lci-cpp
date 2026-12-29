@@ -383,8 +383,8 @@ std::optional<nlohmann::json> Client::git_analyze(
     if (!req.base_ref.empty()) body["base_ref"] = req.base_ref;
     if (!req.target_ref.empty()) body["target_ref"] = req.target_ref;
     if (!req.focus.empty()) body["focus"] = req.focus;
-    if (req.similarity_threshold > 0.0) {
-        body["similarity_threshold"] = req.similarity_threshold;
+    if (req.similarity_threshold) {
+        body["similarity_threshold"] = *req.similarity_threshold;
     }
     if (req.max_findings > 0) body["max_findings"] = req.max_findings;
 

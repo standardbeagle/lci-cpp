@@ -19,6 +19,7 @@
 
 #include <lci/analysis/codebase_intelligence_types.h>
 #include <lci/path_classifier.h>
+#include <lci/types.h>
 
 namespace lci {
 
@@ -75,7 +76,18 @@ struct GatheredCorpus {
     }
 };
 
-/// Gathers FileSymbolData from the live index under `scope`. Files with no
+/// An indexed file as the report walks it.
+struct IndexedFile {
+    std::string path;
+    FileID id{};
+};
+
+/// Every indexed file in path order. The index keeps its files in a hash map,
+/// whose order differs from process to process, and sections built from a walk
+/// of it (the call graph and its communities above all) would differ with it.
+std::vector<IndexedFile> indexed_files_by_path(const MasterIndex& indexer);
+
+/// Gathers FileSymbolData from the live index under `scope`, in path order. Files with no
 /// symbols are skipped. `include_path`, when set, is a predicate over the
 /// index path: files it rejects are neither analyzed nor counted as excluded
 /// (the subtree filter of the JSON routes).

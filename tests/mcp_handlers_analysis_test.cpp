@@ -9,6 +9,7 @@
 #include <lci/indexing/master_index.h>
 #include <lci/mcp/handlers_analysis.h>
 #include <lci/mcp/handlers_side_effects.h>
+#include <lci/mcp/insight_model.h>
 #include <lci/mcp/runtime.h>
 #include <lci/mcp/server.h>
 
@@ -18,11 +19,13 @@
 #include "test_git.h"
 #include "unique_temp.h"
 
+#include <algorithm>
 #include <chrono>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <limits>
+#include <sstream>
 #include <string>
 
 namespace lci {
@@ -850,6 +853,98 @@ TEST_F(CodeInsightTest, OutOfRangeMaxResultsIsRejected) {
         EXPECT_FALSE(result.is_error) << mode << "/" << analysis << "\n"
                                       << result.text;
     }
+}
+
+// The index keeps its files in a hash map, so the walk order differed from one
+// process to the next and MODULES and CLUSTERS differed with it.
+TEST_F(CodeInsightTest, CorpusIsGatheredInPathOrder) {
+    for (int i = 0; i < 32; ++i) {
+        const std::string n = std::to_string(i);
+        write_file(temp_dir_ / ("pkg" + n) / ("f" + n + ".go"),
+                   "package pkg\n\nfunc F" + n + "() {}\n");
+    }
+    Config config;
+    config.project.root = temp_dir_.string();
+    MasterIndex indexer(config);
+    indexer.index_directory(temp_dir_.string());
+
+    insight::AttributeScope scope;
+    std::string error;
+    ASSERT_TRUE(insight::parse_attribute_scope(
+        nlohmann::json::object(), indexer.attr_registry(), scope, error));
+    const auto corpus = insight::gather_file_symbol_data(indexer, scope);
+    std::vector<std::string> paths;
+    for (const auto& f : corpus.analyzed) paths.push_back(f.path);
+    ASSERT_EQ(paths.size(), 34u);
+    EXPECT_TRUE(std::is_sorted(paths.begin(), paths.end()));
+}
+
+// max_results reached only some of the lists; the others printed their own
+// fixed length whatever the caller asked for.
+TEST_F(CodeInsightTest, MaxResultsCapsStructureTopDirs) {
+    write_file(temp_dir_ / "alpha" / "a.go", "package alpha\n\nfunc A() {}\n");
+    write_file(temp_dir_ / "beta" / "b.go", "package beta\n\nfunc B() {}\n");
+    indexer_->index_directory(temp_dir_.string());
+
+    auto top_dir_rows = [](const std::string& text) {
+        const auto at = text.find("top_dirs:\n");
+        EXPECT_NE(at, std::string::npos) << text;
+        int rows = 0;
+        std::istringstream in(text.substr(at + 10));
+        for (std::string line; std::getline(in, line);) {
+            if (line.rfind("  ", 0) != 0) break;
+            ++rows;
+        }
+        return rows;
+    };
+    nlohmann::json params;
+    params["mode"] = "structure";
+    auto all = handle_code_insight(params, *engine_, *indexer_);
+    ASSERT_FALSE(all.is_error) << all.text;
+    EXPECT_EQ(top_dir_rows(all.text), 3) << all.text;  // ".", alpha, beta
+
+    params["max_results"] = 1;
+    auto one = handle_code_insight(params, *engine_, *indexer_);
+    ASSERT_FALSE(one.is_error) << one.text;
+    EXPECT_EQ(top_dir_rows(one.text), 1) << one.text;
+}
+
+TEST_F(CodeInsightTest, MaxResultsCapsOverviewEntryPoints) {
+    write_file(temp_dir_ / "api.go",
+               "package main\n\nfunc FirstExport() {}\n"
+               "func SecondExport() {}\nfunc ThirdExport() {}\n");
+    indexer_->index_directory(temp_dir_.string());
+
+    auto api_rows = [](const std::string& text) {
+        int rows = 0;
+        for (auto at = text.find("  api: "); at != std::string::npos;
+             at = text.find("  api: ", at + 1))
+            ++rows;
+        return rows;
+    };
+    nlohmann::json params;
+    auto all = handle_code_insight(params, *engine_, *indexer_);
+    ASSERT_EQ(api_rows(all.text), 3) << all.text;
+
+    params["max_results"] = 1;
+    auto one = handle_code_insight(params, *engine_, *indexer_);
+    EXPECT_EQ(api_rows(one.text), 1) << one.text;
+    EXPECT_NE(one.text.find("... and 2 more exported"), std::string::npos)
+        << one.text;
+}
+
+TEST_F(CodeInsightTest, GitModesRefuseValuesTheyCannotHonour) {
+    nlohmann::json hotspots = {{"mode", "git_hotspots"}, {"time_window", "2w"}};
+    auto window = handle_code_insight(hotspots, *engine_, *indexer_);
+    EXPECT_TRUE(window.is_error) << window.text;
+    EXPECT_NE(window.text.find("invalid time_window '2w'"), std::string::npos)
+        << window.text;
+
+    nlohmann::json staged = {{"mode", "git_analyze"}, {"base_ref", "main"}};
+    auto refs = handle_code_insight(staged, *engine_, *indexer_);
+    EXPECT_TRUE(refs.is_error) << refs.text;
+    EXPECT_NE(refs.text.find("takes no base_ref"), std::string::npos)
+        << refs.text;
 }
 
 TEST_F(CodeInsightTest, OverviewModeProducesResponse) {
