@@ -328,11 +328,12 @@ set_tests_properties(lci_integration_suite PROPERTIES
     LABELS "integration"
     ENVIRONMENT "LCI_CPP=$<TARGET_FILE:lci>;PARITY_CORPORA=${CMAKE_CURRENT_SOURCE_DIR}/parity/corpora"
     TIMEOUT 600
-    # Spawns lci server children on one socket per corpus in
-    # tests/parity/corpora, so two tests that serve those corpora would race on
-    # bind and connect: each such test holds this lock. Nothing else serves
-    # them today, and the rest of the suite runs beside this one.
-    RESOURCE_LOCK lci_parity_corpora_sockets
+    # Spawns lci server children on per-corpus sockets. Without isolation it
+    # races the parity suite's server spawns under -j (socket bind/connect
+    # contention + subprocess pile-up), producing flaky golden-mismatch and
+    # wait_for_ready timeouts. RUN_SERIAL runs it when no other test is
+    # active, removing the cross-suite contention.
+    RUN_SERIAL TRUE
 )
 
 # ---------------------------------------------------------------------------
