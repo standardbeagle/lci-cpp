@@ -379,6 +379,13 @@ std::string_view first_sentence(std::string_view text) {
     return text;
 }
 
+bool Term::is_called(std::string_view word) const {
+    const std::string stems = stems_of(word);
+    return stems_of(name) == stems ||
+           std::any_of(in_code.begin(), in_code.end(),
+                       [&](const auto& other) { return stems_of(other) == stems; });
+}
+
 ProjectDictionary::ProjectDictionary(const MasterIndex& index)
     : symbols_(index.ref_tracker().pin()),
       root_(index.config().project.root),
@@ -689,10 +696,9 @@ std::vector<ProjectDictionary::Meaning> ProjectDictionary::meanings_of(
                 add(stem_of(w), kGlossary);
             });
         }
-        // Who asks by the right name means a word to avoid less often than who
+        // Who asks by a right name means a word to avoid less often than who
         // says one.
-        const float avoided =
-            stems_of(term->name) == stem ? kComments : kGlossary;
+        const float avoided = term->is_called(word) ? kComments : kGlossary;
         for (const auto& other : term->avoid) {
             for_each_word(other, [&](std::string_view w) {
                 add(stem_of(w), avoided);
