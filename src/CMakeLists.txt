@@ -66,6 +66,7 @@ add_library(lci_lib STATIC
     analysis/call_graph.cpp
     analysis/side_effect_analyzer.cpp
     analysis/side_effect_classifiers.cpp
+    analysis/side_effect_propagation.cpp
     analysis/scope_set.cpp
     analysis/finding_suppressions.cpp
     analysis/error_handling_analyzer.cpp
