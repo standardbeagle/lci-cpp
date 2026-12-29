@@ -214,10 +214,17 @@ jobs:
             -G Ninja \
             -DFETCHCONTENT_BASE_DIR=$PWD/.deps-ninja \
             -DLCI_VERSION="${RELEASE_TAG#v}" \
+            -DVCPKG_OVERLAY_TRIPLETS=$PWD/packaging/vcpkg-triplets \
             -DCMAKE_TOOLCHAIN_FILE=$VCPKG_ROOT/scripts/buildsystems/vcpkg.cmake
 
       - name: Build
         run: cmake --build build/release --parallel
+
+      - name: The binary runs on macOS 12
+        run: |
+          minos="$(vtool -show-build build/release/src/lci | awk '/minos/ {print $2}')"
+          echo "minos: $minos"
+          [ "$minos" = "12.0" ]
 
       # efsw 1.4.1 aborted here when a watcher stopped (FSEvents teardown).
       - name: Test (unit suite)
