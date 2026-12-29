@@ -1,10 +1,16 @@
 name: Benchmarks
 
+# Once a night, not per merge: a run books three cores for one to two hours, and
+# times taken beside other work say little. Which change of the day was slow: start
+# it by hand with a nearer commit in `before`.
 on:
-  push:
-    branches: [main]
-    # What can change a time: not the texts, and of .github/ only this file.
-    paths: ["**", "!**/*.md", "!docs/**", "!.gitignore", "!.github/**", ".github/workflows/benchmarks.yml"]
+  schedule:
+    - cron: "30 10 * * *"
+  workflow_dispatch:
+    inputs:
+      before:
+        description: Commit to compare with (default, main as it was 25 hours ago)
+        default: ""
 
 permissions:
   contents: read
@@ -16,8 +22,8 @@ concurrency:
 
 jobs:
   # ---------------------------------------------------------------------------
-  # Benchmarks — self-hosted Linux, main only. This commit against the previous
-  # one and the last release, built and measured in the same job: times stored
+  # Benchmarks — self-hosted Linux, main only. This commit against yesterday's
+  # and the last release, built and measured in the same job: times stored
   # on another day said more about the machine than about the code. Numbers go
   # to the job log; no artifact upload (was retention 30 — pure GH storage).
   # ---------------------------------------------------------------------------
@@ -40,7 +46,24 @@ jobs:
         with:
           fetch-depth: 0
 
+      # What can change a time: not the texts, and nothing in .github/.
+      - name: Compare with which commit
+        id: range
+        env:
+          ASKED: ${{ inputs.before }}
+        run: |
+          before=$(git rev-parse --verify --quiet "$ASKED^{commit}" || true)
+          if [ -n "$ASKED" ] && [ -z "$before" ]; then echo "no commit $ASKED"; exit 1; fi
+          [ -n "$before" ] || before=$(git rev-list -1 --first-parent --before="25 hours ago" HEAD)
+          echo "BEFORE=$before" >> "$GITHUB_ENV"
+          if git diff --quiet "$before" HEAD -- . ':!*.md' ':!docs' ':!.gitignore' ':!.github'; then
+            echo "nothing since $before can change a time"
+          else
+            echo "run=yes" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Set up vcpkg
+        if: steps.range.outputs.run
         uses: lukka/run-vcpkg@v11
         with:
           vcpkgGitCommitId: "f3e10653cc27d62a37a3763cd84b38bca07c6075"
@@ -49,6 +72,7 @@ jobs:
       # Persistent caches on the runner, outside the checkout (checkout's clean
       # wipes untracked dirs). For the files provider see the linux job.
       - name: Persistent vcpkg archives and fetched deps
+        if: steps.range.outputs.run
         run: |
           archives="${{ runner.tool_cache }}/lci-cpp/vcpkg-archives"
           mkdir -p "$archives"
@@ -58,10 +82,10 @@ jobs:
       # The previous commit and this one share a clone, so the second build only
       # builds what changed. The release gets its own clone and dependencies.
       - name: Build benchmarks
+        if: steps.range.outputs.run
         env:
           CC: gcc-13
           CXX: g++-13
-          BEFORE: ${{ github.event.before }}
         run: |
           release=$(git describe --tags --abbrev=0 --match 'v*' "$BEFORE")
           bench="$RUNNER_TEMP/bench"
@@ -80,7 +104,7 @@ jobs:
           echo "BENCH_RELEASE=$release" >> "$GITHUB_ENV"
 
       - name: Dump vcpkg logs on failure
-        if: failure()
+        if: failure() && steps.range.outputs.run
         timeout-minutes: 3
         continue-on-error: true
         run: |
@@ -98,6 +122,7 @@ jobs:
       # loadavg < 6, then proceed either way. The gate reads the load before its
       # first round: above 6 (--max-load) it reports, but fails nothing.
       - name: Wait for quiet machine
+        if: steps.range.outputs.run
         run: |
           for i in $(seq 1 20); do
             load=$(cut -d' ' -f1 /proc/loadavg)
@@ -108,10 +133,11 @@ jobs:
 
       # RealProject benches are excluded: their corpora are untracked local
       # clones (scripts/add-real-projects.sh) that actions/checkout wipes, so
-      # on CI they can only error. The previous commit shows which change was
-      # slow; the release shows many small slowdowns that passed one by one.
+      # on CI they can only error. Yesterday's commit shows a slow change
+      # of the day; the release shows many small slowdowns that passed one by one.
       # The stored baseline is only reported, but its list of names is enforced.
       - name: Perf regression gate
+        if: steps.range.outputs.run
         run: |
           python3 scripts/bench_compare.py \
             --current "$RUNNER_TEMP/bench/bin/current" \
@@ -122,5 +148,5 @@ jobs:
             --threshold 1.5
 
       - name: Reclaim build space
-        if: always()
+        if: always() && steps.range.outputs.run
         run: rm -rf "$RUNNER_TEMP/bench"
