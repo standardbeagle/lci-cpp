@@ -58,7 +58,7 @@ inline bool is_absolute_scope(const std::string& p) {
 
 /// get_context param canonicalization, shared with tool registration.
 bool normalize_context_params(nlohmann::json& params);
-void apply_context_lookup_mode(nlohmann::json& params);
+std::string apply_context_lookup_mode(nlohmann::json& params);
 
 }  // namespace mcp
 }  // namespace lci

@@ -6,6 +6,8 @@
 #include <string>
 #include <vector>
 
+#include <absl/container/flat_hash_map.h>
+
 #include <lci/analysis/codebase_intelligence_types.h>
 #include <lci/analysis/error_handling_analyzer.h>
 #include <lci/analysis/side_effect_analyzer.h>
@@ -296,13 +298,6 @@ ToolResult handle_semantic_annotations(const nlohmann::json& raw_params,
         indexer ? std::string_view(indexer->config().project.root)
                 : std::string_view{};
 
-    // Default: both direct and propagated when neither is set
-    if (!params.contains("include_direct") &&
-        !params.contains("include_propagated")) {
-        include_direct = true;
-        include_propagated = true;
-    }
-
     nlohmann::json annotations = nlohmann::json::array();
     int count = 0;
 
@@ -310,8 +305,7 @@ ToolResult handle_semantic_annotations(const nlohmann::json& raw_params,
     // indexed EnhancedSymbol::id. Resolve each annotated position back to its
     // real symbol so we can emit a base-63 object id that get_context,
     // inspect_symbol and the other tools accept (MCP-14). One pinned snapshot
-    // spans the whole handler; walk it in the same file_id+line order the
-    // propagator path below uses.
+    // spans the whole handler.
     std::shared_ptr<const ReferenceTracker::Snapshot> rt_snap;
     if (indexer) rt_snap = indexer->ref_tracker().pin();
     auto resolve_real_id = [&](const AnnotatedSymbol* sym) -> SymbolID {
@@ -322,13 +316,11 @@ ToolResult handle_semantic_annotations(const nlohmann::json& raw_params,
         return 0;
     };
 
-    auto serialize_direct = [&](const AnnotatedSymbol* sym) {
+    auto serialize_direct = [&](const AnnotatedSymbol* sym, SymbolID rid) {
         nlohmann::json item;
         item["symbol_name"] = sym->name;
         item["file_id"] = static_cast<int>(sym->file_id);
-        if (SymbolID rid = resolve_real_id(sym); rid != 0) {
-            item["id"] = encode_symbol_id(rid);
-        }
+        if (rid != 0) item["id"] = encode_symbol_id(rid);
         item["file_path"] = std::string(relative_to_root(sym->file_path, root));
         item["line"] = sym->line;
         if (!sym->annotation.labels.empty())
@@ -345,67 +337,83 @@ ToolResult handle_semantic_annotations(const nlohmann::json& raw_params,
         return item;
     };
 
-    // Query by label - direct annotations
+    // source_name/source_file come from a reverse lookup of the propagation
+    // root; an orphaned root (not in the index) leaves them out rather than
+    // emitting empty strings.
+    auto serialize_propagated_label = [&](const PropagatedLabel& pl) {
+        nlohmann::json pl_item;
+        pl_item["label"] = pl.label;
+        pl_item["strength"] = pl.strength;
+        pl_item["hops"] = pl.hops;
+        if (pl.source != 0) {
+            if (auto src_es = rt_snap->get_enhanced_symbol(pl.source)) {
+                pl_item["source_name"] = src_es->symbol.name;
+                pl_item["source_file"] = std::string(relative_to_root(
+                    indexer->get_file_path(src_es->symbol.file_id), root));
+            }
+        }
+        return pl_item;
+    };
+
+    // Direct rows: symbols annotated with the label. Remember each row's real
+    // symbol id so the propagated pass below does not list it twice.
+    absl::flat_hash_map<SymbolID, size_t> direct_row_of;
     if (!label.empty() && include_direct) {
-        auto symbols = annotator.get_symbols_by_label(label);
-        for (const auto& sym : symbols) {
+        for (const auto* sym : annotator.get_symbols_by_label(label)) {
             if (count >= max_results) break;
-            annotations.push_back(serialize_direct(sym));
+            SymbolID rid = resolve_real_id(sym);
+            if (rid != 0) direct_row_of.emplace(rid, annotations.size());
+            annotations.push_back(serialize_direct(sym, rid));
             ++count;
         }
     }
 
-    // Query by label - propagated labels. The propagator is keyed on real
-    // EnhancedSymbol IDs (seeded in mcp.cpp from the live index), not the
-    // annotator's synthetic packed sym_id. For each direct result we resolve
-    // back to the real EnhancedSymbol via ref_tracker(file_id + line) and
-    // query the propagator with that ID. source_name/source_file are filled
-    // by reverse-looking-up the propagated label's source SymbolID. Karpathy
-    // #4: deterministic — get_file_enhanced_symbols returns ordered list,
-    // we match the first symbol on the target line.
-    if (!label.empty() && include_propagated && propagator && indexer) {
-        for (auto& item : annotations) {
-            auto file_id = static_cast<FileID>(
-                item.value("file_id", 0));
-            int line = item.value("line", -1);
-            if (line < 0) continue;
-
-            const EnhancedSymbol* real_sym = nullptr;
-            for (const auto& es : rt_snap->get_file_enhanced_symbols(file_id)) {
-                if (es && es->symbol.line == line) {
-                    real_sym = es.get();
-                    break;
-                }
+    // Propagated rows: every symbol that INHERITS the label through the call
+    // graph (hops > 0) is a result of its own, filtered by its propagated
+    // strength. The propagator is keyed on real EnhancedSymbol ids (seeded
+    // in McpRuntime::warmup). A symbol that is both annotated and inherits
+    // the label keeps its direct row and gains propagated_labels instead.
+    if (!label.empty() && include_propagated && propagator && rt_snap) {
+        struct PropagatedRow {
+            ReferenceTracker::Snapshot::SymbolHandle sym;
+            std::string rel_path;
+            const PropagatedLabel* value;
+        };
+        std::vector<PropagatedRow> rows;
+        for (const auto& carrier : propagator->carriers_of(label)) {
+            const auto& pl = carrier.value;
+            if (pl.hops == 0 || pl.strength < min_strength) continue;
+            if (auto it = direct_row_of.find(carrier.symbol_id);
+                it != direct_row_of.end()) {
+                annotations[it->second]["propagated_labels"] =
+                    nlohmann::json::array({serialize_propagated_label(pl)});
+                continue;
             }
-            if (!real_sym) continue;
-
-            auto labels = propagator->get_labels(real_sym->id);
-            nlohmann::json prop_labels = nlohmann::json::array();
-            for (const auto& pl : labels) {
-                if (pl.label != label || pl.strength < min_strength) continue;
-                nlohmann::json pl_item;
-                pl_item["label"] = pl.label;
-                pl_item["strength"] = pl.strength;
-                pl_item["hops"] = pl.hops;
-                // Populate source_name / source_file by reverse symbol
-                // lookup — fixes the comment-only stub at the prior
-                // location. If the source ID isn't found in the index
-                // (orphaned propagation root) we leave the fields out
-                // rather than emit empty strings (matches Go's omitempty).
-                if (pl.source != 0) {
-                    if (auto src_es =
-                            rt_snap->get_enhanced_symbol(pl.source)) {
-                        pl_item["source_name"] = src_es->symbol.name;
-                        pl_item["source_file"] = std::string(relative_to_root(
-                            indexer->get_file_path(src_es->symbol.file_id),
-                            root));
-                    }
-                }
-                prop_labels.push_back(std::move(pl_item));
-            }
-            if (!prop_labels.empty()) {
-                item["propagated_labels"] = std::move(prop_labels);
-            }
+            auto handle = rt_snap->get_enhanced_symbol(carrier.symbol_id);
+            if (!handle) continue;
+            std::string rel(relative_to_root(
+                indexer->get_file_path(handle->symbol.file_id), root));
+            rows.push_back({std::move(handle), std::move(rel), &pl});
+        }
+        std::sort(rows.begin(), rows.end(),
+                  [](const PropagatedRow& a, const PropagatedRow& b) {
+                      if (a.rel_path != b.rel_path) return a.rel_path < b.rel_path;
+                      if (a.sym->symbol.line != b.sym->symbol.line)
+                          return a.sym->symbol.line < b.sym->symbol.line;
+                      return a.sym->id < b.sym->id;
+                  });
+        for (const auto& row : rows) {
+            if (count >= max_results) break;
+            nlohmann::json item;
+            item["symbol_name"] = std::string(row.sym->symbol.name);
+            item["file_id"] = static_cast<int>(row.sym->symbol.file_id);
+            item["id"] = encode_symbol_id(row.sym->id);
+            item["file_path"] = row.rel_path;
+            item["line"] = static_cast<int>(row.sym->symbol.line);
+            item["propagated_labels"] =
+                nlohmann::json::array({serialize_propagated_label(*row.value)});
+            annotations.push_back(std::move(item));
+            ++count;
         }
     }
 
@@ -428,7 +436,7 @@ ToolResult handle_semantic_annotations(const nlohmann::json& raw_params,
             uint64_t key = (static_cast<uint64_t>(sym->file_id) << 32) |
                            static_cast<uint64_t>(sym->line);
             if (seen.contains(key)) continue;
-            annotations.push_back(serialize_direct(sym));
+            annotations.push_back(serialize_direct(sym, resolve_real_id(sym)));
             ++count;
         }
     }
@@ -576,11 +584,39 @@ ToolResult side_effect_symbol_query(const nlohmann::json& params,
 
 ToolResult side_effect_file_query(const nlohmann::json& params,
                                   SideEffectAnalyzer& analyzer,
+                                  MasterIndex* indexer,
                                   std::string_view root) {
     auto file_path = params.value("file_path", "");
-    if (file_path.empty()) {
+    const int file_id = params.value("file_id", 0);
+    if (file_path.empty() && file_id <= 0) {
         return make_error_response(
-            "side_effects", "file mode requires 'file_path'");
+            "side_effects", "file mode requires 'file_path' or 'file_id'");
+    }
+    // file_id names the file exactly (the id search/browse_file emit). When
+    // both are given they must name the same file: silently preferring one
+    // would answer for a file the caller may not have meant.
+    if (file_id > 0) {
+        if (!indexer) {
+            return make_error_response(
+                "side_effects", "file_id lookup requires an index");
+        }
+        std::string id_path =
+            indexer->get_file_path(static_cast<FileID>(file_id));
+        if (id_path.empty()) {
+            return make_error_response(
+                "side_effects",
+                "file_id " + std::to_string(file_id) + " not found in the index");
+        }
+        std::string id_rel(relative_to_root(id_path, root));
+        if (!file_path.empty() &&
+            std::string(relative_to_root(file_path, root)) != id_rel) {
+            return make_error_response(
+                "side_effects", "file_id " + std::to_string(file_id) +
+                                    " is '" + id_rel +
+                                    "' but file_path is '" + file_path +
+                                    "'; pass one, or both naming the same file");
+        }
+        file_path = std::move(id_rel);
     }
 
     bool include_reasons = params.value("include_reasons", false);
@@ -819,7 +855,8 @@ ToolResult handle_side_effects(const nlohmann::json& raw_params,
 
     if (mode == "symbol")
         return side_effect_symbol_query(params, analyzer, indexer, root);
-    if (mode == "file") return side_effect_file_query(params, analyzer, root);
+    if (mode == "file")
+        return side_effect_file_query(params, analyzer, indexer, root);
     if (mode == "pure")
         return side_effect_purity_query(params, analyzer, true, root);
     if (mode == "impure")

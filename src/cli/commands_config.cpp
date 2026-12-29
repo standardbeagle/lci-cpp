@@ -73,8 +73,6 @@ index {
     overflow_policy "reduced"      // Past budget: "reduced" (partial, warned) or "reject"
     data_file_token_cap 4096       // Unique search tokens kept per DATA file (json/csv/txt);
                                    // capped files still match every search (0 = uncapped)
-    smart_size_control true        // Enable intelligent size management
-    priority_mode "recent"         // Priority: "recent", "small", "important"
 }
 
 performance {
@@ -111,21 +109,12 @@ index {
     overflow_policy "reduced"      // Past budget: "reduced" (partial, warned) or "reject"
     data_file_token_cap 4096       // Unique search tokens kept per DATA file (json/csv/txt);
                                    // capped files still match every search (0 = uncapped)
-    smart_size_control true        // Enable intelligent size management
-    priority_mode "recent"         // Priority: "recent", "small", "important", "balanced"
     follow_symlinks false          // Don't follow symbolic links
 }
 
 performance {
     max_memory_mb 500              // File-content cache cap (LRU-evicted)
     max_goroutines 8               // Parallel processing limit
-    debounce_ms 100                // File change debouncing
-}
-
-search {
-    max_results 100                // Limit search results
-    max_context_lines 50           // Context around matches
-    enable_fuzzy true              // Enable fuzzy matching
 }
 
 // Frameworks such as React, Preact, Solid, Qwik, Vue, and Svelte use
@@ -215,15 +204,12 @@ int run_config_show(const GlobalFlags& flags, const std::string& format) {
         j["index"]["max_total_size_mb"] = cfg.index.max_total_size_mb;
         j["index"]["max_file_count"] = cfg.index.max_file_count;
         j["index"]["overflow_policy"] = cfg.index.overflow_policy;
-        j["index"]["smart_size_control"] = cfg.index.smart_size_control;
-        j["index"]["priority_mode"] = cfg.index.priority_mode;
         j["index"]["follow_symlinks"] = cfg.index.follow_symlinks;
         j["index"]["respect_gitignore"] = cfg.index.respect_gitignore;
         j["index"]["watch_mode"] = cfg.index.watch_mode;
         j["index"]["watch_debounce_ms"] = cfg.index.watch_debounce_ms;
         j["performance"]["max_memory_mb"] = cfg.performance.max_memory_mb;
         j["performance"]["max_goroutines"] = cfg.performance.max_goroutines;
-        j["performance"]["debounce_ms"] = cfg.performance.debounce_ms;
         j["performance"]["parallel_file_workers"] =
             cfg.performance.parallel_file_workers;
         j["performance"]["indexing_timeout_sec"] =
@@ -237,11 +223,6 @@ int run_config_show(const GlobalFlags& flags, const std::string& format) {
             cfg.naming.component_function_extensions;
         j["search"]["default_context_lines"] =
             cfg.search.default_context_lines;
-        j["search"]["max_results"] = cfg.search.max_results;
-        j["search"]["max_context_lines"] = cfg.search.max_context_lines;
-        j["search"]["enable_fuzzy"] = cfg.search.enable_fuzzy;
-        j["search"]["merge_file_results"] = cfg.search.merge_file_results;
-        j["search"]["ensure_complete_stmt"] = cfg.search.ensure_complete_stmt;
         j["include"] = cfg.include;
         j["exclude"] = cfg.exclude;
         // SynonymTable exposes no group-listing accessor (only lookups and
@@ -287,10 +268,6 @@ int run_config_show(const GlobalFlags& flags, const std::string& format) {
     std::printf("  Max file count:    %d\n", cfg.index.max_file_count);
     std::printf("  Overflow policy:   %s\n",
                 cfg.index.overflow_policy.c_str());
-    std::printf("  Smart size control: %s\n",
-                cfg.index.smart_size_control ? "true" : "false");
-    std::printf("  Priority mode:     %s\n",
-                cfg.index.priority_mode.c_str());
     std::printf("  Follow symlinks:   %s\n",
                 cfg.index.follow_symlinks ? "true" : "false");
     std::printf("  Respect .gitignore: %s\n",
@@ -300,14 +277,6 @@ int run_config_show(const GlobalFlags& flags, const std::string& format) {
     std::printf("Performance Settings:\n");
     std::printf("  Max memory:        %d MB\n", cfg.performance.max_memory_mb);
     std::printf("  Max goroutines:    %d\n", cfg.performance.max_goroutines);
-    std::printf("  Debounce:          %d ms\n", cfg.performance.debounce_ms);
-    std::printf("\n");
-
-    std::printf("Search Settings:\n");
-    std::printf("  Max results:       %d\n", cfg.search.max_results);
-    std::printf("  Max context lines: %d\n", cfg.search.max_context_lines);
-    std::printf("  Enable fuzzy:      %s\n",
-                cfg.search.enable_fuzzy ? "true" : "false");
     std::printf("\n");
 
     std::printf("Naming Settings:\n");

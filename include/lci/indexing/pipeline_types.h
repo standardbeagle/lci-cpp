@@ -36,6 +36,8 @@ struct ProcessedSymbolMetadata {
     int line{};
     int column{};
     int complexity{};
+    int cognitive_complexity{};
+    int max_nesting{};
     std::string signature;
     std::string doc_comment;
 };

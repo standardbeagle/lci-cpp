@@ -1,4 +1,5 @@
 #include <lci/server/client.h>
+#include <lci/core/poll.h>
 #include <lci/core/portable.h>
 
 #include <algorithm>
@@ -7,8 +8,6 @@
 #include <optional>
 
 #include <httplib.h>
-
-#include <thread>
 
 namespace lci {
 
@@ -310,6 +309,10 @@ std::optional<StatsResponse> Client::get_stats(std::string& error) {
     return stats;
 }
 
+std::optional<nlohmann::json> Client::validate(std::string& error) {
+    return post_json("/validate", nlohmann::json::object(), error);
+}
+
 bool Client::wait_for_ready(std::chrono::milliseconds timeout,
                             std::string& error) {
     // `timeout` bounds STALL, not total wall clock: a large corpus
@@ -324,16 +327,19 @@ bool Client::wait_for_ready(std::chrono::milliseconds timeout,
     int last_scanned = -1;
     int last_percent = -1;
 
-    while (true) {
+    bool ready = false;
+    bool failed = false;
+    // Over when the index is ready or has failed, or has stalled.
+    const auto over = [&] {
         std::string err;
         auto status = get_status(err);
         if (status) {
-            if (status->ready) return true;
+            if (status->ready) return ready = true;
             if (!status->error.empty()) {
                 // The build is over and there is no index: waiting for
                 // progress would only turn the reason into "stalled".
                 error = status->error;
-                return false;
+                return failed = true;
             }
             // file_count/progress only move once the index is ready; the
             // in-flight signal is files_scanned/percent_complete from the
@@ -350,11 +356,13 @@ bool Client::wait_for_ready(std::chrono::milliseconds timeout,
                 last_advance = std::chrono::steady_clock::now();
             }
         }
-        if (std::chrono::steady_clock::now() - last_advance > timeout) {
-            break;
-        }
-        std::this_thread::sleep_for(std::chrono::milliseconds{100});
-    }
+        return std::chrono::steady_clock::now() - last_advance > timeout;
+    };
+    // No wall-clock limit: `over` ends the wait on a stall.
+    poll_until(over, std::chrono::hours{24 * 365},
+               std::chrono::milliseconds{100});
+    if (ready) return true;
+    if (failed) return false;
 
     if (last_files >= 0) {
         error = "index stalled: no progress for " +
@@ -376,8 +384,8 @@ std::optional<nlohmann::json> Client::git_analyze(
     if (!req.base_ref.empty()) body["base_ref"] = req.base_ref;
     if (!req.target_ref.empty()) body["target_ref"] = req.target_ref;
     if (!req.focus.empty()) body["focus"] = req.focus;
-    if (req.similarity_threshold > 0.0) {
-        body["similarity_threshold"] = req.similarity_threshold;
+    if (req.similarity_threshold) {
+        body["similarity_threshold"] = *req.similarity_threshold;
     }
     if (req.max_findings > 0) body["max_findings"] = req.max_findings;
 

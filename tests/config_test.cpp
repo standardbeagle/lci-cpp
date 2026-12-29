@@ -36,23 +36,12 @@ TEST(DefaultConfigTest, HasExpectedDefaults) {
     EXPECT_EQ(cfg.index.max_total_size_mb, 500);
     EXPECT_EQ(cfg.index.max_file_count, 50000);
     EXPECT_FALSE(cfg.index.follow_symlinks);
-    EXPECT_TRUE(cfg.index.smart_size_control);
-    EXPECT_EQ(cfg.index.priority_mode, "recent");
     EXPECT_TRUE(cfg.index.respect_gitignore);
     EXPECT_TRUE(cfg.index.watch_mode);
     EXPECT_EQ(cfg.index.watch_debounce_ms, 300);
 
     EXPECT_EQ(cfg.performance.max_memory_mb, 500);
-    EXPECT_EQ(cfg.performance.debounce_ms, 100);
     EXPECT_EQ(cfg.performance.indexing_timeout_sec, 120);
-
-    EXPECT_EQ(cfg.search.max_results, 100);
-    // enable_fuzzy: default true for Go schema parity; not yet wired
-    // into the C++ search engine (tracked Dart task qkbC8BBuW14H).
-    EXPECT_TRUE(cfg.search.enable_fuzzy);
-    EXPECT_EQ(cfg.search.max_context_lines, 100);
-    EXPECT_TRUE(cfg.search.merge_file_results);
-    EXPECT_FALSE(cfg.search.ensure_complete_stmt);
 
     EXPECT_NE(std::find(cfg.naming.component_function_extensions.begin(),
                         cfg.naming.component_function_extensions.end(), ".tsx"),
@@ -477,7 +466,6 @@ TEST_F(KdlConfigTest, ParsesIndexSection) {
 index {
     max_file_count 5000
     follow_symlinks true
-    priority_mode "small"
     watch_debounce_ms 500
 }
 )");
@@ -485,7 +473,6 @@ index {
     ASSERT_TRUE(result.ok());
     EXPECT_EQ(result.config.index.max_file_count, 5000);
     EXPECT_TRUE(result.config.index.follow_symlinks);
-    EXPECT_EQ(result.config.index.priority_mode, "small");
     EXPECT_EQ(result.config.index.watch_debounce_ms, 500);
 }
 
@@ -515,27 +502,23 @@ TEST_F(KdlConfigTest, ParsesPerformanceSection) {
 performance {
     max_memory_mb 1024
     max_goroutines 8
-    debounce_ms 200
 }
 )");
     auto result = load_config(temp_dir_.string());
     ASSERT_TRUE(result.ok());
     EXPECT_EQ(result.config.performance.max_memory_mb, 1024);
     EXPECT_EQ(result.config.performance.max_goroutines, 8);
-    EXPECT_EQ(result.config.performance.debounce_ms, 200);
 }
 
 TEST_F(KdlConfigTest, ParsesSearchSection) {
     write_kdl(R"(
 search {
-    max_results 50
-    enable_fuzzy false
+    default_context_lines 7
 }
 )");
     auto result = load_config(temp_dir_.string());
     ASSERT_TRUE(result.ok());
-    EXPECT_EQ(result.config.search.max_results, 50);
-    EXPECT_FALSE(result.config.search.enable_fuzzy);
+    EXPECT_EQ(result.config.search.default_context_lines, 7);
 }
 
 TEST_F(KdlConfigTest, SearchRankingBlockIsAnUnknownKeyWarning) {
@@ -742,41 +725,82 @@ TEST_F(KdlConfigTest, AcceptsWellFormedSuffixedSizes) {
 // Wrong-typed values, unknown keys, tilde expansion, load-time validation
 // ---------------------------------------------------------------------------
 TEST_F(KdlConfigTest, WrongTypedKnownKeyIsAnError) {
-    // `max_results "100"` used to leave the default in place with no
+    // `max_file_count "100"` used to leave the default in place with no
     // diagnostic: the user's setting silently never took effect.
-    write_kdl("search {\n  max_results \"100\"\n}\n");
+    write_kdl("index {\n  max_file_count \"100\"\n}\n");
     auto result = load_config(temp_dir_.string());
     ASSERT_FALSE(result.ok());
-    EXPECT_NE(result.error.find("search.max_results"), std::string::npos)
+    EXPECT_NE(result.error.find("index.max_file_count"), std::string::npos)
         << result.error;
 }
 
 TEST_F(KdlConfigTest, WrongTypedBoolIsAnError) {
-    write_kdl("search {\n  enable_fuzzy \"yes\"\n}\n");
+    write_kdl("index {\n  follow_symlinks \"yes\"\n}\n");
     auto result = load_config(temp_dir_.string());
     ASSERT_FALSE(result.ok());
-    EXPECT_NE(result.error.find("search.enable_fuzzy"), std::string::npos)
+    EXPECT_NE(result.error.find("index.follow_symlinks"), std::string::npos)
         << result.error;
 }
 
 TEST_F(KdlConfigTest, WrongTypedStringIsAnError) {
-    write_kdl("index {\n  priority_mode 7\n}\n");
+    write_kdl("index {\n  overflow_policy 7\n}\n");
     auto result = load_config(temp_dir_.string());
     ASSERT_FALSE(result.ok());
-    EXPECT_NE(result.error.find("index.priority_mode"), std::string::npos)
+    EXPECT_NE(result.error.find("index.overflow_policy"), std::string::npos)
         << result.error;
 }
 
 TEST_F(KdlConfigTest, CorrectlyTypedValueStillApplies) {
     // Discrimination partner: the same keys, spelled right, must still load.
     write_kdl(
-        "search {\n  max_results 42\n  enable_fuzzy false\n}\n"
-        "index {\n  priority_mode \"size\"\n}\n");
+        "index {\n  max_file_count 42\n  follow_symlinks true\n"
+        "  overflow_policy \"reject\"\n}\n");
     auto result = load_config(temp_dir_.string());
     ASSERT_TRUE(result.ok()) << result.error;
-    EXPECT_EQ(result.config.search.max_results, 42);
-    EXPECT_FALSE(result.config.search.enable_fuzzy);
-    EXPECT_EQ(result.config.index.priority_mode, "size");
+    EXPECT_EQ(result.config.index.max_file_count, 42);
+    EXPECT_TRUE(result.config.index.follow_symlinks);
+    EXPECT_EQ(result.config.index.overflow_policy, "reject");
+}
+
+// A .lci.kdl written for a binary that still knew these keys keeps loading,
+// with one unknown-key warning for each. None of them had a reader, so a
+// value of the wrong type or range is no error either.
+TEST_F(KdlConfigTest, KeysNothingReadWarnAndStillLoad) {
+    write_kdl(R"(
+index {
+    smart_size_control "yes"
+    priority_mode 7
+}
+performance {
+    debounce_ms 100
+}
+search {
+    max_results -1
+    max_context_lines -1
+    enable_fuzzy true
+    merge_file_results true
+    ensure_complete_stmt false
+}
+)");
+    auto result = load_config(temp_dir_.string());
+    ASSERT_TRUE(result.ok()) << result.error;
+
+    const std::vector<std::string> expected = {
+        "index.smart_size_control",  "index.priority_mode",
+        "performance.debounce_ms",   "search.max_results",
+        "search.max_context_lines",  "search.enable_fuzzy",
+        "search.merge_file_results", "search.ensure_complete_stmt",
+    };
+    ASSERT_EQ(result.warnings.size(), expected.size());
+    for (const auto& key : expected) {
+        EXPECT_TRUE(std::any_of(
+            result.warnings.begin(), result.warnings.end(),
+            [&](const std::string& warning) {
+                return warning.find("unknown config key '" + key + "'") !=
+                       std::string::npos;
+            }))
+            << "no warning names " << key;
+    }
 }
 
 TEST_F(KdlConfigTest, UnknownKeyWarnsButLoads) {
@@ -790,7 +814,7 @@ TEST_F(KdlConfigTest, UnknownKeyWarnsButLoads) {
 }
 
 TEST_F(KdlConfigTest, UnknownTopLevelNodeWarns) {
-    write_kdl("serch {\n  max_results 42\n}\n");
+    write_kdl("serch {\n  default_context_lines 4\n}\n");
     auto result = load_config(temp_dir_.string());
     ASSERT_TRUE(result.ok()) << result.error;
     ASSERT_EQ(result.warnings.size(), 1u);
@@ -799,7 +823,9 @@ TEST_F(KdlConfigTest, UnknownTopLevelNodeWarns) {
 }
 
 TEST_F(KdlConfigTest, KnownKeysProduceNoWarnings) {
-    write_kdl("search {\n  max_results 42\n}\nindex {\n  watch_mode true\n}\n");
+    write_kdl(
+        "search {\n  default_context_lines 4\n}\n"
+        "index {\n  watch_mode true\n}\n");
     auto result = load_config(temp_dir_.string());
     ASSERT_TRUE(result.ok()) << result.error;
     EXPECT_TRUE(result.warnings.empty()) << result.warnings.front();
@@ -967,14 +993,6 @@ TEST(ValidateConfigTest, SetsSmartDefaults) {
     EXPECT_TRUE(err.empty()) << err;
     EXPECT_GT(cfg.performance.max_goroutines, 0);
     EXPECT_GT(cfg.performance.parallel_file_workers, 0);
-}
-
-TEST(ValidateConfigTest, RejectsNegativeContextLines) {
-    auto cfg = make_default_config();
-    cfg.project.root = "/some/path";
-    cfg.search.max_context_lines = -5;
-    auto err = validate_config(cfg);
-    EXPECT_FALSE(err.empty());
 }
 
 // ---------------------------------------------------------------------------

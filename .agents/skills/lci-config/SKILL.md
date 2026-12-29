@@ -58,25 +58,17 @@ Key table. "Consumer" is the production read site; "none" means parsed and store
 | `index.max_file_count` | int | 50000 | `index.max_file_count` | `pipeline_scanner.cpp:100` |
 | `index.overflow_policy` | "reduced"/"reject" | "reduced" | `index.overflow_policy` | `pipeline_scanner.cpp:116` |
 | `index.follow_symlinks` | bool | false | `index.follow_symlinks` | `pipeline_scanner.cpp:175` |
-| `index.smart_size_control` | bool | true | `index.smart_size_control` | none (dead) |
-| `index.priority_mode` | string | "recent" | `index.priority_mode` | none (dead; `get_file_priority` is extension-based) |
 | `index.respect_gitignore` | bool | true | `index.respect_gitignore` | `pipeline_scanner.cpp:67,167,269`, `watcher.cpp:133,152` |
 | `index.watch_mode` | bool | true (no file) / false (file present) | `index.watch_mode` | `server.cpp:237`, `watcher.cpp:81` |
 | `index.watch_debounce_ms` | int | 300 (no file) / 0 (file present) | `index.watch_debounce_ms` | `watcher.cpp:255` |
 | `performance.max_memory_mb` | int | 500; 0=auto 1024; min 100 | `performance.max_memory_mb` | content-store cap `master_index.cpp:73` |
 | `performance.max_goroutines` | int | 0=hw threads (no file) / 4 (file present) | `performance.max_goroutines` | `pipeline.cpp:126` fallback worker count |
-| `performance.debounce_ms` | int | 100 | `performance.debounce_ms` | none (watcher reads `index.watch_debounce_ms`) |
 | `performance.startup_delay_ms` | int | 1500 / 0 | `performance.startup_delay_ms` | none |
 | (not parseable) | int | 0=hw threads | `performance.parallel_file_workers` | `pipeline.cpp:125`; no KDL key reads it |
 | (not parseable) | int | 120 / 0 | `performance.indexing_timeout_sec` | `cli/server.cpp:267`; no KDL key reads it |
 | `server.idle_timeout_sec` | int | 1800 (0 disables) | `server.idle_timeout_sec` | `server.cpp:1056` |
 | `server.max_instances` | int | 8 (0 disables) | `server.max_instances` | `server.cpp:928` |
 | `server.max_rss_mb` | int | 4096 (0 disables; Linux only) | `server.max_rss_mb` | `server.cpp:1087` |
-| `search.max_results` | int | 100 | `search.max_results` | none outside `config show` |
-| `search.max_context_lines` | int | 100; 0=auto 50 | `search.max_context_lines` | none (engine reads `SearchOptions.max_context_lines`) |
-| `search.enable_fuzzy` | bool | true | `search.enable_fuzzy` | none; header comment says Go-parity only |
-| `search.merge_file_results` | bool | true | `search.merge_file_results` | none (SearchOptions has its own field) |
-| `search.ensure_complete_stmt` | bool | false | `search.ensure_complete_stmt` | none |
 | `search.include_leading_comments` | bool | true | `search.include_leading_comments` | none |
 | `search.ranking.enabled` | bool | true | `search.ranking.enabled` | none |
 | `search.ranking.code_file_boost` | double | 50.0 | `search.ranking.code_file_boost` | none |
@@ -112,7 +104,7 @@ Layering order (`config.cpp:694-720`, `:877-957`): struct defaults -> `make_kdl_
 - `config show -f json` emits 13 keys and omits server, insight, synonyms, attributes, max_parse_file_size, data_file_token_cap, overflow_policy (`commands_config.cpp:209-225`).
 - `config init -f json` writes `.lci.kdl.json` with `max_file_count 10000` and a Go-era include list; nothing reads JSON config back (`commands_config.cpp:149-168`).
 - The cwd guard error text says "Run `lci init`" (`cli_core.cpp:86`); the command is `lci config init` (`main.cpp:666`). No top-level `init` is registered.
-- `SearchConfig.enable_fuzzy` and all `search.ranking.*` keys are parsed and never consumed (header comment `config.h:121-125`; grep in Config knobs). `SemanticConfig`, `SemanticScoringConfig`, `FeatureFlagsConfig` have no KDL keys at all. Ranking constants `kDefaultCodeFileBoost` etc. live in `config.h:104-107` but the engine's rank code does not read `cfg.search.ranking`.
+- All `search.ranking.*` keys are parsed and never consumed (header comment `config.h:121-125`; grep in Config knobs). `SemanticConfig`, `SemanticScoringConfig`, `FeatureFlagsConfig` have no KDL keys at all. Ranking constants `kDefaultCodeFileBoost` etc. live in `config.h:104-107` but the engine's rank code does not read `cfg.search.ranking`.
 - `respect_gitignore` stays true under Go-parity base (confirmed empirically per comment `config.cpp:495-497`).
 - `parse_kdl_content` overlays the real user file on every call; fuzzing pins `XDG_CONFIG_HOME` to a nonexistent dir (`tests/fuzz/fuzz_config_kdl.cpp:13`). Any test calling `parse_kdl_content` inherits the developer's `~/.config/lci/config.kdl` unless it does the same (`UserConfigTest` fixture handles it).
 - MCP: `lci mcp` bridges to the shared server only when there are NO local overrides (`-c`, `--include`, `--exclude`, `LCI_ERROR_REPORT`); with any of them it stays in-process (`cli/mcp.cpp:100`), so those overrides never leak into a shared server.
@@ -133,7 +125,7 @@ build/release/src/lci -r . config validate
 mkdir -p $S/cfgprobe && cd $S/cfgprobe && git init -q . 2>/dev/null
 printf 'index {\n  max_results 5\n}\n' > $S/cfgprobe/.lci.kdl
 build/release/src/lci -r $S/cfgprobe config validate
-printf 'search {\n  max_results "5"\n}\n' > $S/cfgprobe/.lci.kdl
+printf 'index {\n  max_file_count "5"\n}\n' > $S/cfgprobe/.lci.kdl
 build/release/src/lci -r $S/cfgprobe config validate; echo exit=$?
 
 # Env override rejected
@@ -192,7 +184,7 @@ Axes:
 | Semantic synonyms | `synonyms` block, disjoint groups, clear/clear-all | no direct equivalent in grep-class tools | undocumented in user docs (only the design spec) |
 | Config language | KDL v1 subset, one hand-written parser | TOML/YAML/JSON elsewhere | KDL v2 `#true` rejected with a named error |
 
-Honest gaps: dead keys (`smart_size_control`, `priority_mode`, `debounce_ms`, `startup_delay_ms`, every `search.*` key, `propagation_config_dir`), three whole structs without keys, `parallel_file_workers`/`indexing_timeout_sec` consumed but unsettable from KDL, no `.ignore` file, no global gitignore, no schema/LSP completion for `.lci.kdl`, `config show` incomplete, user include/exclude ignored under a project file, `exclude` replaces rather than extends (contrary to the template comment).
+Honest gaps: dead keys (`startup_delay_ms`, `propagation_config_dir`), three whole structs without keys, `parallel_file_workers`/`indexing_timeout_sec` consumed but unsettable from KDL, no `.ignore` file, no global gitignore, no schema/LSP completion for `.lci.kdl`, `config show` incomplete, user include/exclude ignored under a project file, `exclude` replaces rather than extends (contrary to the template comment).
 
 ## Related skills
 

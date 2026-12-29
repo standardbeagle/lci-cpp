@@ -9,7 +9,6 @@
 //   trap 4  — VariableInfo.type is the REAL type string (EnhancedSymbol
 //             type_info) for globals and class variables, but the symbol-KIND
 //             string for locals and parameters.
-//   trap 5  — return_values is ALWAYS [] (getReturnValues is a pinned stub).
 //   trap 6d — getFunctionParameters uses Go's self-referential scope match; it
 //             is replicated verbatim with a TODO marker.
 //   trap 1  — Go map iteration is unordered; every emitted bucket is
@@ -132,6 +131,37 @@ std::vector<VariableInfo> get_used_global_variables(const Snapshot& snap,
     return used;
 }
 
+}  // namespace
+
+bool is_local_in_class(const EnhancedSymbol& sym, const EnhancedSymbol& owner) {
+    // A field that a method body declares (self.x = ...) stays a member.
+    if (sym.symbol.type != SymbolType::Variable) return false;
+    const auto is_function = [](const ScopeInfo& scope) {
+        return scope.type == ScopeType::Function ||
+               scope.type == ScopeType::Method;
+    };
+    // The parser marks the variables of every function body, also of those that
+    // open no scope (constructors, accessors, lambdas). In a class that itself
+    // lies in a function it marks the members too: there the scopes decide.
+    if (std::none_of(owner.scope_chain.begin(), owner.scope_chain.end(),
+                     is_function)) {
+        return sym.symbol.is_local;
+    }
+    bool in_class = false;  // the chain runs from outermost to innermost
+    for (const auto& scope : sym.scope_chain) {
+        if (is_function(scope)) {
+            if (in_class) return true;
+        } else if (scope.name == owner.symbol.name &&
+                   (scope.type == ScopeType::Class ||
+                    scope.type == ScopeType::Struct)) {
+            in_class = true;
+        }
+    }
+    return false;
+}
+
+namespace {
+
 // getClassVariables — Field/Variable symbols nested in the class/struct by BOTH
 // line range AND scope-chain membership (dual gate). Accepts Class and Struct.
 std::vector<VariableInfo> get_class_variables(const Snapshot& snap,
@@ -162,7 +192,7 @@ std::vector<VariableInfo> get_class_variables(const Snapshot& snap,
                 break;
             }
         }
-        if (!belongs) continue;
+        if (!belongs || is_local_in_class(*sym, *target)) continue;
 
         VariableInfo info;
         info.name = std::string(sym->symbol.name);
@@ -297,8 +327,6 @@ void fill_variable_context(CodeObjectContext& ctx, const Snapshot& snap) {
 
     if (oid.type == SymbolType::Function || oid.type == SymbolType::Method) {
         ctx.variable_context.parameters = get_function_parameters(snap, oid);
-        // trap 5: return_values is ALWAYS [] — getReturnValues is a pinned
-        // stub in Go and is not ported. Leave the bucket default-empty.
     }
 }
 

@@ -133,11 +133,12 @@ void run_unified_extraction(ProcessedFile& result,
     // symbol made enrichment O(symbols x complexity_points); a symbol-dense
     // file paid that on the indexing hot path. First-wins matches the old
     // front-to-back scan.
-    absl::flat_hash_map<uint64_t, int> complexity_by_position;
+    absl::flat_hash_map<uint64_t, size_t> complexity_by_position;
     complexity_by_position.reserve(extracted.complexity.size());
-    for (const auto& [pk, cx] : extracted.complexity) {
+    for (size_t i = 0; i < extracted.complexity.size(); ++i) {
+        const auto& pk = extracted.complexity[i].first;
         complexity_by_position.try_emplace(pack_position(pk.line, pk.column),
-                                           cx);
+                                           i);
     }
 
     result.symbol_metadata.reserve(extracted.symbols.size());
@@ -148,7 +149,10 @@ void run_unified_extraction(ProcessedFile& result,
         auto cx_it =
             complexity_by_position.find(pack_position(sym.line, sym.column));
         if (cx_it != complexity_by_position.end()) {
-            meta.complexity = cx_it->second;
+            meta.complexity = extracted.complexity[cx_it->second].second;
+            const auto& shape = extracted.shapes[cx_it->second];
+            meta.cognitive_complexity = shape.cognitive;
+            meta.max_nesting = shape.max_nesting;
         }
         // Declarations were drained into `extracted` above, so the lookup reads
         // the owned map (same 0-based key as the extractor's old accessor).

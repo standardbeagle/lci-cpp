@@ -1,27 +1,7 @@
-// C++ port of the ai section of internal/core/context_lookup.go
-// (context_lookup_ai.go: fillAIContext + its helpers). This is the LAST
-// section fill (CLX S8) — it deliberately reads sections already populated
-// by S3-S7 (direct_relationships, semantic_context, usage_analysis,
-// structure_context) instead of recomputing anything.
-//
-// Traps preserved bug-for-bug (see the CLX port map, comment
-// 01KXCYNRCFJECKP5EVTZ9A75B7):
-//   trap 5  — similar-object finders (findObjectsWithSimilarStructure/Usage,
-//             findObjectsWithPrefix/Suffix) and 3 smell predicates
-//             (hasFeatureEnvy/hasDataClumps/hasInappropriateIntimacy) are Go
-//             stubs that return empty/false unconditionally. The real
-//             findSimilarObjects pipeline (name-similarity -> structure ->
-//             usage -> dedup -> cap 5) therefore ALWAYS yields an empty
-//             result under Go's current implementation, so similar_objects
-//             is pinned as a constant empty list rather than porting the
-//             always-empty finder chain. The 3 smell predicates are ported as
-//             constant `false` (never fire) rather than real analysis.
-//   trap 6a — generateRefactoringSuggestions reads context.AIContext.CodeSmells
-//             BEFORE fillAIContext's own detectCodeSmells call populates it
-//             (suggestions run 3rd, smells run 4th in Go's fill order) — the
-//             smell-severity-driven suggestion line therefore NEVER fires.
-//             TODO(clx-port): Go ordering bug, ported bug-for-bug rather than
-//             reordered to "fix" it — see fill_ai_context below.
+// The ai section (fill_ai_context). It runs last and reads the sections
+// filled before it (relationships, semantic, structure, usage) instead of
+// recomputing anything: a natural-language summary, code smells detected from
+// the usage metrics, and refactoring suggestions that include the smells.
 
 #include <lci/core/context_lookup.h>
 
@@ -35,14 +15,6 @@
 namespace lci {
 
 namespace {
-
-std::string lower(const std::string& s) {
-    std::string out(s);
-    std::transform(out.begin(), out.end(), out.begin(), [](unsigned char c) {
-        return static_cast<char>(std::tolower(c));
-    });
-    return out;
-}
 
 // Go's determineSeverity(value, mediumThreshold, highThreshold).
 std::string determine_severity(int value, int medium_threshold,
@@ -70,11 +42,8 @@ std::string generate_natural_language_summary(const CodeObjectContext& ctx) {
     out << "This " << to_string(ctx.object_id.type) << " `"
         << ctx.object_id.name << "`";
 
-    if (!ctx.semantic_context.purpose.empty()) {
-        out << " is a " << ctx.semantic_context.purpose;
-    }
     if (!ctx.structure_context.file_path.empty()) {
-        out << " located in " << ctx.structure_context.file_path;
+        out << " is located in " << ctx.structure_context.file_path;
     }
     if (!ctx.direct_relationships.incoming_references.empty()) {
         out << " that is referenced by "
@@ -97,8 +66,8 @@ std::string generate_natural_language_summary(const CodeObjectContext& ctx) {
             << "-critical";
     }
     if (ctx.usage_analysis.call_frequency > 0) {
-        out << ". It is called approximately "
-            << ctx.usage_analysis.call_frequency << " times";
+        out << ". It is called from "
+            << ctx.usage_analysis.call_frequency << " places";
     }
     if (ctx.usage_analysis.test_coverage.has_tests) {
         out << " and has test coverage";
@@ -129,8 +98,8 @@ std::string generate_natural_language_summary(const CodeObjectContext& ctx) {
     return out.str();
 }
 
-// Go's detectCodeSmells. feature-envy/data-clumps/inappropriate-intimacy are
-// trap-5 constant-false predicates and never fire (see file header).
+// Smells computed from the usage metrics and relationships: function length,
+// cyclomatic complexity, parameter count, class size, change impact.
 std::vector<CodeSmell> detect_code_smells(const CodeObjectContext& ctx) {
     std::vector<CodeSmell> smells;
     const auto& metrics = ctx.usage_analysis.complexity_metrics;
@@ -170,9 +139,16 @@ std::vector<CodeSmell> detect_code_smells(const CodeObjectContext& ctx) {
         smells.push_back(std::move(s));
     }
 
-    // trap 5: feature-envy / data-clumps / inappropriate-intimacy predicates
-    // are Go stubs pinned to constant `false` — never fire, not ported as
-    // real analysis.
+    if (metrics.parameter_count > 5) {
+        CodeSmell s;
+        s.type = "long-parameter-list";
+        s.description = "Function takes " +
+                        std::to_string(metrics.parameter_count) +
+                        " parameters (consider <= 5)";
+        s.severity = determine_severity(metrics.parameter_count, 6, 8);
+        s.location = ctx.location;
+        smells.push_back(std::move(s));
+    }
 
     if (ctx.usage_analysis.change_impact.estimated_impact > 8) {
         CodeSmell s;
@@ -188,12 +164,10 @@ std::vector<CodeSmell> detect_code_smells(const CodeObjectContext& ctx) {
     return smells;
 }
 
-// Go's generateRefactoringSuggestions. `smells_so_far` is whatever
-// ctx.ai_context.code_smells holds AT CALL TIME — trap 6a: fill_ai_context
-// calls this BEFORE detect_code_smells runs, so smells_so_far is always
-// empty here and the smell-driven suggestion line never fires.
+// Suggestions from the metrics, plus one "Address <smell>" line per
+// high/critical smell in `smells` (detected first, see fill_ai_context).
 std::vector<std::string> generate_refactoring_suggestions(
-    const CodeObjectContext& ctx, const std::vector<CodeSmell>& smells_so_far) {
+    const CodeObjectContext& ctx, const std::vector<CodeSmell>& smells) {
     std::vector<std::string> suggestions;
     const auto& metrics = ctx.usage_analysis.complexity_metrics;
 
@@ -231,7 +205,7 @@ std::vector<std::string> generate_refactoring_suggestions(
             "Multiple service dependencies detected - consider implementing "
             "dependency injection");
     }
-    for (const auto& smell : smells_so_far) {
+    for (const auto& smell : smells) {
         if (smell.severity == "high" || smell.severity == "critical") {
             suggestions.push_back("Address " + smell.type + ": " +
                                   smell.description);
@@ -250,111 +224,19 @@ std::vector<std::string> generate_refactoring_suggestions(
     return suggestions;
 }
 
-// Go's suggestBestPractices. The first two lines are unconditional, so the
-// result is never empty once ai text is included.
-std::vector<std::string> suggest_best_practices(const CodeObjectContext& ctx) {
-    std::vector<std::string> practices;
-    practices.push_back(
-        "Follow consistent naming conventions across the codebase");
-    practices.push_back(
-        "Write self-documenting code that minimizes the need for comments");
-
-    switch (ctx.object_id.type) {
-        case SymbolType::Function:
-        case SymbolType::Method:
-            practices.push_back(
-                "Keep functions small and focused on a single "
-                "responsibility");
-            practices.push_back(
-                "Use pure functions when possible to improve testability");
-            practices.push_back(
-                "Validate input parameters at the beginning of functions");
-            break;
-        case SymbolType::Class:
-            practices.push_back(
-                "Design classes with high cohesion and low coupling");
-            practices.push_back(
-                "Prefer composition over inheritance when possible");
-            practices.push_back(
-                "Implement meaningful equals and hashCode methods");
-            break;
-        default:
-            break;
-    }
-
-    if (ctx.semantic_context.criticality_analysis.is_critical) {
-        practices.push_back(
-            "Add comprehensive error handling and logging for critical "
-            "code");
-        practices.push_back(
-            "Consider adding circuit breakers for external service calls");
-    }
-    if (!ctx.semantic_context.service_dependencies.empty()) {
-        practices.push_back(
-            "Implement proper error handling for external service calls");
-        practices.push_back(
-            "Add timeouts and retry logic for network operations");
-    }
-    if (!ctx.usage_analysis.test_coverage.has_tests) {
-        practices.push_back(
-            "Write tests before fixing bugs to ensure the fix works");
-        practices.push_back(
-            "Use test-driven development for new features");
-    }
-    if (ctx.usage_analysis.call_frequency > 100) {
-        practices.push_back(
-            "Consider performance optimizations for frequently called "
-            "code");
-        practices.push_back(
-            "Add metrics and monitoring for high-traffic functions");
-    }
-    if (ctx.usage_analysis.complexity_metrics.cyclomatic_complexity > 5) {
-        practices.push_back(
-            "Consider extracting complex conditions into well-named "
-            "boolean functions");
-    }
-
-    std::string lname = lower(ctx.object_id.name);
-    if (lname.find("auth") != std::string::npos ||
-        lname.find("password") != std::string::npos ||
-        lname.find("token") != std::string::npos) {
-        practices.push_back(
-            "Follow security best practices for authentication/"
-            "authorization code");
-        practices.push_back(
-            "Never log sensitive information like passwords or tokens");
-        practices.push_back(
-            "Use secure coding practices and validate all inputs");
-    }
-
-    return practices;
-}
-
 }  // namespace
 
-// fill_ai_context — C++ port of internal/core/context_lookup_ai.go
-// fillAIContext. Gated wholesale on `include_ai_text` (task spec: false
-// skips/empties the entire section). Order preserved from Go bug-for-bug
-// (trap 6a): summary -> similar_objects (constant empty, trap 5) ->
-// refactoring_suggestions (reads EMPTY code_smells) -> code_smells (detected
-// here, too late for the suggestions step above) -> best_practices.
+// Gated wholesale on `include_ai_text` (false leaves the section empty).
+// Smells are detected before the suggestions so the suggestions can name
+// them.
 void fill_ai_context(CodeObjectContext& ctx, bool include_ai_text) {
     if (!include_ai_text) return;
 
     ctx.ai_context.natural_language_summary =
         generate_natural_language_summary(ctx);
-
-    // trap 5: similar_objects stays default-empty. Go's findSimilarObjects
-    // pipeline (name/structure/usage finders -> dedup -> cap 5) always
-    // yields empty under Go's current stub finder chain (see file header);
-    // not ported as real analysis.
-
+    ctx.ai_context.code_smells = detect_code_smells(ctx);
     ctx.ai_context.refactoring_suggestions =
         generate_refactoring_suggestions(ctx, ctx.ai_context.code_smells);
-
-    ctx.ai_context.code_smells = detect_code_smells(ctx);
-
-    ctx.ai_context.best_practices = suggest_best_practices(ctx);
 }
 
 }  // namespace lci

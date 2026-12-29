@@ -70,13 +70,15 @@ lci name-check CheckoutFolder           # is there a word or a function for this
 lci name-check folderFor --kind function --file src/worktrees.ts
 ```
 
-`lci dict` answers with the term of the project's glossary (`CONTEXT.md` or
-`GLOSSARY.md` at its root), how many names have the word, the words that names
-use where comments say yours, and the functions and types meant. A glossary
-entry looks like this:
+`lci dict` answers with the term of the project's glossary (`glossary.md`,
+`domain-dictionary.md` or `ubiquitous-language.md`, in any case, at its root or
+under `docs/`, or `CONTEXT.md` at its root), how many names have the word, the
+words that names use where comments say yours, and the functions and types
+meant. A glossary entry looks like this:
 
 ```md
 **Worktree**: a second folder of the same repository.
+_In the code_: `wt`
 _Avoid_: checkout, clone
 ```
 

@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstdint>
 #include <ctime>
 #include <filesystem>
 #include <string>
@@ -72,6 +73,19 @@ std::string write_file_atomically(const std::filesystem::path& path,
 /// Removes an environment variable (no-op if absent). POSIX unsetenv / MSVC
 /// _putenv_s with an empty value. Returns true on success.
 bool unset_env(const char* name);
+
+/// Resident memory of THIS process, in bytes. A field is -1 when the
+/// platform cannot report it (never a fabricated 0). rss_bytes is VmRSS /
+/// WorkingSetSize / resident_size; rss_anon_bytes is Linux RssAnon only —
+/// the heap share, excluding file-backed executable and library pages.
+struct ProcessMemory {
+    int64_t rss_bytes{-1};
+    int64_t rss_anon_bytes{-1};
+};
+
+/// One reader for every surface that reports process memory (/stats, the
+/// server RSS self-cap, MCP index_stats).
+ProcessMemory read_process_memory();
 
 }  // namespace portable
 }  // namespace lci

@@ -204,16 +204,6 @@ int run_status(const GlobalFlags& flags, bool json_output, bool verbose) {
     std::printf("\nMemory Usage:\n");
     std::printf("  RSS:              %.1f MB\n", stats->memory_rss_mb);
 
-    if (stats->search_count > 0 || verbose) {
-        std::printf("\nSearch Statistics:\n");
-        std::printf("  Total searches:   %lld\n",
-                    static_cast<long long>(stats->search_count));
-        if (stats->search_count > 0) {
-            std::printf("  Avg search time:  %.2f ms\n",
-                        stats->avg_search_time_ms);
-        }
-    }
-
     if (verbose) {
         std::printf("\nDetailed Information:\n");
         std::printf("  Index size (bytes):     %lld\n",

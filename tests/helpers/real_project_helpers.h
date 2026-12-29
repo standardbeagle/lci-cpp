@@ -144,21 +144,12 @@ inline Config make_real_project_config(const fs::path& project_path,
     cfg.index.max_total_size_mb = 500;
     cfg.index.max_file_count = 10000;
     cfg.index.follow_symlinks = false;
-    cfg.index.smart_size_control = true;
-    cfg.index.priority_mode = "recent";
 
     cfg.performance.max_memory_mb = 500;
-    cfg.performance.debounce_ms = 0;
     // Leave thread counts at 0 = auto-detect (hw_concurrency). Per-test
     // serialization is enforced at ctest level via RESOURCE_LOCK on the
     // real-project label (see tests/CMakeLists.txt) so each test gets
     // the full thread budget when it runs.
-
-    cfg.search.max_results = 1000;
-    cfg.search.max_context_lines = 100;
-    cfg.search.enable_fuzzy = true;
-    cfg.search.merge_file_results = true;
-    cfg.search.ensure_complete_stmt = false;
 
     cfg.include.clear();  // Include everything by default
     cfg.exclude = {
@@ -209,11 +200,7 @@ struct RealProjectContext {
     ///
     /// Forces case-insensitive matching so real-project tests are
     /// resilient to corpus capitalization variations (e.g. lowercase
-    /// "servehttp" finding "ServeHTTP"). config.search.enable_fuzzy
-    /// describes a different feature (fuzzy substring scoring) that is
-    /// not currently wired into the C++ search engine; keeping it
-    /// uncoupled from case-insensitivity avoids the misleading conflation
-    /// previously here.
+    /// "servehttp" finding "ServeHTTP").
     std::vector<SearchResult> search(const std::string& pattern,
                                      int max_results = 100,
                                      int max_context_lines = 5) const {

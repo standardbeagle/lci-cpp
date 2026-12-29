@@ -124,6 +124,10 @@ struct EnhancedSymbol {
     std::string type_info;
     bool is_mutable{};
     bool is_exported{};
+    // Measured in the extraction walk (parser::FunctionShape). They sit in
+    // the padding after the two bools, so EnhancedSymbol does not grow.
+    uint16_t cognitive_complexity{};
+    uint8_t max_nesting{};
     std::string doc_comment;
     std::string signature;
     int complexity{};

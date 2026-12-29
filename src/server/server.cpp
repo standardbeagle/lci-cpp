@@ -18,6 +18,7 @@
 #include <malloc.h>
 #endif
 
+#include <lci/core/poll.h>
 #include <lci/core/portable.h>
 #include <lci/core/reference_tracker.h>
 #include <lci/core/text.h>
@@ -113,18 +114,10 @@ uint32_t current_user_id() {
 /// without the RssAnon field.
 long read_own_rss_mb() {
 #if defined(__linux__)
-    std::FILE* f = std::fopen("/proc/self/status", "r");
-    if (f == nullptr) return -1;
-    long anon_kb = -1;
-    long rss_kb = -1;
-    char line[256];
-    while (std::fgets(line, sizeof(line), f) != nullptr) {
-        if (std::sscanf(line, "RssAnon: %ld kB", &anon_kb) == 1) continue;
-        if (std::sscanf(line, "VmRSS: %ld kB", &rss_kb) == 1) continue;
-    }
-    std::fclose(f);
-    const long kb = anon_kb >= 0 ? anon_kb : rss_kb;
-    return kb < 0 ? -1 : kb / 1024;
+    const auto mem = portable::read_process_memory();
+    const int64_t bytes = mem.rss_anon_bytes >= 0 ? mem.rss_anon_bytes
+                                                  : mem.rss_bytes;
+    return bytes < 0 ? -1 : static_cast<long>(bytes / (1024 * 1024));
 #else
     return -1;
 #endif
@@ -397,6 +390,12 @@ void IndexServer::stop_watch_pipeline() {
 bool IndexServer::is_watching() const {
     std::lock_guard lock(watch_mu_);
     return watch_pipeline_ != nullptr;
+}
+
+std::optional<WatchStatus> IndexServer::watch_status() const {
+    std::lock_guard lock(watch_mu_);
+    if (!watch_pipeline_) return std::nullopt;
+    return WatchStatus{watch_pipeline_->pending_event_count()};
 }
 
 // -- Configuration ------------------------------------------------------------
@@ -1128,7 +1127,6 @@ void IndexServer::swap_indexing_thread(std::function<void()> body) {
 
 namespace {
 
-constexpr auto kReaperTick = std::chrono::milliseconds(500);
 // Registry-file mtime is the cross-process LRU key for eviction; refreshing
 // it on every request would be an fs write per request, so throttle.
 constexpr int64_t kRegistryTouchIntervalNs = 60'000'000'000;  // 60s
@@ -1141,6 +1139,12 @@ int64_t steady_now_ns() {
 }
 
 }  // namespace
+
+void IndexServer::set_reaper_timing_for_test(
+    std::chrono::milliseconds tick, std::chrono::milliseconds idle_timeout) {
+    reaper_tick_ = tick;
+    idle_timeout_for_test_ = idle_timeout;
+}
 
 void IndexServer::touch_activity() {
     const int64_t now_ns = steady_now_ns();
@@ -1318,7 +1322,7 @@ bool wait_for_server_exit(const ServerInstance& inst,
     using std::chrono::milliseconds;
     const auto deadline = asked + limit;
     Client client(inst.address);
-    for (;;) {
+    const auto gone = [&] {
         const auto now = Clock::now();
         const auto left =
             std::chrono::duration_cast<milliseconds>(deadline - now);
@@ -1329,7 +1333,7 @@ bool wait_for_server_exit(const ServerInstance& inst,
             // A server that was there when it was asked is up for at least the
             // time from then to this ping, however late the answer is read.
             const std::chrono::duration<double> since = now - asked;
-            if (ping->uptime_seconds < since.count()) return true;
+            return ping->uptime_seconds < since.count();
         } else if (!entry_owner_alive(inst)) {
             return true;
         }
@@ -1342,9 +1346,11 @@ bool wait_for_server_exit(const ServerInstance& inst,
             return true;
         }
 #endif
-        if (Clock::now() >= deadline) return false;
-        std::this_thread::sleep_for(milliseconds{50});
-    }
+        return false;
+    };
+    return poll_until(
+        gone, std::chrono::duration_cast<milliseconds>(deadline - Clock::now()),
+        milliseconds{50});
 }
 
 std::vector<ServerInstance> list_server_instances(
@@ -1456,13 +1462,14 @@ void IndexServer::reaper_loop() {
     // count.
     evict_excess_peers();
 
-    const auto idle_timeout =
-        std::chrono::seconds(config_.server.idle_timeout_sec);
+    const std::chrono::milliseconds idle_timeout =
+        idle_timeout_for_test_.value_or(
+            std::chrono::seconds(config_.server.idle_timeout_sec));
 
     for (;;) {
         {
             std::unique_lock lock(shutdown_mu_);
-            if (shutdown_cv_.wait_for(lock, kReaperTick, [this] {
+            if (shutdown_cv_.wait_for(lock, reaper_tick_, [this] {
                     return shutdown_requested_ ||
                            !running_.load(std::memory_order_acquire);
                 })) {
@@ -1564,7 +1571,7 @@ void IndexServer::reaper_loop() {
 
         // Idle exit is suppressed while indexing: a big initial index (or
         // /reindex) is work, not idleness.
-        if (idle_timeout > std::chrono::seconds(0) &&
+        if (idle_timeout > std::chrono::milliseconds(0) &&
             !indexing_active_.load(std::memory_order_acquire)) {
             const auto idle_ns =
                 steady_now_ns() -
@@ -1652,6 +1659,10 @@ void IndexServer::register_handlers() {
     svr_.Post("/stats",
               [this](const httplib::Request& r, httplib::Response& s) {
                   handle_stats(r, s);
+              });
+    svr_.Post("/validate",
+              [this](const httplib::Request& r, httplib::Response& s) {
+                  handle_validate(r, s);
               });
     svr_.Post("/definition",
               [this](const httplib::Request& r, httplib::Response& s) {

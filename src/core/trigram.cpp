@@ -875,6 +875,10 @@ size_t TrigramIndex::bloom_bytes() const {
     return total;
 }
 
+size_t TrigramIndex::bloom_file_count() const {
+    return load_snapshot()->blooms.size();
+}
+
 void TrigramIndex::set_bulk_indexing(bool enabled) {
     // Bulk window for the per-file bloom feed: without it every
     // set_file_bloom would clone the growing snapshot (O(files^2) pointer

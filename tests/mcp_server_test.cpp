@@ -549,6 +549,8 @@ TEST_F(McpServerTest, EverySchemaParameterHasAReader) {
     };
     const std::map<std::string, std::vector<const char*>> tool_helpers = {
         {"list_symbols", {"include/lci/pagination.h"}},
+        {"git_analysis", {"src/git/request.cpp"}},
+        {"code_insight", {"src/git/request.cpp"}},
     };
     const std::map<std::string, std::vector<const char*>> tool_sources = {
         {"info", {"handlers_core.cpp"}},
@@ -562,7 +564,8 @@ TEST_F(McpServerTest, EverySchemaParameterHasAReader) {
         {"dict", {"handlers_explore.cpp"}},
         {"inspect_symbol", {"handlers_explore.cpp"}},
         {"code_insight", {"handlers_analysis.cpp", "insight_sections.cpp",
-                          "insight_model.cpp"}},
+                          "insight_model.cpp", "insight_detailed.cpp",
+                          "insight_dynamic.cpp"}},
         {"context", {"handlers_context.cpp", "context_manifest_expander.cpp"}},
         {"debug_info", {"handlers_index.cpp"}},
         {"git_analysis", {"handlers_index.cpp"}},
@@ -589,7 +592,8 @@ TEST_F(McpServerTest, EverySchemaParameterHasAReader) {
         for (const auto& prop : def.properties) {
             if (allowlist.count({def.name, prop.name})) continue;
             // Reader shapes, not schema-table entries: value("x"),
-            // contains("x"), find("x"), params["x"], p["x"]. A bare quoted
+            // contains("x"), find("x"), params["x"], p["x"], and the git
+            // request's read_string(request, "x", ...). A bare quoted
             // name also appears in the schema definition itself, and a bare
             // ["x"] matches OUTPUT writes (ctx["line"] = ...), so neither
             // proves anything.
@@ -598,6 +602,8 @@ TEST_F(McpServerTest, EverySchemaParameterHasAReader) {
                 src.find("value(\"" + n + "\"") != std::string::npos ||
                 src.find("contains(\"" + n + "\"") != std::string::npos ||
                 src.find("find(\"" + n + "\"") != std::string::npos ||
+                src.find("read_string(request, \"" + n + "\"") !=
+                    std::string::npos ||
                 src.find("params[\"" + n + "\"]") != std::string::npos ||
                 src.find("p[\"" + n + "\"]") != std::string::npos;
             EXPECT_TRUE(read)

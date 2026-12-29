@@ -169,7 +169,7 @@ TEST_F(FeatureAudit, ChiSideEffectsFindsImpureFunctions) {
 
 // -- code_insight overview ---------------------------------------------------
 //
-// Overview on chi must produce non-trivial repository_map data.
+// Overview on chi must produce a populated == REPOSITORY MAP == section.
 
 TEST_F(FeatureAudit, ChiCodeInsightOverviewIsPopulated) {
     SKIP_IF_NO_REAL_PROJECT("go", "chi");
@@ -362,7 +362,7 @@ TEST_F(FeatureAudit, ChiCodeInsightStructureReportsMultipleDirs) {
 
 // DISABLED until module discovery is wired through CodebaseIntelligenceEngine.
 // Re-enable by stripping the DISABLED_ prefix once layer_analyzer or an
-// equivalent populates RepositoryMap.module_boundaries with real dirs.
+// equivalent reports real module dirs in unified output.
 TEST_F(FeatureAudit, DISABLED_ChiCodeInsightUnifiedReportsMultipleModules) {
     SKIP_IF_NO_REAL_PROJECT("go", "chi");
     auto ctx = chi();

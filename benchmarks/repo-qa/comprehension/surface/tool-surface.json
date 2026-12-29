@@ -122,7 +122,7 @@
             "type": "boolean"
           },
           "max_results": {
-            "description": "Maximum results (keep small to avoid token overload)",
+            "description": "At most this many rows in every result list (1-10000). Omitted, each list keeps its own default length (e.g. 12 entry points, 30 for deadcode, security and impact)",
             "type": "integer"
           },
           "min_lines": {

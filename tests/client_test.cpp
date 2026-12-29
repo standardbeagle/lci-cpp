@@ -2,6 +2,7 @@
 
 #include <lci/cli/mcp_bridge.h>
 #include <lci/config.h>
+#include <lci/core/poll.h>
 #include <lci/indexing/master_index.h>
 #include <lci/search/search_engine.h>
 #include <lci/server/client.h>
@@ -230,6 +231,30 @@ TEST_F(ClientTest, GetTree) {
 }
 
 // -- WaitForReady tests -------------------------------------------------------
+
+// What happens at once is seen at once: the first waits are milliseconds, not
+// the longest one.
+TEST(PollUntilTest, FirstWaitsAreShort) {
+    int calls = 0;
+    const auto start = std::chrono::steady_clock::now();
+    EXPECT_TRUE(poll_until([&] { return ++calls == 4; },
+                           std::chrono::seconds(30), std::chrono::seconds(10)));
+    EXPECT_LT(std::chrono::steady_clock::now() - start,
+              std::chrono::seconds(5));
+}
+
+TEST(PollUntilTest, GivesUpAtTheDeadlineAfterALastLook) {
+    int calls = 0;
+    EXPECT_FALSE(poll_until([&] { ++calls; return false; },
+                            std::chrono::milliseconds(20),
+                            std::chrono::milliseconds(5)));
+    EXPECT_GE(calls, 2);
+}
+
+TEST(PollUntilTest, LooksOnceWhenNoTimeIsLeft) {
+    EXPECT_TRUE(poll_until([] { return true; }, std::chrono::milliseconds(-1),
+                           std::chrono::milliseconds(5)));
+}
 
 TEST_F(ClientTest, WaitForReadySuccess) {
     std::string err;

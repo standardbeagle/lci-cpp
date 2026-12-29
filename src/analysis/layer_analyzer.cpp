@@ -19,26 +19,6 @@ bool is_class_like(SymbolType t) {
            t == SymbolType::Interface;
 }
 
-// Prefix-based cohesion for a set of symbols.
-double prefix_cohesion(const std::vector<const EnhancedSymbol*>& syms) {
-    if (syms.empty()) return 0.0;
-
-    absl::flat_hash_map<std::string, int> prefix_counts;
-    for (const auto* sym : syms) {
-        auto pos = sym->symbol.name.find('_');
-        std::string prefix = (pos != std::string::npos)
-            ? text::ascii_lower(sym->symbol.name.substr(0, pos))
-            : text::ascii_lower(sym->symbol.name);
-        prefix_counts[prefix]++;
-    }
-
-    int max_count = 0;
-    for (const auto& [_, count] : prefix_counts) {
-        if (count > max_count) max_count = count;
-    }
-    return static_cast<double>(max_count) / static_cast<double>(syms.size());
-}
-
 bool has_layer(const std::vector<ArchitecturalLayer>& layers,
                std::string_view name) {
     for (const auto& l : layers) {

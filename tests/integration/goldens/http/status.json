@@ -32,6 +32,7 @@
     "/summary",
     "/symbol",
     "/tree",
+    "/validate",
     "/worktree"
   ]
 }

@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <functional>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -54,6 +55,10 @@ constexpr int64_t time_window_seconds(TimeWindow tw) {
 
 /// Parses a string to TimeWindow.
 TimeWindow parse_time_window(std::string_view s);
+
+/// parse_time_window that answers nullopt for a spelling it does not know,
+/// where parse_time_window answers 30 days.
+std::optional<TimeWindow> try_parse_time_window(std::string_view s);
 
 // ============================================================================
 // Frequency Granularity / Focus

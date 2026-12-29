@@ -433,6 +433,13 @@ void WatchPipeline::stop() {
     rebuilder_.shutdown();
 }
 
+int64_t WatchPipeline::pending_event_count() {
+    std::lock_guard lock(paths_mu_);
+    return static_cast<int64_t>(scheduled_paths_.size() +
+                                pending_paths_.size()) +
+           (rescan_pending_ ? 1 : 0);
+}
+
 void WatchPipeline::on_event(const std::string& path, FileEventType type) {
     // Runs on efsw's callback thread, which must never block on an index
     // write: index_file/update_file/remove_file take bulk_mu_ and so wait

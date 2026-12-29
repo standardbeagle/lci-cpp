@@ -35,8 +35,10 @@ Entry to storage, in call order.
 - `src/parser/unified_extractor_catch_sites.cpp` — catch/except/rescue facts into `CatchSiteInfo`.
 - `include/lci/side_effects.h` — the vocabulary: `side_effect::k*` bitfield (16 flags, `kWriteMask`/`kIOMask`/`kUncertaintyMask`), `PurityLevel` 1..5, `PurityConfidence`, `AccessPattern`, `PatternViolation`, `EhSignal`, `CatchSiteInfo`, `ResourceOp`, `WorkOp`, `SideEffectInfo` (per-function record: `categories`, `transitive_categories`, `is_pure`, `purity_score`, `impurity_reasons`, `error_findings`, `resource_findings`), `categories_to_strings`.
 - `include/lci/analysis/side_effect_analyzer.h` — `SideEffectAnalyzer` (Phase 1 lifecycle `begin_function`/`record_*`/`end_function`, `populate_from_index`, `propagate_transitive`, `fixpoint_truncated`, `take_results`/`merge_results` for the per-worker drain), `SideEffectAnalyzerConfig` (hard-coded defaults, no config reader), free classifiers.
-- `src/analysis/side_effect_analyzer.cpp` — `make_result_key` (`:88`, `file:line:column`), `end_function` (`:112`, classifies unresolved callees itself so kIO does not depend on the merge path), `populate_from_index` (`:463`, Phase 1b heuristic over `ref.get_callee_names`, OR-s into AST records, skips `declaration_only`), `categories_to_propagate` (`:524`), `propagate_transitive` (`:537`, sorted-symbol fixpoint, decay 0.95 floor 0.3, `kMaxIterations=100`, reasons "calls impure X (cats)"), `classify_callee_category` (`:659`, word-boundary matcher + decoration-suffix stem rule + keyword tables).
-- `src/analysis/side_effect_classifiers.cpp` — `classify_resource_callee` (`:25`), `classify_work_callee` (`:123`), `classify_work_pairing` (`:194`, undo-cost: uncompensated transaction, torn write, irreversible-before-fallible), `name_promises_a_sentinel` (`:374`), `is_cleanup_method` (`:413`), `classify_catch_site` (`:446`), `classify_resource_pairing` (`:581`).
+- `src/analysis/side_effect_analyzer.cpp` — the AST pass: the `record_*` lifecycle, `end_function` (classifies unresolved callees itself so kIO does not depend on the merge path), staging and publication, access patterns, `compute_purity_score`.
+- `src/analysis/side_effect_propagation.cpp` — the index pass: `populate_from_index` (Phase 1b heuristic over `ref.get_callee_names`, OR-s into AST records, skips `declaration_only`), `categories_to_propagate`, `propagate_transitive` (sorted-symbol fixpoint, decay 0.95 floor 0.3, `kMaxPropagationIterations=100`, reasons "calls impure X (cats)").
+- `src/analysis/side_effect_internal.h` — shared by both passes: `make_result_key` (`file:line:column`), `callee_impurity_reason`.
+- `src/analysis/side_effect_classifiers.cpp` — `effects_of_callee` (word-boundary matcher + decoration-suffix stem rule + keyword tables), `classify_resource_callee`, `classify_work_callee`, `classify_work_pairing` (undo-cost: uncompensated transaction, torn write, irreversible-before-fallible), `name_promises_a_sentinel`, `is_cleanup_method`, `classify_catch_site`, `classify_resource_pairing`.
 - `src/analysis/error_handling_analyzer.cpp` — repo rollup of the per-function findings (`ErrorHandlingAnalyzer::analyze`), consumed by both `side_effects` summary and `code_insight`.
 - `src/indexing/pipeline_processor.cpp:229` — per-worker `SideEffectAnalyzer("generic")`, drained per file into the runtime analyzer under `side_effect_mu_`. Plumbed `MasterIndex::set_side_effect_sink` (`include/lci/indexing/master_index.h:222`) -> `Pipeline` -> `FileProcessor`.
 - `include/lci/mcp/runtime.h:29` — `McpRuntime::side_effects` is the single shared analyzer; `annotator`, `propagator`, `ci_engine` live beside it.
@@ -83,17 +85,17 @@ No environment variable affects this area. Language is always `"generic"` for th
 - `SideEffectAnalyzer::results()` is a salted `flat_hash_map`. Any emit that walks it must sort first; hash-order determinism tests must fork separate processes. `.claude/rules/karpathy-principles.md` rule 4. `sorted_results` (`handlers_side_effects.cpp:220`, commit `78dc364`) and the sorted fixpoint (`6c32c6b`) exist because of this.
 - Empty analyzer is `error: analysis_unavailable`, never 100% pure (`7c66f2b`; karpathy rule 6). `summary` counts only `results()`, so unanalyzed languages simply do not appear.
 - Sink must be attached BEFORE `index_directory` (`src/mcp/runtime.cpp:37`); otherwise the AST records are absent and only the heuristic pass fills functions, at lower fidelity and with no access patterns.
-- Result key is `file:line:column`, but the extractor never passes a column (`unified_extractor.cpp:391` calls the 4-arg `begin_function`) and `populate_from_index`/`propagate_transitive` look up column 0 (`side_effect_analyzer.cpp:463` comment). Two functions on one line still collide in production; the column mechanism is half-wired.
+- Result key is `file:line:column`, but the extractor never passes a column (`unified_extractor.cpp:391` calls the 4-arg `begin_function`) and `populate_from_index`/`propagate_transitive` look up column 0 (`side_effect_propagation.cpp`). Two functions on one line still collide in production; the column mechanism is half-wired.
 - Closures fold into the enclosing function (`unified_extractor.cpp:385`). Go closure effects are therefore not attributed to the closure and can be missed for the outer function too: pocketbase `Bootstrap` reported `is_pure:true` with a write-only access pattern (memory `insight-verification-2026-08-16`, "Go closure purity FN"). Known gap, open.
 - Watch-mode / incremental reindex does not refresh side-effect records; functions deleted from a file leave stale keys until the next bulk index (`docs/plans/2026-08-30-cold-start-profiling.md:40`; `merge_results` comment).
 - Propagator seeding matches impure functions by `function_name` + `start_line` (`runtime.cpp:60`), not by id; anonymous functions seed nothing.
-- `categories_to_propagate` deliberately drops closure/field writes, async and reflection from upstream propagation (`side_effect_analyzer.cpp:524`). `kFieldWrite`, `kAsync`, `kReflection`, `kIndirectWrite` have no producer in the extractor today (grep `kFieldWrite` under `src/`): the category names are accepted by `category` mode and always return empty.
+- `categories_to_propagate` deliberately drops closure/field writes, async and reflection from upstream propagation (`side_effect_propagation.cpp`). `kFieldWrite`, `kAsync`, `kReflection`, `kIndirectWrite` have no producer in the extractor today (grep `kFieldWrite` under `src/`): the category names are accepted by `category` mode and always return empty.
 - `propagate_transitive` caps at 100 iterations and reports `fixpoint_truncated()`, but no handler reads that flag; a truncated fixpoint is still emitted silently at the MCP surface.
 - `SymbolInfo.is_pure`/`side_effects` in the git analyzer are never filled, so its PurityLost check is dead (`docs/reviews/2026-09-03-review.md:241`). Open.
 - Doc drift: the empty-result hint says `@lci:label=...` (`handlers_side_effects.cpp`, visible in `goldens/mcp/semantic_annotations/basic.json`) but the parser only accepts `@lci:labels[...]` (`semantic_annotator.cpp:80`). The `category` error message lists 7 categories; `category_name_to_bit` accepts 16 and `docs/TOOLS.md` lists them all.
 - A `semantic_annotations` label query returns propagated hits only when both a propagator and an index are wired; category queries are direct-only (propagator propagates labels, not categories).
 - Tool descriptions and schemas are pinned in `benchmarks/repo-qa/comprehension/surface/tool-surface.json` and asserted by pytest, not ctest. Editing the `add_tool` block at `handlers_analysis.cpp:2249`/`:2279` requires `pytest benchmarks/repo-qa/tests/test_tool_surface.py` (`.claude/rules/test-iteration-discipline.md` rule 7, "A slice that edits an MCP tool schema ...").
-- Dogfood: `lci def classify_callee_category -r <repo>` finds the anonymous-namespace definition; `lci refs populate_from_index` lists both the annotator and analyzer overloads without distinguishing them. No lci capability was missing for this map.
+- Dogfood: `lci def effects_of_callee -r <repo>` finds the definition; `lci refs populate_from_index` lists both the annotator and analyzer overloads without distinguishing them. No lci capability was missing for this map.
 
 ## Probe recipes
 
@@ -118,7 +120,7 @@ printf '%s\n' \
 # purity block via get_context
 printf '%s\n' \
  '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"probe","version":"0"}}}' \
- '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"get_context","arguments":{"name":"classify_callee_category"}}}' \
+ '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"get_context","arguments":{"name":"effects_of_callee"}}}' \
  | build/release/src/lci mcp -r .
 ```
 
@@ -135,7 +137,7 @@ ctest --test-dir build/release -R lci_integration_suite --output-on-failure
 ctest --test-dir build/release -R lci_real_project_suite --output-on-failure
 ```
 
-Before/after corpus diff for a classifier change: write a tiny driver that `#include`s `src/analysis/side_effect_analyzer.cpp` (anonymous-namespace access), run it over the identifier lists in `benchmarks/repo-qa/.work/exploration/*` at the pre-change sha (`git show <sha>:src/analysis/side_effect_analyzer.cpp`) and at HEAD, and report per-category gains AND losses. Recipe in `.claude/rules/test-iteration-discipline.md` rule 7 and rule 8 (ASan driver shape).
+Before/after corpus diff for a classifier change: write a tiny driver that `#include`s `src/analysis/side_effect_classifiers.cpp` and calls `effects_of_callee`, run it over the identifier lists in `benchmarks/repo-qa/.work/exploration/*` at the pre-change sha (`git show <sha>:src/analysis/side_effect_classifiers.cpp`) and at HEAD, and report per-category gains AND losses. Recipe in `.claude/rules/test-iteration-discipline.md` rule 7 and rule 8 (ASan driver shape).
 
 ## Product comparison
 

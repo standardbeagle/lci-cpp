@@ -28,6 +28,7 @@ namespace lci {
 class MasterIndex;
 class SearchEngine;
 class WatchPipeline;
+struct WatchStatus;
 
 // -- Socket path helpers ------------------------------------------------------
 
@@ -101,13 +102,13 @@ inline constexpr int kHttpApiVersion = 1;
 /// Every POST route the index server registers (GET aliases exist for
 /// /ping, /status and /stats). /status echoes it as `routes`;
 /// ServerTest.StatusRoutesAreAllRegistered holds it to register_handlers.
-inline constexpr std::array<std::string_view, 23> kHttpRoutes = {
+inline constexpr std::array<std::string_view, 24> kHttpRoutes = {
     "/browse-file",    "/callers",      "/changed", "/definition", "/dict",
     "/fileinfo",
     "/git-analyze",    "/inspect-symbol", "/list-symbols", "/mcp", "/modules",
     "/ping",           "/references",   "/reindex", "/search",     "/show",
     "/shutdown",       "/stats",        "/status",  "/summary",    "/symbol",
-    "/tree",           "/worktree"};
+    "/tree",           "/validate",     "/worktree"};
 
 /// How long `lci shutdown` waits for a server to exit. Longer than the 5 s
 /// after which a forced shutdown ends a process whose teardown hangs.
@@ -245,7 +246,8 @@ struct GitAnalyzeRequest {
     std::string base_ref;
     std::string target_ref;
     std::vector<std::string> focus;
-    double similarity_threshold{};
+    // Unset leaves the server's default.
+    std::optional<double> similarity_threshold;
     int max_findings{};
 };
 
@@ -444,6 +446,13 @@ class IndexServer {
     /// dir; the CLI server path enables it with the system temp dir.
     void enable_instance_registry(const std::string& dir);
 
+    /// Test hook: the lifecycle reaper's check interval (500 ms) and its idle
+    /// timeout (config.server.idle_timeout_sec, whole seconds), so that a test
+    /// sees an idle exit without waiting out real seconds. A zero timeout
+    /// disables idle exit, as in the config. Call before start().
+    void set_reaper_timing_for_test(std::chrono::milliseconds tick,
+                                    std::chrono::milliseconds idle_timeout);
+
     /// Publishes (or clears, with nullptr) an externally-built SearchEngine
     /// on a server constructed with an externally-managed index. Until an
     /// engine is published the server answers 503 "still indexing"; /status
@@ -551,6 +560,9 @@ class IndexServer {
     /// Returns true while the watch path follows the project root.
     bool is_watching() const;
 
+    /// The watch path's backlog; empty while it does not run.
+    std::optional<WatchStatus> watch_status() const;
+
   private:
     void register_handlers();
 
@@ -563,6 +575,7 @@ class IndexServer {
     void handle_shutdown(const httplib::Request& req, httplib::Response& res);
     void handle_reindex(const httplib::Request& req, httplib::Response& res);
     void handle_stats(const httplib::Request& req, httplib::Response& res);
+    void handle_validate(const httplib::Request& req, httplib::Response& res);
     void handle_definition(const httplib::Request& req, httplib::Response& res);
     void handle_references(const httplib::Request& req, httplib::Response& res);
     void handle_callers(const httplib::Request& req, httplib::Response& res);
@@ -699,6 +712,8 @@ class IndexServer {
     // shutdown_cv_, and the owner completes teardown via shutdown().
     std::thread reaper_thread_;
     std::atomic<int64_t> last_activity_ns_{0};
+    std::chrono::milliseconds reaper_tick_{500};
+    std::optional<std::chrono::milliseconds> idle_timeout_for_test_;
     std::atomic<int64_t> last_registry_touch_ns_{0};
     std::string registry_dir_;   // empty = registry/eviction disabled
     std::string registry_path_;  // this server's registry file, once published

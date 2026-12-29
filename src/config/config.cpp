@@ -253,14 +253,6 @@ bool apply_index(Config& cfg, const KdlNode& node, std::string& error,
             if (!set_bool(child, "index.follow_symlinks",
                           cfg.index.follow_symlinks, error))
                 return false;
-        } else if (child.name == "smart_size_control") {
-            if (!set_bool(child, "index.smart_size_control",
-                          cfg.index.smart_size_control, error))
-                return false;
-        } else if (child.name == "priority_mode") {
-            if (!set_string(child, "index.priority_mode",
-                            cfg.index.priority_mode, error))
-                return false;
         } else if (child.name == "respect_gitignore") {
             if (!set_bool(child, "index.respect_gitignore",
                           cfg.index.respect_gitignore, error))
@@ -290,10 +282,6 @@ bool apply_performance(Config& cfg, const KdlNode& node, std::string& error,
         } else if (child.name == "max_goroutines") {
             if (!set_int(child, "performance.max_goroutines",
                          cfg.performance.max_goroutines, error))
-                return false;
-        } else if (child.name == "debounce_ms") {
-            if (!set_int(child, "performance.debounce_ms",
-                         cfg.performance.debounce_ms, error))
                 return false;
         } else if (child.name == "parallel_file_workers") {
             if (!set_int(child, "performance.parallel_file_workers",
@@ -406,26 +394,6 @@ bool apply_search(Config& cfg, const KdlNode& node, std::string& error,
         if (child.name == "default_context_lines") {
             if (!set_int(child, "search.default_context_lines",
                          cfg.search.default_context_lines, error))
-                return false;
-        } else if (child.name == "max_results") {
-            if (!set_int(child, "search.max_results", cfg.search.max_results,
-                         error))
-                return false;
-        } else if (child.name == "max_context_lines") {
-            if (!set_int(child, "search.max_context_lines",
-                         cfg.search.max_context_lines, error))
-                return false;
-        } else if (child.name == "enable_fuzzy") {
-            if (!set_bool(child, "search.enable_fuzzy",
-                          cfg.search.enable_fuzzy, error))
-                return false;
-        } else if (child.name == "merge_file_results") {
-            if (!set_bool(child, "search.merge_file_results",
-                          cfg.search.merge_file_results, error))
-                return false;
-        } else if (child.name == "ensure_complete_stmt") {
-            if (!set_bool(child, "search.ensure_complete_stmt",
-                          cfg.search.ensure_complete_stmt, error))
                 return false;
         } else {
             warn_unknown(warnings, "search", child.name);
@@ -1047,13 +1015,6 @@ std::string validate_config(Config& cfg) {
         return "server.max_instances cannot be negative";
     }
 
-    if (cfg.search.max_context_lines < 0) {
-        return "search.max_context_lines cannot be negative";
-    }
-    if (cfg.search.max_results < 0) {
-        return "search.max_results cannot be negative";
-    }
-
     // Apply smart defaults
     int hw_threads = static_cast<int>(std::thread::hardware_concurrency());
     if (hw_threads < 1) hw_threads = 1;
@@ -1066,12 +1027,6 @@ std::string validate_config(Config& cfg) {
     }
     if (cfg.performance.max_memory_mb == 0) {
         cfg.performance.max_memory_mb = 1024;
-    }
-    if (cfg.search.max_context_lines == 0) {
-        cfg.search.max_context_lines = 50;
-    }
-    if (cfg.index.priority_mode.empty()) {
-        cfg.index.priority_mode = "recent";
     }
 
     return {};
