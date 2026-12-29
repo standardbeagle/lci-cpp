@@ -59,9 +59,10 @@ bool in_python_class_scope(TSNode node) {
 
 // Python `name = value`. A module-level (`X = 1`) or class-body (`Y = 2`)
 // assignment declares data; inside a function body the same syntax is a local
-// and must not be indexed as a module symbol. Only a bare identifier target is
-// a declaration here, alone or in `a, b = ...`; `self.x = ...` and
-// `a[i] = ...` are not (their left side is an attribute / subscript node).
+// and must not be indexed as a module symbol: only `self.x = ...` declares
+// there. At module and class level only a bare identifier target is a
+// declaration, alone or in `a, b = ...`; `a.x = ...` and `a[i] = ...` are not
+// (their left side is an attribute / subscript node).
 void UnifiedExtractor::extract_python_assignment(TSNode node) {
     TSNode left = ts_node_child_by_field_name(
         node, "left", static_cast<uint32_t>(std::strlen("left")));
@@ -71,20 +72,67 @@ void UnifiedExtractor::extract_python_assignment(TSNode node) {
         if (ts_node_named_child_count(node) == 0) return;
         left = ts_node_named_child(node, 0);
     }
+    // Function/method body: a bare name is a local, not a top-level symbol.
+    if (!scope_stack_.empty()) {
+        const ScopeType enclosing = scope_stack_.back().scope_type;
+        if (enclosing == ScopeType::Function ||
+            enclosing == ScopeType::Method) {
+            if (!python_members_.empty()) extract_python_self_attributes(left);
+            return;
+        }
+    }
+
     const std::string_view left_type = get_node_type(left);
     if (left_type != "identifier" && left_type != "pattern_list" &&
         left_type != "tuple_pattern" && left_type != "list_pattern") {
         return;
     }
 
-    // Function/method body: a local, not a top-level symbol.
-    if (!scope_stack_.empty()) {
-        const ScopeType enclosing = scope_stack_.back().scope_type;
-        if (enclosing == ScopeType::Function || enclosing == ScopeType::Method)
-            return;
-    }
-
     extract_pattern_variables(left);
+}
+
+void UnifiedExtractor::extract_python_self_attributes(TSNode target) {
+    const std::string_view type = get_node_type(target);
+    if (type == "pattern_list" || type == "tuple_pattern" ||
+        type == "list_pattern" || type == "list_splat_pattern") {
+        const uint32_t count = ts_node_named_child_count(target);
+        for (uint32_t i = 0; i < count; ++i) {
+            extract_python_self_attributes(ts_node_named_child(target, i));
+        }
+        return;
+    }
+    if (type != "attribute" || node_text(field(target, "object")) != "self")
+        return;
+    const TSNode name = field(target, "attribute");
+    if (!python_members_.back().insert(node_text(name)).second) return;
+    add_declaration(name, name, SymbolType::Field);
+    declared_names_.emplace(line_of(name), col_of(name));
+}
+
+absl::flat_hash_set<std::string_view> UnifiedExtractor::python_class_members(
+    TSNode node) {
+    absl::flat_hash_set<std::string_view> members;
+    std::vector<TSNode> open{field(node, "body")};
+    std::vector<TSNode> names;
+    while (!open.empty()) {
+        const TSNode at = open.back();
+        open.pop_back();
+        if (ts_node_is_null(at)) continue;
+        const std::string_view type = get_node_type(at);
+        if (type == "function_definition" || type == "class_definition") {
+            members.insert(node_text(field(at, "name")));
+        } else if (type == "assignment") {
+            pattern_names(field(at, "left"), visit_depth_, names);
+        } else if (type == "block" || type == "decorated_definition" ||
+                   type.ends_with("_statement") || type.ends_with("_clause")) {
+            const uint32_t count = ts_node_named_child_count(at);
+            for (uint32_t i = 0; i < count; ++i) {
+                open.push_back(ts_node_named_child(at, i));
+            }
+        }
+    }
+    for (TSNode name : names) members.insert(node_text(name));
+    return members;
 }
 
 std::string_view UnifiedExtractor::python_docstring(TSNode node) {

@@ -103,6 +103,10 @@ std::string explicit_receiver_type(std::string_view text);
 bool is_declared_type_receiver(const std::vector<Symbol>& symbols,
                                std::string_view text);
 
+/// True for `open` in `{ open() {} }` and for the function in
+/// `{ close: () => {} }` (JavaScript, TypeScript).
+bool is_object_literal_function(TSNode func_node);
+
 inline int line_of(TSNode node) {
     return static_cast<int>(ts_node_start_point(node).row) + 1;
 }

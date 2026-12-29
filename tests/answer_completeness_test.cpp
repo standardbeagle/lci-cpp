@@ -315,6 +315,74 @@ TEST_F(AnswerCompletenessTest, ATupleInCSharpListsEachNameItDeclares) {
     EXPECT_TRUE(got.contains("right")) << answer.dump();
 }
 
+TEST_F(AnswerCompletenessTest, AttributesOfSelfAreListed) {
+    write("session.py",
+          "class Session:\n"
+          "    def __init__(self):\n"
+          "        self.user = None\n"
+          "        self._token = None\n"
+          "    def login(self, user):\n"
+          "        self.user = user\n"
+          "        self.since = 1\n");
+    index();
+    const auto outline = browse({{"file", "session.py"},
+                                 {"kind", "field"},
+                                 {"levels", "name,meta"}});
+    EXPECT_EQ(names(outline), (Names{"user", "_token", "since"}));
+    EXPECT_EQ(exported(outline), (Names{"user", "since"}));
+    EXPECT_EQ(outline["total"], 3);
+    const auto listed = mcp::handle_list_symbols(
+        {{"kind", "field"}, {"file", "session.py"}}, *index_);
+    EXPECT_EQ(names(nlohmann::json::parse(listed.text)), names(outline));
+    const auto found = index_->ref_tracker().pin()->find_symbols_by_name("user");
+    EXPECT_TRUE(std::any_of(found.begin(), found.end(), [](const auto& s) {
+        return s->symbol.type == SymbolType::Field && s->symbol.line == 3;
+    }));
+}
+
+TEST_F(AnswerCompletenessTest, FunctionsOfAnObjectLiteralAreListed) {
+    const std::string script =
+        "export const door = {\n"
+        "  open() {},\n"
+        "  close: () => {},\n"
+        "  size: 3,\n"
+        "};\n";
+    write("door.ts", script);
+    write("door.js", script);
+    index();
+    for (const char* file : {"door.ts", "door.js"}) {
+        SCOPED_TRACE(file);
+        EXPECT_EQ(names(browse({{"file", file}})),
+                  (Names{"door", "open", "close"}));
+        const auto listed = mcp::handle_list_symbols(
+            {{"kind", "method"}, {"file", file}}, *index_);
+        EXPECT_EQ(names(nlohmann::json::parse(listed.text)),
+                  (Names{"open", "close"}));
+    }
+    EXPECT_EQ(index_->ref_tracker().pin()->find_symbols_by_name("close").size(),
+              2u);
+}
+
+TEST_F(AnswerCompletenessTest, AFunctionInAnObjectLiteralIsNotOfTheClassAround) {
+    write("form.ts",
+          "class Form {\n"
+          "  bind() {\n"
+          "    connect({ save: () => {} });\n"
+          "  }\n"
+          "  submit() { this.save(); }\n"
+          "  save() { store(); }\n"
+          "}\n"
+          "function store() {}\n");
+    index();
+    auto snap = index_->ref_tracker().pin();
+    for (const auto& sym : snap->find_symbols_by_name("submit")) {
+        std::vector<int> lines;
+        for (SymbolID id : index_->ref_tracker().get_callee_symbols(sym->id))
+            lines.push_back(snap->get_enhanced_symbol(id)->symbol.line);
+        EXPECT_EQ(lines, std::vector<int>{6});
+    }
+}
+
 TEST_F(AnswerCompletenessTest, AnUnknownKindIsAnErrorNotEveryKind) {
     write("a.cs", "public class A\n{\n    public int Size { get; set; }\n}\n");
     index();

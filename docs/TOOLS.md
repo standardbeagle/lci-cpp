@@ -442,6 +442,22 @@ in or around them can be missing. `stats`:
 `max_complexity`, `avg_complexity` (computed over the whole file, not the
 filtered subset).
 
+Two declarations without a keyword of their own are listed as well, here and in
+`list_symbols`, `inspect_symbol` and `def`:
+
+- **Python**: the first `self.name = ...` (or `self.name: T`) in the methods of
+  a class, in the order of the file, declares a `field` of that class. Not only
+  `__init__` counts, and `self.a, self.b = ...` declares both. A later
+  assignment is a use of the field, and so is every assignment to a name that
+  the class body declares. `cls.name = ...`, `other.name = ...`,
+  `self.name += ...`, and `self` outside of a class declare nothing.
+- **JavaScript, TypeScript**: a function written in an object literal is a
+  `method`, wherever the literal stands: `{ open() {} }`, `{ close: () => {} }`,
+  `{ run: function () {} }`. The property name must be written out: under a
+  computed key only the short form is listed (`{ [key]() {} }`, as `[key]`).
+  Properties with any other value (`size: 3`, `close: shut`, `save: wrap(() => {})`)
+  are not listed.
+
 A `file` that is the whole path from the root means that file. When it only
 matches the end of more than one indexed path, the lexicographically
 smallest root-relative path is browsed and the response adds `ambiguous`

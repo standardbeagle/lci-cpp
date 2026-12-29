@@ -135,15 +135,21 @@ void UnifiedExtractor::process_symbol_node(TSNode node,
     } else if (node_type == "method_definition" ||
                node_type == "method_declaration" ||
                node_type == "method" || node_type == "singleton_method") {
-        extract_method(node);
+        Symbol* sym = extract_method(node);
+        if (sym != nullptr && is_js_ts()) {
+            sym->in_object_literal = is_object_literal_function(node);
+        }
 
     } else if (node_type == "arrow_function" ||
                node_type == "function_expression" ||
                node_type == "generator_function") {
-        TSNode parent = ts_node_parent(node);
-        if (!ts_node_is_null(parent) &&
-            get_node_type(parent) == "variable_declarator") {
-            extract_arrow_function_dual(node, parent);
+        const TSNode naming = naming_of_function_literal(node).first;
+        if (!ts_node_is_null(naming)) {
+            if (get_node_type(naming) == "pair") {
+                extract_object_function(node, naming);
+            } else {
+                extract_arrow_function_dual(node, naming);
+            }
         }
 
     // === CLASSES ===

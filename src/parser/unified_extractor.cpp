@@ -272,6 +272,7 @@ void UnifiedExtractor::reset() {
     lines_initialized_ = false;
 
     scope_stack_.clear();
+    python_members_.clear();
     ref_id_ = 1;
     current_level_ = 0;
     in_import_context_ = false;
@@ -628,12 +629,17 @@ void UnifiedExtractor::visit_node(TSNode node) {
         in_trait_or_impl_body_ = true;
     }
 
+    const bool python_class =
+        lang_ == LangId::Python && node_type == "class_definition";
+    if (python_class) python_members_.push_back(python_class_members(node));
+
     // === RECURSE INTO CHILDREN ===
     uint32_t child_count = ts_node_child_count(node);
     for (uint32_t i = 0; i < child_count; ++i) {
         visit_node(ts_node_child(node, i));
     }
 
+    if (python_class) python_members_.pop_back();
     leave_side_effect_arm(arm);
 
     // Restore context flags
@@ -975,19 +981,11 @@ std::string_view UnifiedExtractor::extract_function_name(
         }
     }
 
-    // Arrow functions assigned to variables
+    // Function literals under the name of a variable or a property
     if (node_type == "arrow_function" || node_type == "function_expression" ||
         node_type == "generator_function") {
-        TSNode parent = ts_node_parent(node);
-        if (!ts_node_is_null(parent) &&
-            get_node_type(parent) == "variable_declarator") {
-            TSNode n = ts_node_child_by_field_name(
-                parent, "name",
-                static_cast<uint32_t>(std::strlen("name")));
-            if (!ts_node_is_null(n)) {
-                return node_text(n);
-            }
-        }
+        const TSNode name = naming_of_function_literal(node).second;
+        if (!ts_node_is_null(name)) return node_text(name);
     }
 
     return {};
@@ -1068,11 +1066,8 @@ TSPoint UnifiedExtractor::function_start(TSNode node) {
     const std::string_view type = get_node_type(node);
     if (type == "arrow_function" || type == "function_expression" ||
         type == "generator_function") {
-        TSNode parent = ts_node_parent(node);
-        if (!ts_node_is_null(parent) &&
-            get_node_type(parent) == "variable_declarator") {
-            return ts_node_start_point(parent);
-        }
+        const TSNode naming = naming_of_function_literal(node).first;
+        if (!ts_node_is_null(naming)) return ts_node_start_point(naming);
     }
     return declaration_start(node);
 }
