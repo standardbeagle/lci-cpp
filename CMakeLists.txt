@@ -576,6 +576,12 @@ set(CPACK_ARCHIVE_COMPONENT_INSTALL ON)
 set(CPACK_DEB_COMPONENT_INSTALL ON)
 set(CPACK_RPM_COMPONENT_INSTALL ON)
 
+# Packages carry no symbol table. Linux only: MSVC keeps symbols in the PDB, and on
+# macOS a strip after linking touches the code signature.
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    set(CPACK_STRIP_FILES TRUE)
+endif()
+
 set(CPACK_GENERATOR "TGZ")
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     list(APPEND CPACK_GENERATOR "DEB" "RPM")
