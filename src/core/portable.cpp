@@ -3,8 +3,10 @@
 #if defined(_WIN32)
 #include <process.h>
 #include <windows.h>
+#include <psapi.h>
 #elif defined(__APPLE__)
 #include <mach-o/dyld.h>
+#include <mach/mach.h>
 #include <unistd.h>
 
 #include <vector>
@@ -23,6 +25,7 @@
 #include <string>
 #include <cctype>
 #include <charconv>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <locale>
@@ -38,6 +41,38 @@ int process_id() {
 #else
     return static_cast<int>(::getpid());
 #endif
+}
+
+ProcessMemory read_process_memory() {
+    ProcessMemory m;
+#if defined(_WIN32)
+    PROCESS_MEMORY_COUNTERS pmc;
+    if (GetProcessMemoryInfo(GetCurrentProcess(), &pmc, sizeof(pmc))) {
+        m.rss_bytes = static_cast<int64_t>(pmc.WorkingSetSize);
+    }
+#elif defined(__APPLE__)
+    mach_task_basic_info_data_t info{};
+    mach_msg_type_number_t count = MACH_TASK_BASIC_INFO_COUNT;
+    if (task_info(mach_task_self(), MACH_TASK_BASIC_INFO,
+                  reinterpret_cast<task_info_t>(&info),
+                  &count) == KERN_SUCCESS) {
+        m.rss_bytes = static_cast<int64_t>(info.resident_size);
+    }
+#else
+    std::FILE* f = std::fopen("/proc/self/status", "r");
+    if (f == nullptr) return m;
+    long rss_kb = -1;
+    long anon_kb = -1;
+    char line[256];
+    while (std::fgets(line, sizeof(line), f) != nullptr) {
+        if (std::sscanf(line, "VmRSS: %ld kB", &rss_kb) == 1) continue;
+        if (std::sscanf(line, "RssAnon: %ld kB", &anon_kb) == 1) continue;
+    }
+    std::fclose(f);
+    if (rss_kb >= 0) m.rss_bytes = static_cast<int64_t>(rss_kb) * 1024;
+    if (anon_kb >= 0) m.rss_anon_bytes = static_cast<int64_t>(anon_kb) * 1024;
+#endif
+    return m;
 }
 
 void prime_ctype_narrow_cache() {

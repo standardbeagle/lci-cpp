@@ -1300,17 +1300,21 @@ int MasterIndex::file_count() const {
 }
 
 size_t MasterIndex::index_size_bytes() const {
-    size_t total = 0;
+    return memory_breakdown().total();
+}
+
+IndexMemoryBreakdown MasterIndex::memory_breakdown() const {
+    IndexMemoryBreakdown m;
 
     // Postings: interned token strings + 8 B per (file, offset) posting +
     // 4 B per reverse-key id (the actual storage shapes; see the Snapshot
     // comment in reference_tracker.h).
     const auto pstats = postings_index_.memory_stats();
-    total += pstats.token_string_bytes;
-    total += pstats.posting_entries * 8;
-    total += pstats.reverse_key_entries * 4;
+    m.postings_bytes = pstats.token_string_bytes +
+                       pstats.posting_entries * 8 +
+                       pstats.reverse_key_entries * 4;
 
-    // Reference tracker: stored refs + interned name pool + symbols.
+    // Reference tracker: stored refs + interned name pool, and symbols.
     {
         auto snap = ref_tracker_.pin();
         size_t ref_count = 0;
@@ -1318,19 +1322,20 @@ size_t MasterIndex::index_size_bytes() const {
             (void)fid;
             ref_count += vec.size();
         }
-        total += ref_count * sizeof(StoredRef);
-        for (const auto& name : snap->ref_names) total += name.size();
-        total += static_cast<size_t>(snap->symbols.size()) *
-                 sizeof(EnhancedSymbol);
+        m.references_bytes = ref_count * sizeof(StoredRef);
+        for (const auto& name : snap->ref_names) m.references_bytes += name.size();
+        m.symbols_bytes = static_cast<size_t>(snap->symbols.size()) *
+                          sizeof(EnhancedSymbol);
     }
 
     // Per-file trigram blooms (the bulk prefilter).
-    total += trigram_index_.bloom_bytes();
+    m.trigram_bloom_bytes = trigram_index_.bloom_bytes();
 
     // Content store (mmap-retained content reports its mapped size).
-    total += static_cast<size_t>(file_content_store_->get_memory_usage());
+    m.content_store_bytes =
+        static_cast<size_t>(file_content_store_->get_memory_usage());
 
-    return total;
+    return m;
 }
 
 bool MasterIndex::is_indexing() const {

@@ -67,6 +67,21 @@ struct MasterIndexStats {
     int64_t total_files_to_process{};
 };
 
+/// Estimated bytes per index component -- a content census, not container
+/// overhead (same convention as `lci debug memprofile`).
+struct IndexMemoryBreakdown {
+    size_t postings_bytes{};       // interned tokens + postings + reverse keys
+    size_t references_bytes{};     // stored refs + interned ref-name pool
+    size_t symbols_bytes{};        // EnhancedSymbol table
+    size_t trigram_bloom_bytes{};  // per-file trigram blooms
+    size_t content_store_bytes{};  // file contents (mapped size when mmapped)
+
+    size_t total() const {
+        return postings_bytes + references_bytes + symbols_bytes +
+               trigram_bloom_bytes + content_store_bytes;
+    }
+};
+
 /// Owns all sub-indexes and orchestrates indexing.
 ///
 /// The MasterIndex is the top-level coordinator that:
@@ -235,8 +250,9 @@ class MasterIndex {
     /// store (mmap-retained content counts at its mapped size). A content
     /// census, not container overhead — same convention as
     /// `lci debug memprofile`. Replaces the /stats field that was
-    /// hardcoded to 0.
+    /// hardcoded to 0. The sum of memory_breakdown().
     size_t index_size_bytes() const;
+    IndexMemoryBreakdown memory_breakdown() const;
     bool is_indexing() const;
 
     /// Phase of the indexing pipeline as observed by external monitors
