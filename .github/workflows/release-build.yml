@@ -108,6 +108,33 @@ jobs:
           cpack -G DEB
           cpack -G RPM
 
+      # The binary users get: out of the tarball, not out of the build tree. The bad
+      # line makes the JSON parser throw, so the answer to the request after it shows
+      # that an exception is caught in this linkage.
+      - name: The packaged binary is stripped, starts and handles an exception
+        run: |
+          unpacked="$(mktemp -d)"
+          tar -xzf build/release/lci-*-Linux.tar.gz -C "$unpacked"
+          bin="$(find "$unpacked" -type f -name lci)"
+          "$bin" --version
+          if readelf -S "$bin" | grep -F '.symtab'; then
+            echo "::error::The packaged binary still has its symbol table."
+            exit 1
+          fi
+          if readelf -d "$bin" | grep -E 'libstdc\+\+|libgcc_s|tcmalloc'; then
+            echo "::error::The packaged binary links a library that the release links statically."
+            exit 1
+          fi
+          project="$(mktemp -d)"
+          cd "$project"
+          git init -q
+          printf '%s\n' '{not json' \
+            '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"release","version":"0"}}}' |
+            timeout 60 "$bin" mcp >stdout 2>stderr
+          cat stderr
+          grep -F 'dropping unparseable input line' stderr
+          grep -F '"serverInfo"' stdout
+
       - name: Upload artifacts
         uses: actions/upload-artifact@v4
         with:
