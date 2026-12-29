@@ -13,6 +13,7 @@
 
 #include <absl/container/flat_hash_map.h>
 #include <absl/container/flat_hash_set.h>
+#include <absl/container/inlined_vector.h>
 #include <nlohmann/json-schema.hpp>
 #include <rapidfuzz/distance/Levenshtein.hpp>
 #include <re2/re2.h>
@@ -223,8 +224,8 @@ void attach_call_hierarchy(nlohmann::json& ctx, const EnhancedSymbol& sym,
     levels.lines_with_name(ctx, sym);
 
     // Recursive call tree to `max_depth` levels. Cycle detection via visited
-    // set keyed on SymbolID. Callees are chased by NAME and the first symbol
-    // of a name stands for it.
+    // set keyed on SymbolID. A node's children are what its own calls resolve
+    // to; a call that resolves to nothing is a leaf under its name.
     std::function<nlohmann::json(const EnhancedSymbol*, int,
                                  absl::flat_hash_set<uint64_t>&)>
         build_tree;
@@ -239,22 +240,34 @@ void attach_call_hierarchy(nlohmann::json& ctx, const EnhancedSymbol& sym,
             t["children"] = std::move(kids);
             return t;
         }
-        for (const auto& cn : snap.get_callee_names(node->id)) {
-            auto sub_matches = snap.find_symbols_by_name(cn);
-            if (sub_matches.empty()) {
+        const auto calls = snap.get_symbol_references(node->id, "outgoing");
+        for (const auto& callee : snap.get_callee_names(node->id)) {
+            absl::InlinedVector<SymbolID, 1> targets;
+            for (const auto& call : calls) {
+                if (call.type == ReferenceType::Call &&
+                    call.target_symbol != 0 &&
+                    call.referenced_name == callee &&
+                    std::find(targets.begin(), targets.end(),
+                              call.target_symbol) == targets.end()) {
+                    targets.push_back(call.target_symbol);
+                }
+            }
+            if (targets.empty()) {
                 kids.push_back(
-                    {{"root", cn}, {"children", nlohmann::json::array()}});
+                    {{"root", callee}, {"children", nlohmann::json::array()}});
                 continue;
             }
-            const auto& child = sub_matches.front();
-            if (child == nullptr) continue;
-            if (!visited.insert(static_cast<uint64_t>(child->id)).second) {
-                kids.push_back({{"root", cn},
-                                {"children", nlohmann::json::array()},
-                                {"cycle", true}});
-                continue;
+            for (const SymbolID target : targets) {
+                const auto child = snap.get_enhanced_symbol(target);
+                if (child == nullptr) continue;
+                if (!visited.insert(static_cast<uint64_t>(target)).second) {
+                    kids.push_back({{"root", callee},
+                                    {"children", nlohmann::json::array()},
+                                    {"cycle", true}});
+                    continue;
+                }
+                kids.push_back(build_tree(child.get(), depth - 1, visited));
             }
-            kids.push_back(build_tree(child.get(), depth - 1, visited));
         }
         t["children"] = std::move(kids);
         return t;

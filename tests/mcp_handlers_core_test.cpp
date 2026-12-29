@@ -3685,6 +3685,37 @@ mod tests {
     std::filesystem::remove_all(dir, ec);
 }
 
+// The call tree follows the call that was resolved, not the first symbol that
+// has the callee's name.
+TEST(GetContextCallTreeTest, FollowsTheResolvedCallee) {
+    auto dir = lci::test::unique_temp_dir("lci_calltree_");
+    std::filesystem::create_directories(dir / "a");
+    std::filesystem::create_directories(dir / "b");
+    std::ofstream(dir / "a" / "a.go")
+        << "package a\n\nfunc leafA() {}\n\nfunc helper() { leafA() }\n";
+    std::ofstream(dir / "b" / "b.go")
+        << "package b\n\nfunc leafB() {}\n\nfunc helper() { leafB() }\n\n"
+           "func rootB() { helper() }\n";
+    Config config;
+    config.project.root = dir.string();
+    MasterIndex indexer(config);
+    indexer.index_directory(dir.string());
+
+    auto result = handle_get_context({{"name", "rootB"},
+                                      {"include_call_hierarchy", true},
+                                      {"max_depth", 2}},
+                                     indexer);
+    ASSERT_FALSE(result.is_error) << result.text;
+    auto json = nlohmann::json::parse(result.text);
+    const auto& helper = json["contexts"][0]["call_tree"]["children"][0];
+    ASSERT_EQ(helper["root"], "helper") << result.text;
+    ASSERT_EQ(helper["children"].size(), 1u) << result.text;
+    EXPECT_EQ(helper["children"][0]["root"], "leafB") << result.text;
+
+    std::error_code ec;
+    std::filesystem::remove_all(dir, ec);
+}
+
 }  // namespace
 }  // namespace mcp
 }  // namespace lci
