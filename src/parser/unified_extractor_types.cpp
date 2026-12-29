@@ -67,18 +67,10 @@ void UnifiedExtractor::process_go_type_relationships(
 
                 // Interface embedding: type_identifier children
                 if (mt == "type_identifier") {
-                    Reference ref;
-                    ref.id = ref_id_++;
-                    ref.file_id = file_id_;
-                    TSPoint sp = ts_node_start_point(member);
-                    ref.line = static_cast<int>(sp.row) + 1;
-                    ref.column = static_cast<int>(sp.column) + 1;
-                    ref.type = (underlying_type == "interface_type")
-                                   ? ReferenceType::Extends
-                                   : ReferenceType::Extends;
-                    ref.strength = RefStrength::Tight;
+                    Reference ref = create_reference(
+                        member, ReferenceType::Extends,
+                        RefStrength::Tight);
                     ref.type_position = true;
-                    ref.referenced_name = std::string(node_text(member));
                     references_.push_back(std::move(ref));
                 }
 
@@ -107,17 +99,10 @@ void UnifiedExtractor::process_go_type_relationships(
                             }
                         }
                         if (!has_field_name && has_embed) {
-                            Reference ref;
-                            ref.id = ref_id_++;
-                            ref.file_id = file_id_;
-                            TSPoint sp = ts_node_start_point(embed_type);
-                            ref.line = static_cast<int>(sp.row) + 1;
-                            ref.column = static_cast<int>(sp.column) + 1;
-                            ref.type = ReferenceType::Extends;
-                            ref.strength = RefStrength::Tight;
+                            Reference ref = create_reference(
+                                embed_type, ReferenceType::Extends,
+                                RefStrength::Tight);
                             ref.type_position = true;
-                            ref.referenced_name =
-                                std::string(node_text(embed_type));
                             references_.push_back(std::move(ref));
                         }
                     }
@@ -140,14 +125,7 @@ void UnifiedExtractor::process_php_type_relationships(
 
     auto emit = [&](TSNode name_node, ReferenceType rt) {
         if (ts_node_is_null(name_node)) return;
-        Reference ref;
-        ref.id = ref_id_++;
-        ref.file_id = file_id_;
-        TSPoint sp = ts_node_start_point(name_node);
-        ref.line = static_cast<int>(sp.row) + 1;
-        ref.column = static_cast<int>(sp.column) + 1;
-        ref.type = rt;
-        ref.strength = RefStrength::Tight;
+        Reference ref = create_reference(name_node, rt, RefStrength::Tight);
         // Bare last segment of a namespaced name (App\Helper -> Helper).
         std::string_view nm = node_text(name_node);
         if (auto bs = nm.rfind('\\'); bs != std::string_view::npos)
@@ -216,16 +194,8 @@ void UnifiedExtractor::process_js_type_relationships(
                 TSNode hchild = ts_node_child(child, j);
                 std::string_view ht = get_node_type(hchild);
                 if (ht == "identifier" || ht == "member_expression") {
-                    Reference ref;
-                    ref.id = ref_id_++;
-                    ref.file_id = file_id_;
-                    TSPoint sp = ts_node_start_point(hchild);
-                    ref.line = static_cast<int>(sp.row) + 1;
-                    ref.column = static_cast<int>(sp.column) + 1;
-                    ref.type = ReferenceType::Extends;
-                    ref.strength = RefStrength::Tight;
-                    ref.referenced_name = std::string(node_text(hchild));
-                    references_.push_back(std::move(ref));
+                    references_.push_back(create_reference(
+                        hchild, ReferenceType::Extends, RefStrength::Tight));
                     continue;
                 }
                 if (ht == "extends_clause" || ht == "implements_clause") {
@@ -239,17 +209,8 @@ void UnifiedExtractor::process_js_type_relationships(
                         std::string_view tt = get_node_type(type_node);
                         if (tt == "identifier" || tt == "type_identifier" ||
                             tt == "member_expression") {
-                            Reference ref;
-                            ref.id = ref_id_++;
-                            ref.file_id = file_id_;
-                            TSPoint sp = ts_node_start_point(type_node);
-                            ref.line = static_cast<int>(sp.row) + 1;
-                            ref.column = static_cast<int>(sp.column) + 1;
-                            ref.type = rt;
-                            ref.strength = RefStrength::Tight;
-                            ref.referenced_name =
-                                std::string(node_text(type_node));
-                            references_.push_back(std::move(ref));
+                            references_.push_back(create_reference(
+                                type_node, rt, RefStrength::Tight));
                         }
                     }
                 }
@@ -259,16 +220,8 @@ void UnifiedExtractor::process_js_type_relationships(
         if (ct == "identifier" && i > 0) {
             TSNode prev = ts_node_child(node, i - 1);
             if (!ts_node_is_null(prev) && get_node_type(prev) == "extends") {
-                Reference ref;
-                ref.id = ref_id_++;
-                ref.file_id = file_id_;
-                TSPoint sp = ts_node_start_point(child);
-                ref.line = static_cast<int>(sp.row) + 1;
-                ref.column = static_cast<int>(sp.column) + 1;
-                ref.type = ReferenceType::Extends;
-                ref.strength = RefStrength::Tight;
-                ref.referenced_name = std::string(node_text(child));
-                references_.push_back(std::move(ref));
+                references_.push_back(create_reference(
+                    child, ReferenceType::Extends, RefStrength::Tight));
             }
         }
     }
@@ -293,16 +246,8 @@ void UnifiedExtractor::process_python_type_relationships(
         TSNode child = ts_node_child(superclasses, i);
         std::string_view ct = get_node_type(child);
         if (ct == "identifier" || ct == "attribute") {
-            Reference ref;
-            ref.id = ref_id_++;
-            ref.file_id = file_id_;
-            TSPoint sp = ts_node_start_point(child);
-            ref.line = static_cast<int>(sp.row) + 1;
-            ref.column = static_cast<int>(sp.column) + 1;
-            ref.type = ReferenceType::Extends;
-            ref.strength = RefStrength::Tight;
-            ref.referenced_name = std::string(node_text(child));
-            references_.push_back(std::move(ref));
+            references_.push_back(create_reference(
+                child, ReferenceType::Extends, RefStrength::Tight));
         }
     }
 }
