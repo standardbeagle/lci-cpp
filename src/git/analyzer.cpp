@@ -8,6 +8,7 @@
 #include <chrono>
 #include <cstdio>
 #include <filesystem>
+#include <iterator>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -689,21 +690,28 @@ void Analyzer::check_naming(const std::vector<SymbolInfo>& new_symbols,
     }
     if (changed.empty()) return;
 
-    NameCheck check(index_);
-    for (const auto* ns : changed) {
-        if (params.has_focus("naming")) {
-            if (auto finding = check.of_case(*ns)) {
-                out.push_back(std::move(*finding));
+    // The names and the dictionary of one generation: ids of another one name
+    // other elements.
+    auto found = index_.read_one_generation([&] {
+        std::vector<NamingFinding> findings;
+        NameCheck check(index_);
+        for (const auto* ns : changed) {
+            if (params.has_focus("naming")) {
+                if (auto finding = check.of_case(*ns)) {
+                    findings.push_back(std::move(*finding));
+                }
+            }
+            if (!params.has_focus("words")) continue;
+            for (auto& finding : check.of_words(*ns)) {
+                findings.push_back(std::move(finding));
+            }
+            if (auto finding = check.of_search(*ns)) {
+                findings.push_back(std::move(*finding));
             }
         }
-        if (!params.has_focus("words")) continue;
-        for (auto& finding : check.of_words(*ns)) {
-            out.push_back(std::move(finding));
-        }
-        if (auto finding = check.of_search(*ns)) {
-            out.push_back(std::move(*finding));
-        }
-    }
+        return findings;
+    });
+    std::move(found.begin(), found.end(), std::back_inserter(out));
     if (params.has_focus("naming")) {
         // Corpus-relative signals come from the report-side NamingAnalyzer
         // (synonym splits, ambiguous names, vague names, vocabulary outliers),
