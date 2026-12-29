@@ -844,6 +844,47 @@ TEST_F(AnswerCompletenessTest, ACallReachesThePrototypeWithoutADefinition) {
     EXPECT_EQ(callees("Use"), (Names{"lib.cc:Find"}));
 }
 
+// `friend` declares a function outside of the class that it stands in.
+TEST_F(AnswerCompletenessTest, AFriendIsNoMemberOfItsClass) {
+    write("box.h",
+          "namespace ns {\nstruct Box {\n  friend void Helper(const Box&);\n"
+          "};\n}\n");
+    write("box.cc", "void ns::Helper(const Box& box) {}\n");
+    write("main.cc",
+          "void Use(const ns::Box& box) { Helper(box); }\n"
+          "void Typed() { Box box; box.Helper(); }\n");
+    index();
+    EXPECT_EQ(callees("Use"), (Names{"box.cc:ns::Helper"}));
+    EXPECT_EQ(callees("Typed"), Names{});
+    const auto snap = index_->ref_tracker().pin();
+    for (const auto& helper : snap->find_symbols_by_name("Helper")) {
+        EXPECT_NE(helper->receiver_type, "Box");
+    }
+}
+
+TEST_F(AnswerCompletenessTest, EachPrototypeOfAStatementHasItsParameters) {
+    write("both.h", "struct Both {\n  void One(int), Two(int, int);\n};\n");
+    write("both.cc",
+          "void Both::One(int a) {}\nvoid Both::Two(int a, int b) {}\n"
+          "void Use() { Both both; both.Two(1, 2); }\n");
+    index();
+    EXPECT_EQ(callees("Use"), (Names{"both.cc:Both::Two"}));
+    const auto snap = index_->ref_tracker().pin();
+    const auto two = snap->find_symbols_by_name("Two");
+    ASSERT_EQ(two.size(), 2u);
+    EXPECT_EQ(two[1]->parameter_count, 2);
+}
+
+TEST_F(AnswerCompletenessTest, AClassDoesNotExtendAFunction) {
+    write("base.ts", "declare function Base(): void;\n");
+    write("child.ts", "class Child extends Base {}\n");
+    index();
+    const auto snap = index_->ref_tracker().pin();
+    const auto base = snap->find_symbols_by_name("Base");
+    ASSERT_EQ(base.size(), 1u);
+    EXPECT_TRUE(snap->get_symbol_references(base[0]->id, "incoming").empty());
+}
+
 // A name means its code first, then the places that only declare it.
 TEST_F(AnswerCompletenessTest, TheDefinitionStandsBeforeItsPrototype) {
     write("a.h",
