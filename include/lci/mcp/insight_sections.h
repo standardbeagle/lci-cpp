@@ -29,6 +29,7 @@ namespace lci {
 
 class MasterIndex;
 class PathAttrRegistry;
+class SideEffectAnalyzer;
 
 class GraphPropagator;
 
@@ -135,6 +136,12 @@ void emit_summary(std::ostringstream& out,
 void emit_entry_points(std::ostringstream& out, const EntryPointsList* ep,
                        std::string_view project_root);
 void emit_dependencies(std::ostringstream& out, const ImportDeps& deps);
+/// == DYNAMIC ==: dynamic-dispatch share, dynamic hubs, symbols reached only
+/// dynamically, and reflection/eval escapes (from `analyzer` when non-null).
+void emit_dynamic(std::ostringstream& out, MasterIndex& indexer,
+                  const std::vector<FileSymbolData>& files_data,
+                  const std::string& project_root,
+                  SideEffectAnalyzer* analyzer);
 void emit_next_steps(std::ostringstream& out);
 void emit_object_ids_hint(std::ostringstream& out);
 std::string finalize_lcf(std::ostringstream& out);

@@ -11,22 +11,26 @@ description: "Use when: touching the code_insight MCP tool or any src/analysis a
 
 | Surface | Entry point | Notes |
 |---|---|---|
-| MCP tool `code_insight` (schema + description) | `src/mcp/handlers_analysis.cpp:2317` | Registered by `register_analysis_handlers` (`:2242`), called from `src/mcp/runtime.cpp:97`. Params: mode, attributes, analysis, min_lines, threshold, target, flow, max_results, scope, base_ref, target_ref, time_window, file_pattern. |
-| Handler dispatch | `src/mcp/handlers_analysis.cpp:321` `handle_code_insight` | mode default `overview` (`:328`); branches statistics `:444`, structure `:470`, unified `:509`, git_analyze/git_hotspots `:689`, detailed `:844`. |
-| `analysis=` sub-modes | `src/mcp/handlers_analysis.cpp:852` | modules, layers, features, terms, errors, resources, clones, deadcode, security, impact, annotate. |
-| `attributes=` scope | `src/mcp/handlers_analysis.cpp:171` | `shipping` (default: every attribute activating the Analysis gate), `all`, one name, or a list. Gate model: `include/lci/path_classifier.h:8-30`. |
+| MCP tool `code_insight` (schema + description) | `src/mcp/handlers_analysis.cpp` (`register_analysis_handlers`) | Registered by `register_analysis_handlers` in that file, called from `src/mcp/runtime.cpp`. Params: mode, attributes, analysis, min_lines, threshold, target, flow, max_results, scope, base_ref, target_ref, time_window, file_pattern. |
+| Handler dispatch | `src/mcp/handlers_analysis.cpp` `handle_code_insight` | Validates, gathers the corpus into an `InsightContext` (`insight_modes.h`), calls one builder; mode default `overview`. |
+| `analysis=` sub-modes | `handle_code_insight`, builders in `src/mcp/insight_detailed.cpp` and `insight_modes.cpp` | modules, layers, features, terms, errors, resources, clones, deadcode, security, impact, annotate. |
+| `attributes=` scope | `src/mcp/insight_model.cpp` `parse_attribute_scope` | `shipping` (default: every attribute activating the Analysis gate), `all`, one name, or a list. Gate model: `include/lci/path_classifier.h:8-30`. |
 | `.lci.kdl` `insight { error_report; entry_points }` | `src/config/config.cpp:335` `apply_insight` | Struct `InsightConfig` at `include/lci/config.h:154`. |
 | Env `LCI_ERROR_REPORT` | `src/config/config.cpp:865` | off/capture/on; beats the file. |
-| Error-report capture on `lci mcp` exit | `src/cli/mcp.cpp:237`, `write_error_report_capture` at `src/mcp/handlers_analysis.cpp:2380` | Writes `$XDG_STATE_HOME/lci/error-reports/<root-slug>.txt` when `error_report=capture`. |
+| Error-report capture on `lci mcp` exit | `src/cli/mcp.cpp:237`, `write_error_report_capture` at `src/mcp/handlers_analysis.cpp` | Writes `$XDG_STATE_HOME/lci/error-reports/<root-slug>.txt` when `error_report=capture`. |
 | Framework entry registry | `share/lci/framework-entry-signatures.json` | Read by `src/analysis/entry_signatures.cpp`; matched via go.mod / composer.json / package.json identity. |
 | Finding suppressions in source | `include/lci/analysis/finding_suppressions.h` | `lci-disable-next-line <rule>`, `lci-disable-line`, `lci-disable ... lci-enable`. |
 | `info code_insight` | `tests/integration/goldens/mcp/info/basic.json` | Help derived from the registered ToolDefinition. |
 
 ## Code map
 
-Entry (MCP) -> core analyzers -> index snapshots. Everything reads `MasterIndex` RCU snapshots; the engine caches results, so the tool keeps the exclusive lock (comment at `handlers_analysis.cpp:2372`).
+Entry (MCP) -> core analyzers -> index snapshots. Everything reads `MasterIndex` RCU snapshots; the engine caches results, so the tool keeps the exclusive lock (comment at its registration in `handlers_analysis.cpp`).
 
-- `src/mcp/handlers_analysis.cpp` (2400 lines) — `handle_code_insight`, `GatheredCorpus` (attribute-scoped file gathering, `:119`), `SameNameCallGrouping` (dynamic/unresolved call split, `:52`), the clones/impact/security/annotate/deadcode/errors branches inline, `register_analysis_handlers`, `write_error_report_capture`.
+- `src/mcp/handlers_analysis.cpp` — `handle_code_insight` (validation, corpus, dispatch), `register_analysis_handlers`, `write_error_report_capture`.
+- `src/mcp/insight_modes.cpp` + `include/lci/mcp/insight_modes.h` — overview, unified, statistics, structure, git modes (with the RISK MATRIX), modules/layers/features/terms; `tally_purity`.
+- `src/mcp/insight_detailed.cpp` — clones, impact, security, annotate, deadcode, errors/resources.
+- `src/mcp/insight_dynamic.cpp` — `emit_dynamic` (== DYNAMIC ==) and `SameNameCallGrouping` (dynamic/unresolved call split).
+- `src/mcp/insight_model.cpp` — attribute scope, path-ordered corpus, census, entry-point ranking, shared with the JSON routes.
 - `src/mcp/insight_sections.cpp` + `include/lci/mcp/insight_sections.h` — LCF emitters: `emit_lcf_header`, `emit_repository_map`, `emit_health`, `emit_modules`, `emit_statistics`, `emit_git_changes`, `emit_git_hotspots`, `emit_error_handling`, `emit_resource_management`, `emit_vocabulary`, `emit_summary`, `emit_entry_points`, `emit_next_steps`, `finalize_lcf`.
 - `src/mcp/insight_graph.cpp` — `compute_graph_signals` (one `analysis::CallGraph` build yields load-bearing reach, cycles, clusters; header `:71-80`), `emit_load_bearing`, `emit_cycles`, `emit_layer_violations`, `emit_clusters`, `compute_import_dependencies` + `emit_dependencies` (import graph, Tarjan import cycles `:611`), `is_middleware_chain_call`.
 - `src/analysis/codebase_intelligence.cpp` + `include/lci/analysis/codebase_intelligence.h` — `CodebaseIntelligenceEngine` (`analyze`, `build_overview`, `build_detailed`, `build_statistics`, `build_unified`, `build_structure`, `build_entry_points`, `is_valid_mode`, `calculate_importance_score`). Types in `include/lci/analysis/codebase_intelligence_types.h` (`HealthDashboard`, `ModuleAnalysis`, `LayerAnalysis`, `FeatureAnalysis`, `EntryPointsList`, `ErrorHandlingSummary`, `ResourceSummary`, `StatisticsReport`, `StructureAnalysis`).
