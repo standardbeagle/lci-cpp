@@ -19,6 +19,7 @@ index's consistency under a file watcher and concurrent queries is a hand-writte
 | `statewalk/freshness-unwatched.kdl` | what the index says about a file, against the disk, with watch mode off: the stale states a person sees |
 | `statewalk/freshness-watched.kdl` | the same with watch mode on, where the index must follow the disk |
 | `statewalk/worktree-lifecycle.kdl` | two worktrees of one repository in one server process: added, edited, checked out, removed, stopped and killed |
+| `statewalk/*.md` | the state page of each model above: its states and moves as a diagram, written by `state_pages.py` |
 | `races/failed-build-race.kdl` | a failing build that a /reindex replaces; checked only, not driven; its variant in `unprotected/` must break |
 | `races/half-written-index-race.kdl` | a build that breaks off while it writes, against a query; checked only, not driven; its variant in `unprotected/` must break |
 | `races/late-engine-race.kdl` | an owner that publishes another engine while a /reindex ends; checked only, not driven; its variant in `unprotected/` must break |
@@ -32,6 +33,7 @@ index's consistency under a file watcher and concurrent queries is a hand-writte
 | `tla/MC.tla`, `tla/*.cfg` | the finite instance TLC checks, one configuration per question |
 | `tla/tlc.sh` | runs TLC on one configuration in a container |
 | `driver/lci_driver.py` | the statewalk driver: JSON lines on stdin/stdout, bindings for every model |
+| `state_pages.py` | writes the state pages; `--check` fails when one is missing or behind its model |
 | `repro/*.py` | reproductions of every finding (see Findings) against a real server |
 | `expected.tsv` | known results, one line per open finding; anything not listed must pass |
 | `run.sh`, `summarize.py` | the whole tier; `cmake --build build/release --target models` runs it too |
@@ -40,11 +42,14 @@ index's consistency under a file watcher and concurrent queries is a hand-writte
 
 Under [testwalk](https://github.com/standardbeagle/testwalk) (0.2.x), `testwalk.kdl` at the root runs these
 with the tests: `tman test` (or `testwalk`) builds the release preset and runs ctest likely failures first,
-then the `models` tier (statewalk check and tlc on each model, and TLC on every `tla/*.cfg` through `MC.tla`
-or, for the watch path's three, `WatchShutdown.tla`,
-the pre-fix ones `--expect-violation`), then the `scenarios` tier, which is `run.sh --only run` below.
-`testwalk --tier models` needs no build. `testwalk fast` runs only the checks a change reaches, in seconds,
-and `testwalk hook install` makes that a pre-commit check.
+then the `models` tier (statewalk check on each model), the `state-pages` tier (`state_pages.py --check`),
+then the `scenarios` tier, which is `run.sh --only run` below. The `tlc` tier is left out of a plain run;
+`testwalk --tier tlc` runs it, and so does the merge: statewalk tlc on each model in `statewalk/`, and TLC on every `tla/*.cfg`
+through `MC.tla` or, for the watch path's three, `WatchShutdown.tla`, the pre-fix ones `--expect-violation`.
+`testwalk --tier models,state-pages,tlc` needs no build. `testwalk fast` runs only the checks a change reaches
+(TLC too, for a changed model or TLA+ module), and `testwalk hook install` makes that a pre-commit check.
+
+After a change to a model in `statewalk/`, run `models/state_pages.py` and commit the page with it.
 
 By hand:
 
