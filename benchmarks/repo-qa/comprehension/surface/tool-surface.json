@@ -731,11 +731,11 @@
             "type": "string"
           },
           "pattern": {
-            "description": "Search pattern",
+            "description": "Search pattern. For several, use `patterns`",
             "type": "string"
           },
           "patterns": {
-            "description": "Multiple patterns",
+            "description": "Several patterns in one call, comma-separated, e.g. 'parseConfig,loadConfig,ConfigError'. Use instead of one call per pattern. Replaces `pattern`; each hit says which one it matched and they share `max` evenly. A pattern that contains a comma goes in `pattern`",
             "type": "string"
           },
           "semantic": {
@@ -747,9 +747,6 @@
             "type": "string"
           }
         },
-        "required": [
-          "pattern"
-        ],
         "type": "object"
       },
       "name": "search",

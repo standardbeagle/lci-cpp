@@ -15,6 +15,7 @@
 #include <filesystem>
 #include <fstream>
 #include <limits>
+#include <memory>
 #include <random>
 #include <string>
 #include <string_view>
@@ -1289,6 +1290,71 @@ TEST(SearchEngineRanking, DuplicatePatternsDoNotCreateCoverageBoost) {
     ASSERT_EQ(1u, single.size());
     ASSERT_EQ(1u, duplicate.size());
     EXPECT_DOUBLE_EQ(single[0].score, duplicate[0].score);
+}
+
+// Counts the rows that each pattern matched, for a `patterns` query over one
+// file where `common` is on 30 lines ahead of the rarer words.
+class SearchEngineSharedMax : public ::testing::Test {
+  protected:
+    void SetUp() override {
+        std::string source;
+        for (int i = 0; i < 30; ++i) {
+            source += "function common() {}\n";
+        }
+        source +=
+            "// xrarex\n"
+            "// xsecondx\n"
+            "// xsecondx\n";
+        dir_.write_file("shared.ts", source);
+        Config cfg = make_default_config();
+        cfg.project.root = dir_.path().string();
+        index_ = std::make_unique<MasterIndex>(cfg);
+        ASSERT_TRUE(index_->index_directory(dir_.path().string()));
+    }
+
+    std::vector<SearchResult> search(const std::vector<std::string>& patterns,
+                                     int max) {
+        SearchOptions opts;
+        opts.max_results = max;
+        return SearchEngine(*index_).search(patterns, opts, &stats_);
+    }
+
+    static int rows_of(const std::vector<SearchResult>& rows,
+                       const std::string& pattern) {
+        return static_cast<int>(std::count_if(
+            rows.begin(), rows.end(), [&](const SearchResult& row) {
+                return std::find(row.match_texts.begin(),
+                                 row.match_texts.end(),
+                                 pattern) != row.match_texts.end();
+            }));
+    }
+
+    TempDir dir_;
+    std::unique_ptr<MasterIndex> index_;
+    SearchStats stats_;
+};
+
+TEST_F(SearchEngineSharedMax, CommonPatternLeavesRoomAndTakesUnusedPlaces) {
+    const auto rows = search({"common", "rare", "second"}, 9);
+    ASSERT_EQ(9u, rows.size());
+    EXPECT_EQ(1, rows_of(rows, "rare"));
+    EXPECT_EQ(2, rows_of(rows, "second"));
+    EXPECT_EQ(6, rows_of(rows, "common")) << "unused places go to the others";
+    EXPECT_EQ(33, stats_.total_found);
+    EXPECT_TRUE(std::is_sorted(rows.begin(), rows.end(),
+                               [](const auto& a, const auto& b) {
+                                   return a.score > b.score;
+                               }))
+        << "the rows shown stay in rank order";
+}
+
+TEST_F(SearchEngineSharedMax, RowOfTwoPatternsCountsForBoth) {
+    // The first row of `second` is also one of `xsecond`, so the second place
+    // is for `rare`, which has none yet.
+    const auto rows = search({"second", "xsecond", "rare"}, 2);
+    ASSERT_EQ(2u, rows.size());
+    EXPECT_EQ(1, rows_of(rows, "rare"));
+    EXPECT_EQ(1, rows_of(rows, "second"));
 }
 
 TEST(SearchEngineRanking, EvictedContentKeepsIdentifierCoverageRanking) {
