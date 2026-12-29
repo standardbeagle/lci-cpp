@@ -1,4 +1,5 @@
 #include <lci/server/client.h>
+#include <lci/core/poll.h>
 #include <lci/core/portable.h>
 
 #include <algorithm>
@@ -7,8 +8,6 @@
 #include <optional>
 
 #include <httplib.h>
-
-#include <thread>
 
 namespace lci {
 
@@ -323,16 +322,19 @@ bool Client::wait_for_ready(std::chrono::milliseconds timeout,
     int last_scanned = -1;
     int last_percent = -1;
 
-    while (true) {
+    bool ready = false;
+    bool failed = false;
+    // Over when the index is ready or has failed, or has stalled.
+    const auto over = [&] {
         std::string err;
         auto status = get_status(err);
         if (status) {
-            if (status->ready) return true;
+            if (status->ready) return ready = true;
             if (!status->error.empty()) {
                 // The build is over and there is no index: waiting for
                 // progress would only turn the reason into "stalled".
                 error = status->error;
-                return false;
+                return failed = true;
             }
             // file_count/progress only move once the index is ready; the
             // in-flight signal is files_scanned/percent_complete from the
@@ -349,11 +351,13 @@ bool Client::wait_for_ready(std::chrono::milliseconds timeout,
                 last_advance = std::chrono::steady_clock::now();
             }
         }
-        if (std::chrono::steady_clock::now() - last_advance > timeout) {
-            break;
-        }
-        std::this_thread::sleep_for(std::chrono::milliseconds{100});
-    }
+        return std::chrono::steady_clock::now() - last_advance > timeout;
+    };
+    // No wall-clock limit: `over` ends the wait on a stall.
+    poll_until(over, std::chrono::hours{24 * 365},
+               std::chrono::milliseconds{100});
+    if (ready) return true;
+    if (failed) return false;
 
     if (last_files >= 0) {
         error = "index stalled: no progress for " +

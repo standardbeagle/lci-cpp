@@ -1,6 +1,7 @@
 #include "index_host.h"
 
 #include <lci/cli/commands.h>
+#include <lci/core/poll.h>
 #include <lci/core/portable.h>
 #include <lci/core/subprocess.h>
 #include <lci/server/server.h>
@@ -291,14 +292,9 @@ std::unique_ptr<Client> ensure_server_running(const Config& cfg,
             // unreachable, holding the start lock — and the root is dead to
             // new servers until its idle reaper fires (observed as a
             // ~30-minute outage window).
-            bool gone = false;
-            for (int i = 0; i < 20; ++i) {
-                std::this_thread::sleep_for(std::chrono::milliseconds(250));
-                if (!client->is_server_running()) {
-                    gone = true;
-                    break;
-                }
-            }
+            const bool gone = poll_until(
+                [&] { return !client->is_server_running(); },
+                std::chrono::seconds(5), std::chrono::milliseconds(250));
             if (!gone) {
                 std::fprintf(stderr,
                              "Stale server did not exit within 5s; "
@@ -346,17 +342,8 @@ std::unique_ptr<Client> ensure_server_running(const Config& cfg,
     // seconds, so a small fixed bound is right.
     constexpr auto kSpawnReadyTimeout = std::chrono::seconds(30);
     constexpr auto kSpawnPollInterval = std::chrono::milliseconds(250);
-    const auto spawn_deadline =
-        std::chrono::steady_clock::now() + kSpawnReadyTimeout;
-    bool listening = false;
-    while (std::chrono::steady_clock::now() < spawn_deadline) {
-        if (client->is_server_running()) {
-            listening = true;
-            break;
-        }
-        std::this_thread::sleep_for(kSpawnPollInterval);
-    }
-    if (!listening) {
+    if (!poll_until([&] { return client->is_server_running(); },
+                    kSpawnReadyTimeout, kSpawnPollInterval)) {
         error = "server process did not start listening within 30s";
         return nullptr;
     }
@@ -514,16 +501,13 @@ int run_server(const GlobalFlags& flags, bool daemon, bool foreground,
         // answer (corpus-independent; the index keeps building — poll /status
         // `ready` for that).
         Client client(address);
-        const auto deadline =
-            std::chrono::steady_clock::now() + std::chrono::seconds(30);
-        while (!client.is_server_running()) {
-            if (std::chrono::steady_clock::now() >= deadline) {
-                return endpoint_error(
-                    "server process did not start listening within 30s" +
-                    (log_path.empty() ? std::string()
-                                      : " (log: " + log_path + ")"));
-            }
-            std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        if (!poll_until([&] { return client.is_server_running(); },
+                        std::chrono::seconds(30),
+                        std::chrono::milliseconds(100))) {
+            return endpoint_error(
+                "server process did not start listening within 30s" +
+                (log_path.empty() ? std::string()
+                                  : " (log: " + log_path + ")"));
         }
         auto j = describe_server_endpoint(client, cfg.project.root);
         j["started"] = true;

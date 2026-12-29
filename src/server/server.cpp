@@ -18,6 +18,7 @@
 #include <malloc.h>
 #endif
 
+#include <lci/core/poll.h>
 #include <lci/core/portable.h>
 #include <lci/core/reference_tracker.h>
 #include <lci/core/text.h>
@@ -1318,7 +1319,7 @@ bool wait_for_server_exit(const ServerInstance& inst,
     using std::chrono::milliseconds;
     const auto deadline = asked + limit;
     Client client(inst.address);
-    for (;;) {
+    const auto gone = [&] {
         const auto now = Clock::now();
         const auto left =
             std::chrono::duration_cast<milliseconds>(deadline - now);
@@ -1329,7 +1330,7 @@ bool wait_for_server_exit(const ServerInstance& inst,
             // A server that was there when it was asked is up for at least the
             // time from then to this ping, however late the answer is read.
             const std::chrono::duration<double> since = now - asked;
-            if (ping->uptime_seconds < since.count()) return true;
+            return ping->uptime_seconds < since.count();
         } else if (!entry_owner_alive(inst)) {
             return true;
         }
@@ -1342,9 +1343,11 @@ bool wait_for_server_exit(const ServerInstance& inst,
             return true;
         }
 #endif
-        if (Clock::now() >= deadline) return false;
-        std::this_thread::sleep_for(milliseconds{50});
-    }
+        return false;
+    };
+    return poll_until(
+        gone, std::chrono::duration_cast<milliseconds>(deadline - Clock::now()),
+        milliseconds{50});
 }
 
 std::vector<ServerInstance> list_server_instances(
