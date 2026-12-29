@@ -2226,6 +2226,35 @@ TEST(LanguageExtractionTest, CppMacroLinesAreNoDirectives) {
     EXPECT_EQ(foo->line, 7);
 }
 
+// `shapes` has the entry of a function at its index in `complexity`.
+TEST(LanguageExtractionTest, CppShapesStayWithTheirFunctionsBesideIf) {
+    constexpr std::string_view src =
+        "#ifdef A\n"
+        "int one(int a) { return a; }\n"
+        "#else\n"
+        "int two(int a) { if (a) { if (a > 1) { return 1; } } return 0; }\n"
+        "#endif\n"
+        "void cut(\n"
+        "#ifdef A\n"
+        "    int x\n"
+        "#else\n"
+        "    long x\n"
+        "#endif\n"
+        ") { if (x) { x = 0; } }\n";
+    auto r = extract(Language::Cpp, ".cpp", src, "shapes.cpp");
+    ASSERT_NE(find_symbol(r, "cut"), nullptr);
+    ASSERT_EQ(r.shapes.size(), r.complexity.size());
+    const auto cognitive_at = [&](int line) {
+        for (std::size_t i = 0; i < r.complexity.size(); ++i) {
+            if (r.complexity[i].first.line == line) return r.shapes[i].cognitive;
+        }
+        return -1;
+    };
+    EXPECT_EQ(cognitive_at(2), 0);
+    EXPECT_EQ(cognitive_at(4), 3);
+    EXPECT_EQ(cognitive_at(6), 1);
+}
+
 TEST(LanguageExtractionTest, CSharpAttributeUnderIfDoesNotMoveTheClass) {
     constexpr std::string_view src =
         "namespace N\n"                         // 1
