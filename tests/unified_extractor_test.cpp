@@ -1490,4 +1490,143 @@ function f() { let x = new Foo(); x.bar(); helper(); }
     }
 }
 
+// Name and line of every symbol of `type` in `src`, in order.
+std::vector<std::pair<std::string, int>> symbols_of(Language lang,
+                                                    std::string_view ext,
+                                                    std::string_view src,
+                                                    SymbolType type) {
+    auto tree = parse(lang, src);
+    UnifiedExtractor ue;
+    ue.init(src, 1, ext, "a");
+    ue.extract(tree.get());
+    std::vector<std::pair<std::string, int>> out;
+    for (const Symbol& s : ue.get_results().symbols) {
+        if (s.type == type) out.emplace_back(s.name, s.line);
+    }
+    return out;
+}
+
+using NamedLines = std::vector<std::pair<std::string, int>>;
+
+TEST(UnifiedExtractorTest, PythonSelfAttributeIsAFieldWhereFirstAssigned) {
+    constexpr std::string_view src = R"(class Session:
+    limit = 10
+    if True:
+        mode = "r"
+
+    def __init__(self, other):
+        self.user = None
+        self.limit = 5
+        self.mode = "w"
+        self.host, (self.port, *self.rest) = other
+        self.first = self.second = 0
+        self.typed: int
+        self.user = other.user
+        other.foreign = 1
+        self.a.b = 2
+        self.items[0] = 3
+        self.count += 1
+
+    def open(self):
+        self.late = 1
+        self.name = "x"
+        def retry():
+            self.retries = 1
+
+    @property
+    def name(self):
+        return self.late
+
+    class Inner:
+        def set(self):
+            self.user = 1
+
+    def close(self):
+        self.closed = True
+        self.late = 2
+
+
+def patch(self):
+    self.outside = 1
+)";
+    EXPECT_EQ(symbols_of(Language::Python, ".py", src, SymbolType::Field),
+              (NamedLines{{"user", 7},
+                          {"host", 10},
+                          {"port", 10},
+                          {"rest", 10},
+                          {"first", 11},
+                          {"second", 11},
+                          {"typed", 12},
+                          {"late", 20},
+                          {"retries", 23},
+                          {"user", 31},
+                          {"closed", 34}}));
+}
+
+TEST(UnifiedExtractorTest, PythonSelfAttributeIsUsedEverywhereButThere) {
+    constexpr std::string_view src = R"(class A:
+    def __init__(self):
+        self.user = None
+        self.user = 1
+        print(self.user)
+)";
+    auto tree = parse(Language::Python, src);
+    UnifiedExtractor ue;
+    ue.init(src, 1, ".py", "a.py");
+    ue.extract(tree.get());
+    std::vector<int> lines;
+    for (const Reference& ref : ue.get_results().references) {
+        if (ref.referenced_name == "user") lines.push_back(ref.line);
+    }
+    EXPECT_EQ(lines, (std::vector<int>{4, 5}));
+}
+
+constexpr std::string_view kObjectLiteral = R"(const door = {
+  open() { return 1; },
+  close: () => 2,
+  run: function () { return 3; },
+  gen: function* () {},
+  'on-key': async (a, b) => a,
+  [computed]: () => 4,
+  ['literal']: () => 4,
+  size: 5,
+  alias: open,
+  wrapped: wrap(() => 6),
+  inner: { deep: () => 7 },
+};
+)";
+
+TEST(UnifiedExtractorTest, AFunctionInAnObjectLiteralIsAMethod) {
+    const NamedLines want = {{"open", 2},   {"close", 3},  {"run", 4},
+                             {"gen", 5},    {"on-key", 6}, {"deep", 12}};
+    EXPECT_EQ(symbols_of(Language::TypeScript, ".ts", kObjectLiteral,
+                         SymbolType::Method),
+              want);
+    EXPECT_EQ(symbols_of(Language::JavaScript, ".js", kObjectLiteral,
+                         SymbolType::Method),
+              want);
+}
+
+TEST(UnifiedExtractorTest, AFunctionInAnObjectLiteralHasItsFacts) {
+    constexpr std::string_view src = R"(const door = {
+  /** Shuts it. */
+  close: (hard, slow) => { if (hard) { return 1; } return 2; },
+};
+)";
+    auto tree = parse(Language::TypeScript, src);
+    UnifiedExtractor ue;
+    ue.init(src, 1, ".ts", "a.ts");
+    ue.extract(tree.get());
+    const auto r = ue.get_results();
+    const Symbol* close = find_symbol(r, "close");
+    ASSERT_NE(close, nullptr);
+    EXPECT_EQ(close->parameter_count, 2);
+    EXPECT_NE(find_block(r, "close"), nullptr);
+    EXPECT_EQ(find_complexity(r, close->line, close->column), 2);
+    const auto [signature, doc] =
+        ue.lookup_declaration(close->line, close->column);
+    EXPECT_EQ(signature, "close: (hard, slow) =>");
+    EXPECT_EQ(doc, "/** Shuts it. */");
+}
+
 }  // namespace lci::parser
