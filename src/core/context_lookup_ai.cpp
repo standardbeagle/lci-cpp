@@ -43,7 +43,7 @@ std::string generate_natural_language_summary(const CodeObjectContext& ctx) {
         << ctx.object_id.name << "`";
 
     if (!ctx.structure_context.file_path.empty()) {
-        out << " located in " << ctx.structure_context.file_path;
+        out << " is located in " << ctx.structure_context.file_path;
     }
     if (!ctx.direct_relationships.incoming_references.empty()) {
         out << " that is referenced by "
@@ -66,8 +66,8 @@ std::string generate_natural_language_summary(const CodeObjectContext& ctx) {
             << "-critical";
     }
     if (ctx.usage_analysis.call_frequency > 0) {
-        out << ". It is called approximately "
-            << ctx.usage_analysis.call_frequency << " times";
+        out << ". It is called from "
+            << ctx.usage_analysis.call_frequency << " places";
     }
     if (ctx.usage_analysis.test_coverage.has_tests) {
         out << " and has test coverage";
