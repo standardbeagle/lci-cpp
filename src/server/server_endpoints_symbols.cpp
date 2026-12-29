@@ -79,6 +79,16 @@ std::optional<LevelSet> levels_in(const nlohmann::json& body,
 
 // -- Endpoint: /list-symbols --------------------------------------------------
 
+void IndexServer::answer_of_one_generation(Handler handler,
+                                           const httplib::Request& req,
+                                           httplib::Response& res) {
+    res = indexer_->read_one_generation([&] {
+        httplib::Response answer = res;
+        (this->*handler)(req, answer);
+        return answer;
+    });
+}
+
 void IndexServer::handle_list_symbols(const httplib::Request& req,
                                        httplib::Response& res) {
     if (!require_ready(res)) return;
@@ -283,6 +293,7 @@ void IndexServer::handle_inspect_symbol(const httplib::Request& req,
     }
 
     std::string id_str, name_str, file_filter, type_filter, include_raw;
+    bool rows = false;
     std::string decode_error;
     if (!server_request::require_object(body, decode_error) ||
         !server_request::optional_string(body, "id", id_str, decode_error) ||
@@ -293,7 +304,6 @@ void IndexServer::handle_inspect_symbol(const httplib::Request& req,
         !server_request::optional_string(body, "type", type_filter,
                                          decode_error) ||
         !server_request::optional_string(body, "include", include_raw,
-    bool rows = false;
                                          decode_error) ||
         !server_request::optional_field(body, "rows", rows, decode_error)) {
         error_response(res, 400, decode_error);
@@ -531,6 +541,10 @@ void IndexServer::handle_show(const httplib::Request& req,
     if (levels_asked) {
         nlohmann::json j = levels_of(commit ? commit->index : *indexer_,
                                      targets, *levels_asked, max_lines, at);
+        if (j.at("symbols").empty() && j.at("not_found").empty()) {
+            error_response(res, 400, "targets is required");
+            return;
+        }
         if (commit) j["commit"] = commit->commit;
         json_response(res, j);
         return;
@@ -544,10 +558,6 @@ void IndexServer::handle_show(const httplib::Request& req,
     nlohmann::json j{{"text", std::move(shown.text)},
                      {"not_found", std::move(shown.not_found)}};
     if (commit) j["commit"] = commit->commit;
-        if (j.at("symbols").empty() && j.at("not_found").empty()) {
-            error_response(res, 400, "targets is required");
-            return;
-        }
     json_response(res, j);
 }
 

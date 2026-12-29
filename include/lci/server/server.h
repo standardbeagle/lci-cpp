@@ -570,6 +570,12 @@ class IndexServer {
     // docs/INTEGRATION.md).
     void handle_summary(const httplib::Request& req, httplib::Response& res);
     void handle_modules(const httplib::Request& req, httplib::Response& res);
+    using Handler = void (IndexServer::*)(const httplib::Request&,
+                                          httplib::Response&);
+    /// Runs a handler that reads several stores of the index so that all it
+    /// says is of one generation (MasterIndex::read_one_generation).
+    void answer_of_one_generation(Handler handler, const httplib::Request& req,
+                                  httplib::Response& res);
     void handle_list_symbols(const httplib::Request& req,
                              httplib::Response& res);
     void handle_inspect_symbol(const httplib::Request& req,

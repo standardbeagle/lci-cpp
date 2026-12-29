@@ -706,7 +706,8 @@ void register_explore_handlers(McpServer& server, MasterIndex* indexer) {
                     "list_symbols", "index not available",
                     "retry shortly; the server is still starting or indexing");
             }
-            return handle_list_symbols(p, *indexer);
+            return indexer->read_one_generation(
+                [&] { return handle_list_symbols(p, *indexer); });
         },
         // concurrent_ok proof: pins one ReferenceTracker RCU snapshot
         // (tracker.pin()), reads symbol store / file paths / content store
@@ -744,7 +745,8 @@ void register_explore_handlers(McpServer& server, MasterIndex* indexer) {
                     "inspect_symbol", "index not available",
                     "retry shortly; the server is still starting or indexing");
             }
-            return handle_inspect_symbol(p, *indexer);
+            return indexer->read_one_generation(
+                [&] { return handle_inspect_symbol(p, *indexer); });
         },
         // concurrent_ok proof: same shape as list_symbols — tracker.pin()
         // snapshot + const tracker reads (get_caller_names/get_callee_names/
@@ -789,7 +791,8 @@ void register_explore_handlers(McpServer& server, MasterIndex* indexer) {
                     "browse_file", "index not available",
                     "retry shortly; the server is still starting or indexing");
             }
-            return handle_browse_file(p, *indexer);
+            return indexer->read_one_generation(
+                [&] { return handle_browse_file(p, *indexer); });
         },
         // concurrent_ok proof: tracker.pin() snapshot + snapshot-based file
         // path / content store reads; only const statics.

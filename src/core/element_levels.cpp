@@ -200,12 +200,12 @@ void ElementLevels::scope_chain(nlohmann::json& out,
 void ElementLevels::caller_names(nlohmann::json& out,
                                  const EnhancedSymbol& sym,
                                  const char* field) const {
-    out[field] = index_.ref_tracker().get_caller_names(sym.id);
+    out[field] = snap_.get_caller_names(sym.id);
 }
 
 void ElementLevels::callee_names(nlohmann::json& out,
                                  const EnhancedSymbol& sym) const {
-    out["callees"] = index_.ref_tracker().get_callee_names(sym.id);
+    out["callees"] = snap_.get_callee_names(sym.id);
 }
 
 void ElementLevels::type_hierarchy(nlohmann::json& out,
@@ -436,7 +436,7 @@ void ElementLevels::related(nlohmann::json& out, const EnhancedSymbol& sym) {
     const auto& registry = index_.attr_registry();
     std::vector<std::string> tests;
     std::vector<std::string> types;
-    for (const SymbolID caller : index_.ref_tracker().get_caller_symbols(sym.id)) {
+    for (const SymbolID caller : snap_.get_caller_symbols(sym.id)) {
         const auto s = snap_.get_enhanced_symbol(caller);
         if (s && (s->symbol.test_scaffold ||
                   registry.name(files->attr_of(s->symbol.file_id)) == "test")) {
@@ -444,7 +444,7 @@ void ElementLevels::related(nlohmann::json& out, const EnhancedSymbol& sym) {
         }
     }
     for (const SymbolID target :
-         index_.ref_tracker().get_outgoing_target_symbols(sym.id)) {
+         snap_.get_outgoing_target_symbols(sym.id)) {
         const auto s = snap_.get_enhanced_symbol(target);
         if (s && is_type(s->symbol.type)) types.push_back(s->symbol.name);
     }

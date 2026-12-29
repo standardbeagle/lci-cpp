@@ -1683,15 +1683,15 @@ void IndexServer::register_handlers() {
               });
     svr_.Post("/list-symbols",
               [this](const httplib::Request& r, httplib::Response& s) {
-                  handle_list_symbols(r, s);
+                  answer_of_one_generation(&IndexServer::handle_list_symbols, r, s);
               });
     svr_.Post("/inspect-symbol",
               [this](const httplib::Request& r, httplib::Response& s) {
-                  handle_inspect_symbol(r, s);
+                  answer_of_one_generation(&IndexServer::handle_inspect_symbol, r, s);
               });
     svr_.Post("/browse-file",
               [this](const httplib::Request& r, httplib::Response& s) {
-                  handle_browse_file(r, s);
+                  answer_of_one_generation(&IndexServer::handle_browse_file, r, s);
               });
     svr_.Post("/show",
               [this](const httplib::Request& r, httplib::Response& s) {

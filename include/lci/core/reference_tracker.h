@@ -761,6 +761,11 @@ class ReferenceTracker {
         std::vector<SymbolID> get_symbols_by_ref_type(
             SymbolID symbol_id, bool incoming, ReferenceType ref_type) const;
         TypeRelationships get_type_relationships(SymbolID symbol_id) const;
+        std::vector<std::string> get_callee_names(SymbolID symbol_id) const;
+        std::vector<std::string> get_caller_names(SymbolID symbol_id) const;
+        std::vector<SymbolID> get_caller_symbols(SymbolID symbol_id) const;
+        std::vector<SymbolID> get_outgoing_target_symbols(
+            SymbolID symbol_id) const;
 
         // Aliasing handles retain this snapshot while referring directly to
         // its immutable symbols/maps. Results therefore remain valid even if
