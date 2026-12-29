@@ -640,7 +640,7 @@ ToolResult build_engine_detailed_report(const InsightContext& ctx,
                        "guide):\n";
                 for (size_t i = 0; i < cl; ++i) {
                     const auto& c = r.communities[i];
-                    out << "  " << c.label << ": syms=" << c.size
+                    out << "  " << c.label << ": hub=" << c.hub << " syms=" << c.size
                         << " files=" << c.files;
                     if (c.dirs.size() > 1) {
                         out << " dirs=";

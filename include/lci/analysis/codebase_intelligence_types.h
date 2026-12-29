@@ -498,6 +498,9 @@ struct TightCoupling {
 /// owns (spanning those is good structure).
 struct CommunitySummary {
     std::string label;
+    // Member with the most intra-community call edges — names the community
+    // when several share an owning directory.
+    std::string hub;
     int size{};                       // graph members
     int files{};                      // distinct files
     std::vector<std::string> dirs;    // directories touched, majority first

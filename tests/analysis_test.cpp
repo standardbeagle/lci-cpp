@@ -198,6 +198,46 @@ TEST(CouplingAnalyzer, SelfRefsAreCohesive) {
 }
 
 // ===========================================================================
+// ModuleAnalyzer - community hubs
+// ===========================================================================
+
+// Two communities owned by ONE directory print the same label; the hub (the
+// member with the most intra-community call edges) is what tells them apart.
+// Each cluster is a hub calling three members plus one member-to-member edge,
+// so its hub has intra degree 3 and every other member at most 2; a single
+// cross edge joins the clusters.
+TEST(ModuleAnalyzer, CommunitiesSharingADirectoryAreNamedByTheirHub) {
+    auto dispatch = make_sym("dispatch", SymbolType::Function, 1, 1);
+    auto parse = make_sym("parse", SymbolType::Function, 2, 1);
+    auto lex = make_sym("lex", SymbolType::Function, 3, 1);
+    auto emit = make_sym("emit", SymbolType::Function, 4, 1);
+    auto route = make_sym("route", SymbolType::Function, 5, 1);
+    auto bind = make_sym("bind", SymbolType::Function, 6, 1);
+    auto accept = make_sym("accept", SymbolType::Function, 7, 1);
+    auto close = make_sym("close", SymbolType::Function, 8, 1);
+    std::vector<FileSymbolData> files = {
+        make_file("core/engine.go", {&dispatch, &parse, &lex, &emit, &route,
+                                     &bind, &accept, &close}),
+    };
+    absl::flat_hash_map<SymbolID, std::vector<SymbolID>> edges = {
+        {1, {2, 3, 4}}, {2, {3}}, {4, {8}},  // cluster A + bridge 4 -> 8
+        {5, {6, 7, 8}}, {6, {7}},             // cluster B
+    };
+    auto callees = [&](SymbolID id) -> std::vector<SymbolID> {
+        auto it = edges.find(id);
+        return it == edges.end() ? std::vector<SymbolID>{} : it->second;
+    };
+
+    auto r = ModuleAnalyzer().analyze_graph(files, "", callees);
+    ASSERT_EQ(r.communities.size(), 2u);
+    EXPECT_EQ(r.communities[0].label, r.communities[1].label);
+    std::vector<std::string> hubs = {r.communities[0].hub,
+                                     r.communities[1].hub};
+    std::sort(hubs.begin(), hubs.end());
+    EXPECT_EQ(hubs, (std::vector<std::string>{"dispatch", "route"}));
+}
+
+// ===========================================================================
 // FeatureAnalyzer - classify_component_type
 // ===========================================================================
 
