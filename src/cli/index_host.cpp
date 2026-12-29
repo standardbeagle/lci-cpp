@@ -12,6 +12,7 @@
 #include <nlohmann/json.hpp>
 
 #include <lci/cli/commands.h>
+#include <lci/indexing/watcher.h>
 #include <lci/mcp/runtime.h>
 #include <lci/mcp/server.h>
 #include <lci/search/search_engine.h>
@@ -44,6 +45,7 @@ class IndexHost::ServedRoot {
         // AST-fact side effects are recorded during the server's own index
         // build (wired before start(), which kicks that build off).
         server_.index().set_side_effect_sink(&runtime_.side_effects);
+        runtime_.watch_status = [this] { return server_.watch_status(); };
         mcp::register_all_handlers(tools_, &server_.index(), &engine_,
                                    &runtime_);
         tools_.set_readiness_gate([this](std::string& error) {

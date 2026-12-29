@@ -6,6 +6,7 @@
 #include <functional>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -160,6 +161,14 @@ class FileWatcher {
     std::chrono::steady_clock::time_point last_event_time_{};
 };
 
+/// What a live watch path reports about itself.
+struct WatchStatus {
+    int64_t pending_events{};
+};
+
+/// Reads the watch path of whoever serves the index; empty while none runs.
+using WatchStatusSource = std::function<std::optional<WatchStatus>()>;
+
 /// Wires the watch path end to end: FileWatcher events on the project root
 /// are debounced and applied to a MasterIndex as incremental
 /// index_file/update_file/remove_file writes, so a running server serves
@@ -225,6 +234,10 @@ class WatchPipeline {
 
     /// Files deleted since start (lock-free read snapshot).
     const DeletedFileTracker& deleted_files() const { return deleted_; }
+
+    /// Files and paths queued for a batch that has not taken them yet; a
+    /// requested rescan counts as one.
+    int64_t pending_event_count();
 
   private:
     /// Sentinel FileID scheduling a drain of pending_paths_: Remove and

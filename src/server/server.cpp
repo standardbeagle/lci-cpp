@@ -391,6 +391,12 @@ bool IndexServer::is_watching() const {
     return watch_pipeline_ != nullptr;
 }
 
+std::optional<WatchStatus> IndexServer::watch_status() const {
+    std::lock_guard lock(watch_mu_);
+    if (!watch_pipeline_) return std::nullopt;
+    return WatchStatus{watch_pipeline_->pending_event_count()};
+}
+
 // -- Configuration ------------------------------------------------------------
 
 void IndexServer::set_socket_path(const std::string& path) {

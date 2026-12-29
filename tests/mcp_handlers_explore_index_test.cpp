@@ -859,6 +859,69 @@ TEST_F(ExploreIndexTestFixture, IndexStatsWithComponents) {
     EXPECT_TRUE(j.contains("component_health"));
 }
 
+TEST_F(ExploreIndexTestFixture, IndexStatsRejectsUnknownMode) {
+    auto result = handle_index_stats({{"mode", "bogus"}}, *indexer_);
+    ASSERT_TRUE(result.is_error) << result.text;
+    EXPECT_NE(result.text.find("bogus"), std::string::npos) << result.text;
+}
+
+TEST_F(ExploreIndexTestFixture, IndexStatsMemoryIsMeasured) {
+    auto result = handle_index_stats({{"include_memory", true}}, *indexer_);
+    ASSERT_FALSE(result.is_error) << result.text;
+    const auto mem = nlohmann::json::parse(result.text)["memory_usage"];
+    ASSERT_TRUE(mem.contains("rss_bytes")) << mem.dump();
+    EXPECT_GT(mem["rss_bytes"].get<int64_t>(), 0);
+    EXPECT_GT(mem["index"]["content_store_bytes"].get<size_t>(), 0u);
+    EXPECT_EQ(mem["index"]["total_bytes"].get<size_t>(),
+              indexer_->index_size_bytes());
+}
+
+TEST_F(ExploreIndexTestFixture, IndexStatsNeverBuiltIsNotReady) {
+    Config config;
+    config.project.root = tmp_dir_.string();
+    MasterIndex empty(config);
+    auto j = nlohmann::json::parse(
+        handle_index_stats({{"mode", "health"}}, empty).text);
+    EXPECT_FALSE(j["server_ready"].get<bool>());
+    EXPECT_FALSE(j["component_health"]["symbol_index_ready"].get<bool>());
+    EXPECT_FALSE(j["component_health"]["trigram_index_ready"].get<bool>());
+}
+
+// The stored file counts are the previous run's until a run commits, so the
+// progress block has to come from the live run.
+TEST_F(ExploreIndexTestFixture, IndexStatsProgressIsTheLiveRun) {
+    write_file("added.go", "package main\nfunc Added() {}\n");
+    nlohmann::json during;
+    indexer_->set_post_parse_hook([&] {
+        during = nlohmann::json::parse(
+            handle_index_stats(nlohmann::json::object(), *indexer_).text);
+    });
+    ASSERT_TRUE(indexer_->index_directory(tmp_dir_.string()));
+    indexer_->set_post_parse_hook(nullptr);
+
+    EXPECT_EQ(during["status"], "indexing");
+    EXPECT_TRUE(during["server_ready"].get<bool>());
+    EXPECT_EQ(during["progress"]["phase"], "merging") << during.dump();
+    EXPECT_EQ(during["progress"]["total_files"], 3) << during.dump();
+    EXPECT_EQ(during["progress"]["files_processed"], 3) << during.dump();
+
+    auto idle = nlohmann::json::parse(
+        handle_index_stats({{"mode", "progress"}}, *indexer_).text);
+    EXPECT_FALSE(idle["progress"]["is_indexing"].get<bool>()) << idle.dump();
+    EXPECT_EQ(idle["progress"]["phase"], "idle");
+}
+
+TEST_F(ExploreIndexTestFixture, IndexStatsWatcherOnlyWhileWatching) {
+    auto without = nlohmann::json::parse(
+        handle_index_stats(nlohmann::json::object(), *indexer_).text);
+    EXPECT_FALSE(without.contains("watcher"));
+    auto with = nlohmann::json::parse(
+        handle_index_stats(nlohmann::json::object(), *indexer_, WatchStatus{4})
+            .text);
+    EXPECT_TRUE(with["watcher"]["enabled"].get<bool>());
+    EXPECT_EQ(with["watcher"]["pending_events"], 4);
+}
+
 // =============================================================================
 // debug_info tests
 // =============================================================================

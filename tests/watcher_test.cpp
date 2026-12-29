@@ -862,6 +862,36 @@ TEST(FileWatcherTest, WiredPipelineIndexesNewFunctionWithoutReindex) {
         << "watch path did not index the new function in time";
 }
 
+// A change that waits for a bulk run is what index_stats reports as pending.
+TEST(FileWatcherTest, PipelineCountsTheChangesItHolds) {
+    TempDir tmp;
+    tmp.write_file("a.ts", "export function alpha() {}\n");
+    Config cfg = make_default_config();
+    cfg.project.root = tmp.path().string();
+    cfg.index.watch_mode = true;
+    cfg.index.watch_debounce_ms = 10;
+    MasterIndex index(cfg);
+    ASSERT_TRUE(index.index_directory(tmp.path().string()));
+    WatchPipeline pipeline(cfg, index);
+    ASSERT_TRUE(pipeline.start());
+    EXPECT_EQ(pipeline.pending_event_count(), 0);
+
+    int64_t held = 0;
+    index.set_post_parse_hook([&] {
+        tmp.write_file("b.ts", "export function beta() {}\n");
+        const auto give_up =
+            std::chrono::steady_clock::now() + std::chrono::seconds{10};
+        while (held == 0 && std::chrono::steady_clock::now() < give_up) {
+            held = pipeline.pending_event_count();
+            std::this_thread::sleep_for(std::chrono::milliseconds{10});
+        }
+    });
+    ASSERT_TRUE(index.index_directory(tmp.path().string()));
+    index.set_post_parse_hook(nullptr);
+    EXPECT_GE(held, 1);
+    pipeline.stop();
+}
+
 // A delete event must remove the file's symbols without a reindex, and
 // record the file in the pipeline's DeletedFileTracker.
 TEST(FileWatcherTest, WiredPipelineRemovesDeletedFile) {
