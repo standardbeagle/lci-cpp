@@ -122,6 +122,7 @@ add_library(lci_lib STATIC
     mcp/context_manifest_json.cpp
     mcp/context_manifest_loader.cpp
     mcp/context_manifest_expander.cpp
+    mcp/context_manifest_expansions.cpp
     cli/cli_core.cpp
     cli/search.cpp
     cli/grep.cpp
