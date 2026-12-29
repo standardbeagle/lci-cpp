@@ -626,7 +626,7 @@ ToolResult handle_search(const nlohmann::json& params,
         // Empty results always carry a hint — output=files/count callers
         // previously got a bare zero payload that hid scope mistakes. The
         // standard output path overwrites this with a richer hint below.
-        if (total_matches == 0) {
+        if (total_matches == 0 && !response.contains("elements")) {
             response["hint"] =
                 "0 matches. Try flags=rx for regex, a shorter pattern, or "
                 "drop path=/filter= scoping.";
@@ -905,7 +905,6 @@ ToolResult handle_search(const nlohmann::json& params,
     response["results"] = std::move(file_array);
     if (!other_files.empty()) response["other_files"] = std::move(other_files);
     response["showing"] = shown;
-    attach_truncation(response);
 
     // Plain words mean elements first; the lines that hold the words follow.
     if (options.semantic && options.case_insensitive && !options.use_regex &&
@@ -921,6 +920,7 @@ ToolResult handle_search(const nlohmann::json& params,
             }
         }
     }
+    attach_truncation(response);
 
     // Empty result: fail loud with actionable guidance instead of a bare
     // zero (Karpathy rule 6). Includes near-miss symbol names so a typo'd

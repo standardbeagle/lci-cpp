@@ -264,6 +264,17 @@ TEST_F(ProjectDictionaryTest, McpSearchNamesElementsBeforeLines) {
     EXPECT_EQ(found["elements"][0]["name"], "FolderFor");
     EXPECT_FALSE(found["results"].empty());
 
+    // Elements without a line that holds the phrase are no empty answer.
+    for (const char* output : {"line", "files", "count", "graph"}) {
+        const json none = ask({{"pattern", "zebra unicorn"},
+                               {"output", output}});
+        EXPECT_TRUE(none.contains("hint")) << output;
+    }
+    const json no_lines = ask({{"pattern", "orders booked"}});
+    ASSERT_EQ(no_lines["total_matches"], 0);
+    ASSERT_TRUE(no_lines.contains("elements"));
+    EXPECT_FALSE(no_lines.contains("hint")) << no_lines["hint"];
+
     // The command line asks the same function through /dict.
     EXPECT_EQ(found["elements"],
               dictionary_answer(*index_, "worktree folder", {}, kDefaultLevels,
