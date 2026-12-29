@@ -53,6 +53,7 @@ READABLE_MANIFEST_SCHEMAS = {
 }
 
 BENCH_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+REPO_ROOT = os.path.dirname(os.path.dirname(BENCH_ROOT))
 CORPORA_PATH = os.path.join(BENCH_ROOT, "exploration", "corpora.json")
 # .work/ is gitignored: generated corpora are never vendored into git.
 DEFAULT_OUT_ROOT = os.path.join(BENCH_ROOT, ".work", "exploration")
@@ -1173,12 +1174,17 @@ def _check_ts_imports(root, exclude=None, allow_unresolved=None, first_party=Non
 
 
 def load_corpora(path=CORPORA_PATH):
+    """The corpus specs by id, each `source_path` resolved from REPO_ROOT."""
     with open(path) as handle:
         data = json.load(handle)
     if data.get("forge_version") != FORGE_VERSION:
         raise ForgeError(
             f"{path}: forge_version {data.get('forge_version')!r} "
             f"!= {FORGE_VERSION!r}; mutations are not comparable across versions"
+        )
+    for spec in data["corpora"]:
+        spec["source_path"] = os.path.normpath(
+            os.path.join(REPO_ROOT, spec["source_path"])
         )
     return {spec["id"]: spec for spec in data["corpora"]}
 
