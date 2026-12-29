@@ -134,6 +134,19 @@ TEST_F(NameCheckTest, CaseOfATestFollowsTheProjectsTests) {
           "    public void DropTwice() { }\n}\n");
     index();
     EXPECT_TRUE(of_case("Drop_Unknown_Throws", "tests/WorktreesTests.cs"));
+
+    // A test file without functions says nothing about their names.
+    write("tests/WorktreesTests.cs", "public class WorktreesTests { }\n");
+    index();
+    EXPECT_TRUE(of_case("Drop_Unknown_Throws", "tests/WorktreesTests.cs"));
+}
+
+TEST_F(NameCheckTest, ACommentThatSaysNothingIsNoFinding) {
+    write("src/later.go",
+          "package main\n// Not this.\nfunc Handle() {}\n");
+    index();
+    EXPECT_FALSE(NameCheck(*index_).of_search(
+        named("Handle", "function", "src/later.go", 3)));
 }
 
 TEST_F(NameCheckTest, SaysWhatASearchForItsDescriptionShows) {

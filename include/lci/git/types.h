@@ -60,9 +60,10 @@ struct AnalysisParams {
         return {AnalysisScope::Staged, {}, {}, {"duplicates", "naming", "metrics"}, 0.8, 20};
     }
 
-    /// Checks if a specific focus area is enabled.
+    /// Checks if a specific focus area is enabled. No focus means all but
+    /// `words`, which has to be asked for.
     bool has_focus(std::string_view f) const {
-        if (focus.empty()) return true;
+        if (focus.empty()) return f != "words";
         for (const auto& item : focus) {
             if (item == f || item == "all") return true;
         }

@@ -52,6 +52,7 @@ TEST(GitTypes, AnalysisParamsHasFocus) {
     AnalysisParams empty;
     empty.focus.clear();
     EXPECT_TRUE(empty.has_focus("anything"));
+    EXPECT_FALSE(empty.has_focus("words")) << "it has to be asked for";
 
     AnalysisParams all;
     all.focus = {"all"};

@@ -86,7 +86,8 @@ std::optional<NamingFinding> NameCheck::of_case(const SymbolInfo& named) const {
             it != tests_by_case_.end()) {
             int all = 0;
             for (const int n : it->second) all += n;
-            if (it->second[static_cast<size_t>(style)] * 10 >= all) {
+            if (all > 0 &&
+                it->second[static_cast<size_t>(style)] * 10 >= all) {
                 return std::nullopt;
             }
         }
@@ -201,9 +202,11 @@ std::optional<NamingFinding> NameCheck::of_search(const SymbolInfo& named) {
     if (!self || index_.is_test_path(named.file_path)) return std::nullopt;
     const std::string question = dictionary().summary_of(*self).text;
     if (question.empty()) return std::nullopt;
+    const auto results = dictionary().find(question, kShown);
+    if (results.empty()) return std::nullopt;  // It says nothing to search for.
     NamingFinding f = finding_for(named, NamingIssueType::HardToFind);
     std::string names;
-    for (const auto& found : dictionary().find(question, kShown)) {
+    for (const auto& found : results) {
         if (found.symbol->id == self->id) return std::nullopt;
         f.similar_names.push_back(described(*found.symbol));
         if (!names.empty()) names += ", ";
