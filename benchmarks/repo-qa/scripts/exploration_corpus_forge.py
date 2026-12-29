@@ -1183,7 +1183,9 @@ def load_corpora(path=CORPORA_PATH):
             f"!= {FORGE_VERSION!r}; mutations are not comparable across versions"
         )
     for spec in data["corpora"]:
-        spec["source_path"] = os.path.join(REPO_ROOT, spec["source_path"])
+        spec["source_path"] = os.path.normpath(
+            os.path.join(REPO_ROOT, spec["source_path"])
+        )
     return {spec["id"]: spec for spec in data["corpora"]}
 
 
