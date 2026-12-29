@@ -37,6 +37,7 @@ add_library(lci_lib STATIC
     parser/unified_extractor_csharp.cpp
     parser/unified_extractor_rust.cpp
     parser/unified_extractor_php.cpp
+    parser/unified_extractor_kotlin.cpp
     config/gitignore.cpp
     indexing/binary_detector.cpp
     indexing/generated_artifacts.cpp
