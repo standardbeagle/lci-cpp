@@ -34,6 +34,7 @@ add_library(lci_lib STATIC
     parser/unified_extractor_js_ts.cpp
     parser/unified_extractor_python.cpp
     parser/unified_extractor_java.cpp
+    parser/unified_extractor_csharp.cpp
     config/gitignore.cpp
     indexing/binary_detector.cpp
     indexing/generated_artifacts.cpp

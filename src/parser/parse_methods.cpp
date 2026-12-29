@@ -12,22 +12,6 @@ namespace lci::parser {
 // Java extraction
 // ---------------------------------------------------------------------------
 
-std::string_view UnifiedExtractor::enclosing_type_name(TSNode node) {
-    for (TSNode up = ts_node_parent(node); !ts_node_is_null(up);
-         up = ts_node_parent(up)) {
-        const std::string_view type = get_node_type(up);
-        if (type != "class_declaration" && type != "struct_declaration" &&
-            type != "record_declaration" && type != "interface_declaration" &&
-            type != "record_struct_declaration") {
-            continue;
-        }
-        TSNode name = ts_node_child_by_field_name(
-            up, "name", static_cast<uint32_t>(std::strlen("name")));
-        return ts_node_is_null(name) ? std::string_view{} : node_text(name);
-    }
-    return {};
-}
-
 void UnifiedExtractor::extract_constructor_declaration(TSNode node) {
     TSNode name = field(node, "name");
     // The C# grammar takes a call under `#if` for a constructor.
@@ -37,49 +21,6 @@ void UnifiedExtractor::extract_constructor_declaration(TSNode node) {
     }
     add_declaration(node, name, SymbolType::Constructor,
                     BlockType::Constructor);
-}
-
-// ---------------------------------------------------------------------------
-// C# extraction
-// ---------------------------------------------------------------------------
-
-void UnifiedExtractor::extract_using_directive(TSNode node) {
-    // C# using directive: extract the qualified name
-    uint32_t count = ts_node_child_count(node);
-    for (uint32_t i = 0; i < count; ++i) {
-        TSNode child = ts_node_child(node, i);
-        std::string_view ct = get_node_type(child);
-        if (ct == "qualified_name" || ct == "identifier") {
-            add_import(node_text(child), node);
-            return;
-        }
-    }
-}
-
-// One symbol per declarator of a C# field or event declaration:
-// `int a, b;` declares two. Each symbol keeps the declaration's span.
-void UnifiedExtractor::extract_csharp_declarators(TSNode node,
-                                                  SymbolType type) {
-    const TSPoint start = declaration_start(node);
-    const TSPoint end = ts_node_end_point(node);
-    TSNode declaration = first_named_child_typed(node, "variable_declaration");
-    if (ts_node_is_null(declaration)) return;
-    const uint32_t count = ts_node_named_child_count(declaration);
-    for (uint32_t i = 0; i < count; ++i) {
-        TSNode declarator = ts_node_named_child(declaration, i);
-        if (get_node_type(declarator) != "variable_declarator") continue;
-        TSNode name = first_named_child_typed(declarator, "identifier");
-        if (ts_node_is_null(name)) continue;
-        add_symbol(node_text(name), type, start, end);
-    }
-}
-
-void UnifiedExtractor::extract_event(TSNode node) {
-    extract_csharp_declarators(node, SymbolType::Event);
-}
-
-void UnifiedExtractor::extract_csharp_field(TSNode node) {
-    extract_csharp_declarators(node, SymbolType::Field);
 }
 
 // ---------------------------------------------------------------------------
