@@ -463,5 +463,35 @@ TEST(PathClassifierTest, DashBenchScriptBasenames) {
     EXPECT_EQ(attr_of(c, "src/workbench.py"), "production");
 }
 
+// One rule answers "is this a test file" for the index, search and grep. Search
+// and grep knew these names by rules of their own; the ruleset has to know them.
+TEST(PathClassifierTest, TestNamesByLanguage) {
+    PathClassifier c;
+    for (const char* path :
+         {"src/worker_test.rs", "lib/std/hash_test.zig", "src/router_test.ts",
+          "absl/hash/hash_test.h", "src/c_test.c", "src/FooTest.cpp",
+          "src/FooTests.cpp", "src/test_widget.cpp", "log/test_helpers.h",
+          "Sources/ByteBufferTest.swift", "Sources/ByteBufferTests.swift",
+          "perf/test_future.swift", "src/ParserTests.kt",
+          "tests/WorktreesTests.cs", "src/WorktreesTests.cs"}) {
+        EXPECT_EQ(attr_of(c, path), "test") << path;
+    }
+}
+
+// Shipped code of real repositories that the rules of search and grep called a
+// test. "test_*" and "*Test" are not test names in every language.
+TEST(PathClassifierTest, ProductionNamesThatLookLikeTests) {
+    PathClassifier c;
+    for (const char* path :
+         {"forms/test_email_send.go", "ui/src/base/s3Test.js",
+          "activesupport/lib/active_support/test_case.rb",
+          "crates/create-test-app/src/test_app_builder.rs",
+          ".github/workflows/build_and_test.yml", "src/contests.cpp",
+          "src/protest_handler.cpp", "src/TestHelper.cpp",
+          "src/testing_utils.cpp", "src/latest.cpp"}) {
+        EXPECT_EQ(attr_of(c, path), "production") << path;
+    }
+}
+
 }  // namespace
 }  // namespace lci

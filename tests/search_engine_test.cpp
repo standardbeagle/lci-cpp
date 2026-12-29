@@ -2467,5 +2467,58 @@ TEST(CommentSpanScan, ContinuationClassifiedWithMonotonicCursor) {
     EXPECT_FALSE(classify(5));  // int d;      code, block closed
 }
 
+// -- exclude_tests ------------------------------------------------------------
+
+// The files, below the root and sorted, that a search for "needle" finds with
+// tests left out. The root itself lies in a folder named "tests".
+std::vector<std::string> files_without_tests(
+    const std::vector<std::string>& files, const std::string& attributes = "") {
+    TempDir dir;
+    for (const auto& file : files) {
+        dir.write_file("tests/proj/" + file, "needle\n");
+    }
+    const auto root = dir.path() / "tests" / "proj";
+    Config cfg = make_default_config();
+    if (!attributes.empty()) {
+        std::string error;
+        EXPECT_TRUE(parse_attributes_block(attributes, cfg.attribute_defs,
+                                           cfg.attributes, error))
+            << error;
+    }
+    cfg.project.root = root.string();
+    MasterIndex index(cfg);
+    EXPECT_TRUE(index.index_directory(root.string()));
+    SearchEngine engine(index);
+    SearchOptions options;
+    options.exclude_tests = true;
+    std::vector<std::string> found;
+    for (const auto& r : engine.search("needle", options)) {
+        found.emplace_back(relative_to_root(r.path, root.string()));
+    }
+    std::sort(found.begin(), found.end());
+    return found;
+}
+
+TEST(SearchExcludeTests, LeavesOutTheFilesWhoseAttributeIsTest) {
+    EXPECT_EQ(files_without_tests({"src/Worktrees.cs", "tests/WorktreesTests.cs",
+                                   "src/WorktreesTests.cs", "tests/helper.py",
+                                   "src/worktrees_test.go"}),
+              std::vector<std::string>{"src/Worktrees.cs"});
+}
+
+TEST(SearchExcludeTests, KeepsShippedCodeNamedLikeATest) {
+    EXPECT_EQ(files_without_tests({"forms/test_email_send.go"}),
+              std::vector<std::string>{"forms/test_email_send.go"});
+}
+
+TEST(SearchExcludeTests, FollowsTheAttributesOfTheProject) {
+    EXPECT_EQ(files_without_tests({"checks/a.go", "src/b_test.go", "src/c.go"},
+                                  "attributes {\n"
+                                  "    test \"checks/\"\n"
+                                  "    production \"b_test.go\"\n"
+                                  "}\n"),
+              (std::vector<std::string>{"src/b_test.go", "src/c.go"}));
+}
+
 }  // namespace
 }  // namespace lci
