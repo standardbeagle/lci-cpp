@@ -86,6 +86,8 @@
 
 #include <nlohmann/json.hpp>
 
+#include <lci/path_classifier.h>
+#include <lci/search/search_engine.h>
 #include <lci/search/search_options.h>
 
 namespace lci {
@@ -272,10 +274,10 @@ inline nlohmann::json apply_recency(nlohmann::json results) {
     return out;
 }
 
-/// Re-scores every row using `score_file_type(path)` and sorts by the
-/// new score descending. Saves the original engine score as
-/// `original_score` so JSON consumers can recover the engine view if
-/// they need it.
+/// Re-scores every row using `score_file_type` and sorts by the new score
+/// descending; `classifier` says which paths below `root` are tests. Saves
+/// the original engine score as `original_score` so JSON consumers can
+/// recover the engine view if they need it.
 ///
 /// Rationale: kCodeFileBoost (50.0), kConfigFileBoost (10.0),
 /// kDocFilePenalty (-20.0) are the three deltas this strategy applies.
@@ -284,12 +286,15 @@ inline nlohmann::json apply_recency(nlohmann::json results) {
 /// every other component (word boundary, exact case, etc.) so the
 /// ranking is purely "code over config over docs", which is what users
 /// who pick `--rank-by file-type` are asking for.
-inline nlohmann::json apply_file_type(nlohmann::json results) {
+inline nlohmann::json apply_file_type(nlohmann::json results,
+                                      const PathClassifier& classifier,
+                                      std::string_view root) {
     std::vector<std::pair<double, nlohmann::json>> rescored;
     rescored.reserve(results.size());
     for (auto& r : results) {
         std::string path = r.value("path", "");
-        double new_score = lci::score_file_type(path);
+        double new_score = lci::score_file_type(
+            path, classifier.is_test(relative_to_root(path, root)));
         if (r.contains("score")) {
             r["original_score"] = r["score"];
         }
@@ -310,14 +315,17 @@ inline nlohmann::json apply_file_type(nlohmann::json results) {
 /// already ordered). For `Unknown` it's a pass-through so an unrecognized
 /// flag value doesn't drop results (the caller is expected to print a
 /// warning).
-inline nlohmann::json apply_rank(nlohmann::json results, RankStrategy strategy) {
+inline nlohmann::json apply_rank(
+    nlohmann::json results, RankStrategy strategy,
+    const PathClassifier& classifier = PathClassifier(),
+    std::string_view root = {}) {
     switch (strategy) {
         case RankStrategy::Relevance:
             return apply_relevance(std::move(results));
         case RankStrategy::Recency:
             return apply_recency(std::move(results));
         case RankStrategy::FileType:
-            return apply_file_type(std::move(results));
+            return apply_file_type(std::move(results), classifier, root);
         case RankStrategy::Unknown:
         default:
             return results;

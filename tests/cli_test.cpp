@@ -922,47 +922,47 @@ TEST(GrepFiltersComment, MultilineBlockBodyNotDetected) {
 }
 
 TEST(GrepFiltersTests, BasenameUnderscoreTestSuffix) {
-    EXPECT_TRUE(gf::path_is_test("src/foo_test.cpp"));
-    EXPECT_TRUE(gf::path_is_test("/abs/path/widget_test.go"));
-    EXPECT_TRUE(gf::path_is_test("module_test.py"));
+    EXPECT_TRUE(lci::PathClassifier().is_test("src/foo_test.cpp"));
+    EXPECT_TRUE(lci::PathClassifier().is_test("/abs/path/widget_test.go"));
+    EXPECT_TRUE(lci::PathClassifier().is_test("module_test.py"));
 }
 
 TEST(GrepFiltersTests, BasenameDotTestOrSpec) {
-    EXPECT_TRUE(gf::path_is_test("src/foo.test.ts"));
-    EXPECT_TRUE(gf::path_is_test("src/foo.spec.js"));
+    EXPECT_TRUE(lci::PathClassifier().is_test("src/foo.test.ts"));
+    EXPECT_TRUE(lci::PathClassifier().is_test("src/foo.spec.js"));
 }
 
 TEST(GrepFiltersTests, BasenameTestPrefix) {
-    EXPECT_TRUE(gf::path_is_test("src/test_foo.py"));
-    EXPECT_TRUE(gf::path_is_test("src/test_widget.cpp"));
+    EXPECT_TRUE(lci::PathClassifier().is_test("src/test_foo.py"));
+    EXPECT_TRUE(lci::PathClassifier().is_test("src/test_widget.cpp"));
 }
 
 TEST(GrepFiltersTests, CapitalTestSuffix) {
-    EXPECT_TRUE(gf::path_is_test("src/FooTest.cpp"));
-    EXPECT_TRUE(gf::path_is_test("src/FooTests.cpp"));
-    EXPECT_TRUE(gf::path_is_test("BarTest.java"));
+    EXPECT_TRUE(lci::PathClassifier().is_test("src/FooTest.cpp"));
+    EXPECT_TRUE(lci::PathClassifier().is_test("src/FooTests.cpp"));
+    EXPECT_TRUE(lci::PathClassifier().is_test("BarTest.java"));
 }
 
 TEST(GrepFiltersTests, TestsDirectoryComponent) {
-    EXPECT_TRUE(gf::path_is_test("tests/foo.cpp"));
-    EXPECT_TRUE(gf::path_is_test("tests/sub/bar.cpp"));
-    EXPECT_TRUE(gf::path_is_test("/abs/path/tests/baz.cpp"));
-    EXPECT_TRUE(gf::path_is_test("test/foo.cpp"));
+    EXPECT_TRUE(lci::PathClassifier().is_test("tests/foo.cpp"));
+    EXPECT_TRUE(lci::PathClassifier().is_test("tests/sub/bar.cpp"));
+    EXPECT_TRUE(lci::PathClassifier().is_test("/abs/path/tests/baz.cpp"));
+    EXPECT_TRUE(lci::PathClassifier().is_test("test/foo.cpp"));
 }
 
 TEST(GrepFiltersTests, TestlikeButNotTest) {
     // Word "testing" in path but not as a directory component or marker.
-    EXPECT_FALSE(gf::path_is_test("src/testing_utils.cpp"));
-    EXPECT_FALSE(gf::path_is_test("src/protest_handler.cpp"));
-    EXPECT_FALSE(gf::path_is_test("src/contests.cpp"));
+    EXPECT_FALSE(lci::PathClassifier().is_test("src/testing_utils.cpp"));
+    EXPECT_FALSE(lci::PathClassifier().is_test("src/protest_handler.cpp"));
+    EXPECT_FALSE(lci::PathClassifier().is_test("src/contests.cpp"));
     // "Test" buried mid-stem (not a suffix) should not match.
-    EXPECT_FALSE(gf::path_is_test("src/TestHelper.cpp"));
+    EXPECT_FALSE(lci::PathClassifier().is_test("src/TestHelper.cpp"));
 }
 
 TEST(GrepFiltersTests, PlainSourceFiles) {
-    EXPECT_FALSE(gf::path_is_test("src/foo.cpp"));
-    EXPECT_FALSE(gf::path_is_test("src/main.go"));
-    EXPECT_FALSE(gf::path_is_test("src/util.py"));
+    EXPECT_FALSE(lci::PathClassifier().is_test("src/foo.cpp"));
+    EXPECT_FALSE(lci::PathClassifier().is_test("src/main.go"));
+    EXPECT_FALSE(lci::PathClassifier().is_test("src/util.py"));
 }
 
 TEST(GrepFiltersApplyExcludeTests, FiltersTestPaths) {
@@ -976,6 +976,25 @@ TEST(GrepFiltersApplyExcludeTests, FiltersTestPaths) {
     ASSERT_EQ(filtered.size(), 2u);
     EXPECT_EQ(filtered[0]["path"].get<std::string>(), "src/foo.cpp");
     EXPECT_EQ(filtered[1]["path"].get<std::string>(), "src/main.go");
+}
+
+// The folders above the project say nothing about its files, and the project's
+// own attributes count here as they do in the index.
+TEST(GrepFiltersApplyExcludeTests, UsesTheRootAndTheAttributesOfTheProject) {
+    std::string error;
+    const auto attributes =
+        PathAttrRegistry::with_config({}, {{"test", "checks/"}}, error);
+    ASSERT_TRUE(error.empty()) << error;
+    nlohmann::json results = nlohmann::json::array();
+    for (const char* path :
+         {"/home/tests/proj/src/Worktrees.cs", "/home/tests/proj/checks/a.go",
+          "/home/tests/proj/tests/WorktreesTests.cs"}) {
+        results.push_back({{"path", path}, {"line", 1}});
+    }
+    const auto kept = gf::apply_exclude_tests(
+        results, PathClassifier(attributes), "/home/tests/proj");
+    ASSERT_EQ(kept.size(), 1u);
+    EXPECT_EQ(kept[0]["path"], "/home/tests/proj/src/Worktrees.cs");
 }
 
 TEST(GrepFiltersApplyExcludeTests, EmptyInputProducesEmpty) {

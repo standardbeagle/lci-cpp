@@ -82,22 +82,13 @@ enum class FileCategory : uint8_t {
 /// dot.
 std::string_view file_extension(std::string_view path);
 
-/// Classifies a file by its path and extension.
-FileCategory classify_file(std::string_view path);
+/// Sorts a file by its extension. `is_test` is the answer of its file attribute
+/// (PathAttrRegistry::is_test); only code becomes FileCategory::Test, so the
+/// docs and data of a test folder rank as docs and data.
+FileCategory classify_file(std::string_view path, bool is_test = false);
 
-/// Structure-mode categorizer (Go `categorizeFile`,
-/// codebase_intelligence_tools.go:813). Identical to classify_file except it
-/// also buckets a file as Test when its path contains a "/test/" or "/tests/"
-/// directory segment — the rule the search classifier (engine.go classifyFile,
-/// basename-only) deliberately omits. Only build_structure uses this; search
-/// ranking keeps the basename-only classify_file.
-FileCategory categorize_file(std::string_view path);
-
-/// Returns a ranking score adjustment for a file's extension.
-double score_file_type(std::string_view path);
-
-/// Returns true if the path appears to be a test file.
-bool is_test_file(std::string_view path);
+/// Returns a ranking score adjustment for a file's category.
+double score_file_type(std::string_view path, bool is_test);
 
 // -- Search options -----------------------------------------------------------
 

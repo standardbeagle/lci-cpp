@@ -664,7 +664,12 @@ int run_search(const GlobalFlags& flags, const SearchCommandOptions& options) {
         // bit-identical for anyone diffing against prior runs.
         if (!rank_by.empty()) {
             auto raw = j.value("results", nlohmann::json::array());
-            j["results"] = rank_options::apply_rank(std::move(raw), strategy);
+            std::string attr_error;  // the server reports a bad attributes block
+            const auto attributes = PathAttrRegistry::with_config(
+                cfg.attribute_defs, cfg.attributes, attr_error);
+            j["results"] = rank_options::apply_rank(
+                std::move(raw), strategy, PathClassifier(attributes),
+                cfg.project.root);
         }
     }
 

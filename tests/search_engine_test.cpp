@@ -203,10 +203,14 @@ TEST(FileClassification, ConfigFiles) {
 }
 
 TEST(FileClassification, TestFiles) {
-    EXPECT_EQ(FileCategory::Test, classify_file("main_test.go"));
-    EXPECT_EQ(FileCategory::Test, classify_file("app.test.js"));
-    EXPECT_EQ(FileCategory::Test, classify_file("app.spec.ts"));
-    EXPECT_EQ(FileCategory::Test, classify_file("test_utils.py"));
+    EXPECT_EQ(FileCategory::Test, classify_file("main_test.go", true));
+    EXPECT_EQ(FileCategory::Test, classify_file("app.test.js", true));
+    EXPECT_EQ(FileCategory::Test, classify_file("app.spec.ts", true));
+    EXPECT_EQ(FileCategory::Test, classify_file("test_utils.py", true));
+    // The docs and data of a test folder stay docs and data.
+    EXPECT_EQ(FileCategory::Documentation,
+              classify_file("tests/README.md", true));
+    EXPECT_EQ(FileCategory::Config, classify_file("tests/data.json", true));
 }
 
 TEST(FileClassification, UnknownFiles) {
@@ -224,16 +228,17 @@ TEST(FileClassification, ExtensionFromBasenameOnly) {
 }
 
 TEST(FileClassification, ScoreFileType) {
-    EXPECT_DOUBLE_EQ(kCodeFileBoost, score_file_type("main.go"));
-    EXPECT_DOUBLE_EQ(kDocFilePenalty, score_file_type("README.md"));
-    EXPECT_DOUBLE_EQ(kConfigFileBoost, score_file_type("config.json"));
-    EXPECT_DOUBLE_EQ(kCodeFileBoost * 0.8, score_file_type("main_test.go"));
+    EXPECT_DOUBLE_EQ(kCodeFileBoost, score_file_type("main.go", false));
+    EXPECT_DOUBLE_EQ(kDocFilePenalty, score_file_type("README.md", false));
+    EXPECT_DOUBLE_EQ(kConfigFileBoost, score_file_type("config.json", false));
+    EXPECT_DOUBLE_EQ(kCodeFileBoost * 0.8, score_file_type("main_test.go", true));
 }
 
 TEST(FileClassification, IsTestFile) {
-    EXPECT_TRUE(is_test_file("main_test.go"));
-    EXPECT_TRUE(is_test_file("app.spec.ts"));
-    EXPECT_FALSE(is_test_file("main.go"));
+    const PathClassifier classifier;
+    EXPECT_TRUE(classifier.is_test("main_test.go"));
+    EXPECT_TRUE(classifier.is_test("app.spec.ts"));
+    EXPECT_FALSE(classifier.is_test("main.go"));
 }
 
 // -- SearchCoordinator tests --------------------------------------------------
