@@ -1017,12 +1017,12 @@ void UnifiedExtractor::process_symbol_node(TSNode node,
     } else if (node_type == "macro_definition" && lang_ == LangId::Rust) {
         // macro_rules! name { ... } — the closest existing kind is Function;
         // no Macro variant exists in SymbolType.
-        extract_rust_macro(node);
+        add_declaration(node, field(node, "name"), SymbolType::Function);
 
     } else if (node_type == "method_definition" ||
                node_type == "method_declaration" ||
                node_type == "method" || node_type == "singleton_method") {
-        extract_method(node, node_type);
+        extract_method(node);
 
     } else if (node_type == "arrow_function" ||
                node_type == "function_expression" ||
@@ -1045,18 +1045,19 @@ void UnifiedExtractor::process_symbol_node(TSNode node,
         // resolution ambiguous, and flooding dead-export candidates.
         if (node_type == "class_specifier" && !cpp_specifier_has_body(node))
             return;
-        extract_class(node, node_type);
+        extract_class(node);
 
     // === INTERFACES ===
     } else if (node_type == "interface_declaration") {
-        extract_interface(node);
+        add_declaration(node, field(node, "name"), SymbolType::Interface,
+                        BlockType::Interface);
 
     // === TYPES ===
     } else if (node_type == "type_declaration") {
         extract_type_declaration(node);
 
     } else if (node_type == "type_item" && lang_ == LangId::Rust) {
-        extract_rust_type_item(node);
+        add_declaration(node, field(node, "name"), SymbolType::Type);
 
     } else if (node_type == "type_definition") {
         // C-family `typedef ... Name;`. The alias name was never a symbol:
@@ -1070,18 +1071,20 @@ void UnifiedExtractor::process_symbol_node(TSNode node,
 
     // === RUST CONST/STATIC ===
     } else if (node_type == "const_item" && lang_ == LangId::Rust) {
-        extract_rust_const(node, SymbolType::Constant);
+        add_declaration(node, field(node, "name"), SymbolType::Constant);
 
     } else if (node_type == "static_item" && lang_ == LangId::Rust) {
-        extract_rust_const(node, SymbolType::Variable);
+        add_declaration(node, field(node, "name"), SymbolType::Variable);
 
     // === STRUCTS ===
     } else if (node_type == "struct_item" ||
                node_type == "struct_declaration") {
-        extract_struct(node);
+        add_declaration(node, field(node, "name"), SymbolType::Struct,
+                        BlockType::Struct);
 
     } else if (node_type == "union_item" && lang_ == LangId::Rust) {
-        extract_rust_union(node);
+        add_declaration(node, field(node, "name"), SymbolType::Struct,
+                        BlockType::Struct);
 
     } else if (node_type == "struct_specifier") {
         if (!cpp_specifier_has_body(node)) return;  // fwd decl / usage
@@ -1090,7 +1093,8 @@ void UnifiedExtractor::process_symbol_node(TSNode node,
     // === ENUMS ===
     } else if (node_type == "enum_declaration" ||
                node_type == "enum_item") {
-        extract_enum(node);
+        add_declaration(node, field(node, "name"), SymbolType::Enum,
+                        BlockType::Enum);
 
     } else if (node_type == "enum_specifier") {
         if (!cpp_specifier_has_body(node)) return;  // fwd decl / usage
@@ -1102,8 +1106,8 @@ void UnifiedExtractor::process_symbol_node(TSNode node,
                node_type == "enumerator" ||               // C, C++
                node_type == "enum_case" ||                // PHP
                node_type == "enum_assignment") {          // TypeScript
-        add_enum_member(ts_node_child_by_field_name(
-            node, "name", static_cast<uint32_t>(std::strlen("name"))));
+        const TSNode name = field(node, "name");
+        add_declaration(name, name, SymbolType::EnumMember);
 
     } else if (node_type == "enum_entry") {  // Kotlin
         const uint32_t count = ts_node_named_child_count(node);
@@ -1111,7 +1115,7 @@ void UnifiedExtractor::process_symbol_node(TSNode node,
             TSNode child = ts_node_named_child(node, i);
             const std::string_view type = get_node_type(child);
             if (type == "simple_identifier" || type == "identifier") {
-                add_enum_member(child);
+                add_declaration(child, child, SymbolType::EnumMember);
                 break;
             }
         }
@@ -1124,7 +1128,7 @@ void UnifiedExtractor::process_symbol_node(TSNode node,
         for (uint32_t i = 0; i < count; ++i) {
             TSNode child = ts_node_named_child(node, i);
             if (get_node_type(child) == "property_identifier") {
-                add_enum_member(child);
+                add_declaration(child, child, SymbolType::EnumMember);
             }
         }
 
@@ -1134,7 +1138,8 @@ void UnifiedExtractor::process_symbol_node(TSNode node,
 
     // === TRAITS/IMPLS (Rust) ===
     } else if (node_type == "trait_item") {
-        extract_trait(node);
+        add_declaration(node, field(node, "name"), SymbolType::Trait,
+                        BlockType::Trait);
 
     // === TRAITS (PHP) ===
     } else if (node_type == "trait_declaration") {
@@ -1145,11 +1150,13 @@ void UnifiedExtractor::process_symbol_node(TSNode node,
 
     // === MODULES/NAMESPACES ===
     } else if (node_type == "module" || node_type == "mod_item") {
-        extract_module(node);
+        add_declaration(node, field(node, "name"), SymbolType::Module,
+                        BlockType::Module);
 
     } else if (node_type == "namespace_declaration" ||
                node_type == "file_scoped_namespace_declaration") {
-        extract_namespace(node);
+        add_declaration(node, field(node, "name"), SymbolType::Namespace,
+                        BlockType::Namespace);
 
     } else if (node_type == "namespace_definition") {
         if (lang_ == LangId::PHP) {

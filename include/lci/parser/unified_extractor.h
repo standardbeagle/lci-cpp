@@ -2,6 +2,7 @@
 
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -202,8 +203,23 @@ class UnifiedExtractor {
     // --- Symbol/block/import extraction ---
     void process_symbol_node(TSNode node, std::string_view node_type);
 
+    /// The one place that adds a symbol. What more an extractor knows about it
+    /// goes into the returned one, which the next symbol may move.
+    Symbol& add_symbol(std::string_view name, SymbolType type, TSPoint start,
+                       TSPoint end);
+    void add_block(std::string_view name, BlockType type, TSPoint start,
+                   TSPoint end);
+    /// Adds what `node` declares under the name in `name_node`, with its block
+    /// if it has one. Where a declaration has no node of its own (a member of
+    /// an enum, a name in a pattern), its name is both. Null, and nothing
+    /// added, when there is no name.
+    Symbol* add_declaration(TSNode node, TSNode name_node, SymbolType type,
+                            std::optional<BlockType> block = std::nullopt);
+    /// What every function and method says about itself in its declaration.
+    void describe_callable(Symbol& sym, TSNode node);
+
     void extract_function(TSNode node, std::string_view node_type);
-    void extract_method(TSNode node, std::string_view node_type);
+    Symbol* extract_method(TSNode node);
     /// Declared visibility from modifier children (private/protected/...).
     SymbolVisibility scan_declared_visibility(TSNode node);
     /// scan_declared_visibility adjusted for Rust (no pub = private; mod
@@ -221,30 +237,15 @@ class UnifiedExtractor {
     // Counts declared parameter names of a function/method node (the
     // Symbol::parameter_count writer). 0 when no parameter list resolves.
     uint8_t count_parameter_names(TSNode node);
-    void extract_class(TSNode node, std::string_view node_type);
-    void extract_interface(TSNode node);
+    void extract_class(TSNode node);
     void extract_type_declaration(TSNode node);
     void extract_type_alias(TSNode node);
     /// C-family `typedef ... Name;` (type_definition node) — the alias itself
     /// was never a symbol; a `typedef struct X {...} X;` only surfaced X:struct.
     void extract_c_typedef(TSNode node);
-    /// Rust `type Alias = T;` (type_item) -> Type.
-    void extract_rust_type_item(TSNode node);
-    /// Rust `const`/`static` item -> Constant / Variable.
-    void extract_rust_const(TSNode node, SymbolType kind);
-    /// Rust `union U { ... }` -> Struct.
-    void extract_rust_union(TSNode node);
-    /// Rust `macro_rules! name { ... }` -> Function (no Macro kind exists).
-    void extract_rust_macro(TSNode node);
     /// Kotlin `companion object [Name] { ... }` -> Companion.
     void extract_kotlin_companion(TSNode node);
-    void extract_struct(TSNode node);
-    void extract_enum(TSNode node);
-    void add_enum_member(TSNode name_node);
-    void extract_trait(TSNode node);
     void extract_impl(TSNode node);
-    void extract_module(TSNode node);
-    void extract_namespace(TSNode node);
     void extract_variable(TSNode node);
     /// Adds one variable per name that a destructuring pattern declares.
     void extract_pattern_variables(TSNode pattern);
@@ -252,7 +253,6 @@ class UnifiedExtractor {
     /// `a.b` and `a[0]` in it use `a` and are left out.
     void pattern_names(TSNode pattern, int depth,
                        std::vector<TSNode>& names);
-    void add_symbol(std::string_view name, SymbolType type, TSNode span);
     /// Python `name = value` at module or class-body level -> Variable.
     /// Function-local assignments are deliberately not indexed.
     void extract_python_assignment(TSNode node);
