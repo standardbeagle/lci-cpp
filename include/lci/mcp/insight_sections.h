@@ -7,6 +7,7 @@
 // everything about LCF layout, ordering, truncation, and labeling lives
 // behind it (insight_sections.cpp, insight_graph.cpp).
 
+#include <optional>
 #include <sstream>
 #include <string>
 #include <string_view>
@@ -39,6 +40,16 @@ namespace insight {
 // Fixed-precision number formatting shared by every section.
 std::string fmt2(double v);
 std::string fmt1(double v);
+
+/// The caller's `max_results` applied to one printed list. Every list keeps its
+/// own default length; a given max_results replaces it. A list the analysis
+/// itself bounds (smells, vocabulary) can only get shorter.
+struct ListCap {
+    std::optional<size_t> max_results;
+    size_t operator()(size_t list_default) const {
+        return max_results ? *max_results : list_default;
+    }
+};
 
 struct LoadBearingSym {
     std::string name;
@@ -103,28 +114,34 @@ inline void emit_lcf_header_scoped(std::ostringstream& out,
 }
 std::string git_rel(std::string_view path, std::string_view root);
 void emit_repository_map(std::ostringstream& out,
-                         const std::vector<ModuleBoundary>& mods);
+                         const std::vector<ModuleBoundary>& mods,
+                         ListCap cap = {});
 void emit_health(std::ostringstream& out, const HealthDashboard& hd,
                  const PuritySummary* purity,
                  bool fixpoint_truncated = false,
-                 int fixpoint_max_iterations = 0);
-void emit_modules(std::ostringstream& out, const ModuleAnalysis& ma);
+                 int fixpoint_max_iterations = 0, ListCap cap = {});
+void emit_modules(std::ostringstream& out, const ModuleAnalysis& ma,
+                  ListCap cap = {});
 /// == STATISTICS == from the engine's single statistics producer
 /// (CodebaseIntelligenceEngine::build_statistics).
-void emit_statistics(std::ostringstream& out, const StatisticsReport& sr);
+void emit_statistics(std::ostringstream& out, const StatisticsReport& sr,
+                     ListCap cap = {});
 void emit_git_changes(std::ostringstream& out, const git::AnalysisReport& r,
-                      std::string_view root);
+                      std::string_view root, ListCap cap = {});
 void emit_git_hotspots(std::ostringstream& out,
                        const git::ChangeFrequencyReport& r,
-                       git::TimeWindow window, std::string_view root);
+                       git::TimeWindow window, std::string_view root,
+                       ListCap cap = {});
 void emit_eh_finding_lines(std::ostringstream& out,
                            const std::vector<EhFindingEntry>& findings,
                            size_t limit);
 void emit_error_handling(std::ostringstream& out,
-                         const ErrorHandlingSummary& s, size_t max_findings);
+                         const ErrorHandlingSummary& s, size_t max_findings,
+                         ListCap cap = {});
 void emit_resource_management(std::ostringstream& out,
                               const ResourceSummary& s, size_t max_findings);
-void emit_vocabulary(std::ostringstream& out, const NamingReport& nr);
+void emit_vocabulary(std::ostringstream& out, const NamingReport& nr,
+                     ListCap cap = {});
 void emit_summary(std::ostringstream& out,
                   const std::vector<FileSymbolData>& files,
                   const std::vector<std::string>& file_paths,
@@ -134,14 +151,15 @@ void emit_summary(std::ostringstream& out,
                   const PathAttrRegistry* registry = nullptr,
                   const ErrorHandlingAnalyzer::Result* eh = nullptr);
 void emit_entry_points(std::ostringstream& out, const EntryPointsList* ep,
-                       std::string_view project_root);
-void emit_dependencies(std::ostringstream& out, const ImportDeps& deps);
+                       std::string_view project_root, ListCap cap = {});
+void emit_dependencies(std::ostringstream& out, const ImportDeps& deps,
+                       ListCap cap = {});
 /// == DYNAMIC ==: dynamic-dispatch share, dynamic hubs, symbols reached only
 /// dynamically, and reflection/eval escapes (from `analyzer` when non-null).
 void emit_dynamic(std::ostringstream& out, MasterIndex& indexer,
                   const std::vector<FileSymbolData>& files_data,
                   const std::string& project_root,
-                  SideEffectAnalyzer* analyzer);
+                  SideEffectAnalyzer* analyzer, ListCap cap = {});
 void emit_next_steps(std::ostringstream& out);
 void emit_object_ids_hint(std::ostringstream& out);
 std::string finalize_lcf(std::ostringstream& out);
@@ -150,7 +168,8 @@ std::string finalize_lcf(std::ostringstream& out);
 GraphSignals compute_graph_signals(const MasterIndex& indexer,
                                    const std::vector<FileSymbolData>& files,
                                    std::string_view project_root, size_t top_n,
-                                   const GraphPropagator* propagator);
+                                   const GraphPropagator* propagator,
+                                   ListCap cap = {});
 void emit_load_bearing(std::ostringstream& out, const GraphSignals& sig);
 void emit_cycles(std::ostringstream& out,
                  const std::vector<CycleGroup>& cycles,

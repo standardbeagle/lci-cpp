@@ -693,7 +693,7 @@ session-startup workhorse.
 | `base_ref` / `target_ref` | string | (empty) | For `git_analyze` range. |
 | `time_window` | string | `30d` | For `git_hotspots`: `7d`/`30d`/`90d`/`1y`. |
 | `file_pattern` | string | (empty) | For `git_hotspots`: glob filter. |
-| `max_results` | integer | per section (20-50) | Integer 1-10000; anything else is an error, not a clamp. Caps each listed section. |
+| `max_results` | integer | per list | Integer 1-10000; anything else is an error, not a clamp. At most this many rows in every result list of every mode. Omitted, each list keeps its own default length. A list the analysis itself bounds (smells, vocabulary) can only get shorter. |
 
 `code_insight` takes no language filter: a `languages` argument is refused as an unknown parameter.
 

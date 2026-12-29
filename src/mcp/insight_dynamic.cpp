@@ -172,7 +172,7 @@ namespace insight {
 void emit_dynamic(std::ostringstream& out, MasterIndex& indexer,
                   const std::vector<FileSymbolData>& files_data,
                   const std::string& project_root,
-                  SideEffectAnalyzer* analyzer) {
+                  SideEffectAnalyzer* analyzer, ListCap cap) {
     auto rt_snap = indexer.ref_tracker().pin();
     const DeclNames decl_names = collect_declaration_names(*rt_snap);
     auto totals = evidence_call_totals(*rt_snap, decl_names);
@@ -249,14 +249,14 @@ void emit_dynamic(std::ostringstream& out, MasterIndex& indexer,
         if (!hubs.empty()) {
             out << "dynamic hubs (dispatch the most; framework/plugin "
                    "seams):\n";
-            for (size_t i = 0; i < hubs.size() && i < 5; ++i)
+            for (size_t i = 0; i < hubs.size() && i < cap(5); ++i)
                 out << "  " << hubs[i].name << " (" << hubs[i].loc
                     << ") dynamic_calls=" << hubs[i].dyn << "\n";
         }
         if (!dyn_only.empty()) {
             out << "reached only dynamically (0 static callers; look "
                    "dead but are dispatched to):\n";
-            for (size_t i = 0; i < dyn_only.size() && i < 5; ++i)
+            for (size_t i = 0; i < dyn_only.size() && i < cap(5); ++i)
                 out << "  " << dyn_only[i].name << " ("
                     << dyn_only[i].loc
                     << ") dynamic_callers=" << dyn_only[i].dyn << "\n";
@@ -292,7 +292,7 @@ void emit_dynamic(std::ostringstream& out, MasterIndex& indexer,
             if (!escapes.empty()) {
                 out << "reflection/eval escapes (dispatch to anything "
                        "at runtime):\n";
-                for (size_t i = 0; i < escapes.size() && i < 5; ++i)
+                for (size_t i = 0; i < escapes.size() && i < cap(5); ++i)
                     out << "  " << escapes[i] << "\n";
             }
         }

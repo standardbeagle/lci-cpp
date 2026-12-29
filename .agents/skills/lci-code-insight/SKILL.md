@@ -60,7 +60,7 @@ Entry (MCP) -> core analyzers -> index snapshots. Everything reads `MasterIndex`
 | `insight { entry_points "Name" ... }` | empty | `InsightConfig::entry_points` (`config.h:161`) | Pinned entry points, `confidence=annotated`. |
 | `attributes { ... }` block | shipped rules | `PathAttrRegistry` (`include/lci/path_classifier.h`) | Which files the Analysis gate admits; extra attributes may `activates "analysis"`. |
 | `@lci:entry`, `@lci:labels[...]`, `@lci:exclude[deadcode]`, `.lci/annotations/*.json` | none | `SemanticAnnotator` (`src/core/semantic_annotator.cpp`) | Annotation inputs read by entry points, deadcode flow, annotate driver. |
-| Tool params `min_lines` (6), `threshold` (0.9), `max_results` (50), `time_window` (30d), `scope` (staged) | per schema | `handlers_analysis.cpp:2324-2361` | Per-call. |
+| Tool params `min_lines` (6), `threshold` (0.9), `max_results` (caps every result list; each list keeps its own default when omitted — `ListCap`), `scope` (staged, impact only) | per schema | `handlers_analysis.cpp:2324-2361` | Per-call. |
 
 ## Invariants and traps
 

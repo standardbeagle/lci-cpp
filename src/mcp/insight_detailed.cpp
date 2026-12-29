@@ -38,7 +38,7 @@ ToolResult build_clones_report(const InsightContext& ctx) {
     co.min_lines = params.value("min_lines", co.min_lines);
     co.structural_threshold =
         params.value("threshold", co.structural_threshold);
-    co.max_classes = params.value("max_results", 20);
+    co.max_classes = static_cast<int>(ctx.cap(20));
     auto rep = CloneDetector().analyze(indexer, project_root,
                                        scope.allowed, co);
     out << "LCF/1.0\nmode=detailed\nattributes=" << scope.label
@@ -201,7 +201,7 @@ ToolResult build_impact_report(const InsightContext& ctx) {
                   return a.location < b.location;
               });
 
-    int max_results = params.value("max_results", 30);
+    int max_results = static_cast<int>(ctx.cap(30));
     out << "LCF/1.0\nmode=detailed\nattributes=" << scope.label
         << "\nsub=impact\ntier=2\ntokens=100\n---\n";
     out << "== IMPACT ==\n"
@@ -238,7 +238,6 @@ ToolResult build_impact_report(const InsightContext& ctx) {
 }
 
 ToolResult build_security_report(const InsightContext& ctx) {
-    const auto& params = ctx.params;
     auto& indexer = ctx.indexer;
     const AttributeScope& scope = ctx.scope;
     const std::string& project_root = ctx.project_root;
@@ -381,7 +380,7 @@ ToolResult build_security_report(const InsightContext& ctx) {
                   return a.sink < b.sink;
               });
 
-    int max_results = params.value("max_results", 30);
+    int max_results = static_cast<int>(ctx.cap(30));
     out << "LCF/1.0\nmode=detailed\nattributes=" << scope.label
         << "\nsub=security\ntier=2\ntokens=100\n---\n";
     out << "== SECURITY CANDIDATES ==\n"
@@ -435,7 +434,7 @@ ToolResult build_annotate_report(const InsightContext& ctx) {
     bool want_domain = tgt == "all" || tgt == "domain";
     bool want_hot = tgt == "all" || tgt == "hotpath";
     bool want_dead = tgt == "all" || tgt == "deadcode";
-    int max_results = params.value("max_results", 20);
+    int max_results = static_cast<int>(ctx.cap(20));
 
     // Annotation lookups by the annotator's synthetic (file,line,col)
     // key. Returns the annotation, or nullptr.
@@ -531,7 +530,7 @@ ToolResult build_annotate_report(const InsightContext& ctx) {
                " on an exemplar; propagation spreads it) --\n";
         auto sig = compute_graph_signals(indexer, files_data,
                                          project_root, max_results,
-                                         propagator);
+                                         propagator, ctx.cap);
         int shown = 0;
         for (const auto& c : sig.clusters) {
             if (shown >= max_results) break;
@@ -558,7 +557,7 @@ ToolResult build_annotate_report(const InsightContext& ctx) {
                "on loops & recursion) --\n";
         auto sig = compute_graph_signals(indexer, files_data,
                                          project_root, max_results,
-                                         propagator);
+                                         propagator, ctx.cap);
         int shown = 0;
         for (const auto& lb : sig.load_bearing) {
             if (shown >= max_results) break;
@@ -801,7 +800,7 @@ ToolResult build_deadcode_report(const InsightContext& ctx) {
                   if (a.path != b.path) return a.path < b.path;
                   return a.line < b.line;
               });
-    int max_results = params.value("max_results", 30);
+    int max_results = static_cast<int>(ctx.cap(30));
     out << "LCF/1.0\nmode=detailed\nattributes=" << scope.label
         << "\nsub=deadcode" << (flow ? " view=annotation_flow" : "")
         << "\ntier=2\ntokens=100\n---\n";
@@ -1193,9 +1192,9 @@ ToolResult build_error_report(const InsightContext& ctx,
         << "\ntier=2\ntokens=100\n---\n";
     constexpr size_t kAll = static_cast<size_t>(-1);
     if (detailed_mode == "errors") {
-        emit_error_handling(out, eh.errors, kAll);
+        emit_error_handling(out, eh.errors, ctx.cap(kAll), ctx.cap);
     } else {
-        emit_resource_management(out, eh.resources, kAll);
+        emit_resource_management(out, eh.resources, ctx.cap(kAll));
     }
     return ToolResult{finalize_lcf(out), false};
 }

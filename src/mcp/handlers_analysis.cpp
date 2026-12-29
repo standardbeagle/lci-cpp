@@ -48,6 +48,7 @@ ToolResult handle_code_insight(const nlohmann::json& raw_params,
             "statistics, unified, structure, git_analyze, git_hotspots");
     }
 
+    ListCap cap;
     // Every cap site casts max_results to size_t: -1 became SIZE_MAX (an
     // unlimited dump; clones resized to it) and 0 an empty report that read
     // as "nothing found". Validated once here so no site can see either.
@@ -61,6 +62,7 @@ ToolResult handle_code_insight(const nlohmann::json& raw_params,
                     std::to_string(kMaxCodeInsightResults) + ", got " +
                     v.dump());
         }
+        cap.max_results = v.get<size_t>();
     }
 
     AttributeScope scope;
@@ -97,7 +99,7 @@ ToolResult handle_code_insight(const nlohmann::json& raw_params,
     InsightContext ctx{params,       engine,     indexer,
                        analyzer,     propagator, sem_annotator,
                        std::move(scope),         project_root,
-                       file_count,   symbol_count,
+                       cap,          file_count, symbol_count,
                        std::move(corpus),        std::move(file_paths),
                        std::move(file_attrs)};
 
@@ -253,7 +255,10 @@ void register_analysis_handlers(McpServer& server,
            "needing a used/dead decision) instead of the candidate lists",
            ""},
           {"max_results", "integer",
-           "Maximum results (keep small to avoid token overload)", ""},
+           "At most this many rows in every result list (1-10000). Omitted, "
+           "each list keeps its own default length (e.g. 12 entry points, 30 "
+           "for deadcode, security and impact)",
+           ""},
           {"scope", "string",
            "git_analyze: staged (default), wip, commit, range", ""},
           {"base_ref", "string",

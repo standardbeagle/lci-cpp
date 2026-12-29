@@ -41,6 +41,9 @@ struct InsightContext {
     SemanticAnnotator* sem_annotator;
     AttributeScope scope;
     const std::string& project_root;
+    // `max_results`: every result list in every mode honors it; each list
+    // keeps its own default length when the caller gives none.
+    ListCap cap;
     int file_count{};    // every indexed file
     int symbol_count{};  // symbols in the analyzed files
     GatheredCorpus corpus;

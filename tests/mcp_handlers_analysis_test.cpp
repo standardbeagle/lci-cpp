@@ -24,6 +24,7 @@
 #include <filesystem>
 #include <fstream>
 #include <limits>
+#include <sstream>
 #include <string>
 
 namespace lci {
@@ -744,6 +745,60 @@ TEST_F(CodeInsightTest, CorpusIsGatheredInPathOrder) {
     for (const auto& f : corpus.analyzed) paths.push_back(f.path);
     ASSERT_EQ(paths.size(), 34u);
     EXPECT_TRUE(std::is_sorted(paths.begin(), paths.end()));
+}
+
+// max_results reached only some of the lists; the others printed their own
+// fixed length whatever the caller asked for.
+TEST_F(CodeInsightTest, MaxResultsCapsStructureTopDirs) {
+    write_file(temp_dir_ / "alpha" / "a.go", "package alpha\n\nfunc A() {}\n");
+    write_file(temp_dir_ / "beta" / "b.go", "package beta\n\nfunc B() {}\n");
+    indexer_->index_directory(temp_dir_.string());
+
+    auto top_dir_rows = [](const std::string& text) {
+        const auto at = text.find("top_dirs:\n");
+        EXPECT_NE(at, std::string::npos) << text;
+        int rows = 0;
+        std::istringstream in(text.substr(at + 10));
+        for (std::string line; std::getline(in, line);) {
+            if (line.rfind("  ", 0) != 0) break;
+            ++rows;
+        }
+        return rows;
+    };
+    nlohmann::json params;
+    params["mode"] = "structure";
+    auto all = handle_code_insight(params, *engine_, *indexer_);
+    ASSERT_FALSE(all.is_error) << all.text;
+    EXPECT_EQ(top_dir_rows(all.text), 3) << all.text;  // ".", alpha, beta
+
+    params["max_results"] = 1;
+    auto one = handle_code_insight(params, *engine_, *indexer_);
+    ASSERT_FALSE(one.is_error) << one.text;
+    EXPECT_EQ(top_dir_rows(one.text), 1) << one.text;
+}
+
+TEST_F(CodeInsightTest, MaxResultsCapsOverviewEntryPoints) {
+    write_file(temp_dir_ / "api.go",
+               "package main\n\nfunc FirstExport() {}\n"
+               "func SecondExport() {}\nfunc ThirdExport() {}\n");
+    indexer_->index_directory(temp_dir_.string());
+
+    auto api_rows = [](const std::string& text) {
+        int rows = 0;
+        for (auto at = text.find("  api: "); at != std::string::npos;
+             at = text.find("  api: ", at + 1))
+            ++rows;
+        return rows;
+    };
+    nlohmann::json params;
+    auto all = handle_code_insight(params, *engine_, *indexer_);
+    ASSERT_EQ(api_rows(all.text), 3) << all.text;
+
+    params["max_results"] = 1;
+    auto one = handle_code_insight(params, *engine_, *indexer_);
+    EXPECT_EQ(api_rows(one.text), 1) << one.text;
+    EXPECT_NE(one.text.find("... and 2 more exported"), std::string::npos)
+        << one.text;
 }
 
 TEST_F(CodeInsightTest, OverviewModeProducesResponse) {

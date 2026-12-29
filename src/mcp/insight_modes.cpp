@@ -177,25 +177,27 @@ ToolResult build_overview_report(const InsightContext& ctx) {
     emit_summary(out, files_data, file_paths, project_root, file_count,
                  symbol_count, &corpus.excluded, &indexer.attr_registry(),
                  eh ? &*eh : nullptr);
-    emit_repository_map(out, d.modules.modules);
+    emit_repository_map(out, d.modules.modules, ctx.cap);
     emit_entry_points(out, d.result.response.entry_points.get(),
-                      project_root);
+                      project_root, ctx.cap);
     if (hd) emit_health(out, *hd, &d.purity,
                         analyzer && analyzer->fixpoint_truncated(),
-                        SideEffectAnalyzer::kMaxPropagationIterations);
+                        SideEffectAnalyzer::kMaxPropagationIterations,
+                        ctx.cap);
     if (eh) {
-        emit_error_handling(out, eh->errors, 5);
-        emit_resource_management(out, eh->resources, 5);
+        emit_error_handling(out, eh->errors, ctx.cap(5), ctx.cap);
+        emit_resource_management(out, eh->resources, ctx.cap(5));
     }
     {
         auto sig = compute_graph_signals(indexer, files_data,
-                                         project_root, 5, propagator);
+                                         project_root, ctx.cap(5),
+                                         propagator, ctx.cap);
         emit_load_bearing(out, sig);
         emit_clusters(out, sig);
         emit_cycles(out, sig.cycles, sig.recursion);
         emit_layer_violations(out, sig.layer_violations);
     }
-    emit_vocabulary(out, d.naming);
+    emit_vocabulary(out, d.naming, ctx.cap);
     if (objids) emit_object_ids_hint(out);
     emit_next_steps(out);
     return ToolResult{finalize_lcf(out), false};
@@ -239,19 +241,21 @@ ToolResult build_unified_report(const InsightContext& ctx) {
     emit_summary(out, files_data, file_paths, project_root, file_count,
                  symbol_count, &corpus.excluded, &indexer.attr_registry(),
                  eh ? &*eh : nullptr);
-    emit_repository_map(out, d.modules.modules);
+    emit_repository_map(out, d.modules.modules, ctx.cap);
     emit_entry_points(out, d.result.response.entry_points.get(),
-                      project_root);
+                      project_root, ctx.cap);
     if (hd) emit_health(out, *hd, &d.purity,
                         analyzer && analyzer->fixpoint_truncated(),
-                        SideEffectAnalyzer::kMaxPropagationIterations);
+                        SideEffectAnalyzer::kMaxPropagationIterations,
+                        ctx.cap);
     if (eh) {
-        emit_error_handling(out, eh->errors, 5);
-        emit_resource_management(out, eh->resources, 5);
+        emit_error_handling(out, eh->errors, ctx.cap(5), ctx.cap);
+        emit_resource_management(out, eh->resources, ctx.cap(5));
     }
     {
         auto sig = compute_graph_signals(indexer, files_data,
-                                         project_root, 5, propagator);
+                                         project_root, ctx.cap(5),
+                                         propagator, ctx.cap);
         emit_load_bearing(out, sig);
         emit_clusters(out, sig);
         emit_cycles(out, sig.cycles, sig.recursion);
@@ -263,11 +267,14 @@ ToolResult build_unified_report(const InsightContext& ctx) {
         emit_modules(out, ModuleAnalyzer().analyze_graph(
                               files_data, project_root, [&ref](SymbolID id) {
                                   return ref.get_callee_symbols(id);
-                              }));
+                              }),
+                     ctx.cap);
     }
-    emit_dependencies(out, compute_import_dependencies(
-                               indexer, files_data, project_root));
-    emit_dynamic(out, indexer, files_data, project_root, analyzer);
+    emit_dependencies(out,
+                      compute_import_dependencies(indexer, files_data,
+                                                  project_root),
+                      ctx.cap);
+    emit_dynamic(out, indexer, files_data, project_root, analyzer, ctx.cap);
     if (hd) {
         // Same producer as mode=statistics, so the two never disagree.
         emit_statistics(out, ctx.engine.build_statistics(
@@ -276,9 +283,10 @@ ToolResult build_unified_report(const InsightContext& ctx) {
                                  [&indexer](SymbolID id) {
                                      return indexer.ref_tracker()
                                          .get_outgoing_target_symbols(id);
-                                 }));
+                                 }),
+                        ctx.cap);
     }
-    emit_vocabulary(out, d.naming);
+    emit_vocabulary(out, d.naming, ctx.cap);
     if (objids) emit_object_ids_hint(out);
     emit_next_steps(out);
     return ToolResult{finalize_lcf(out), false};
@@ -311,7 +319,8 @@ ToolResult build_statistics_report(const InsightContext& ctx) {
                              [&indexer](SymbolID id) {
                                  return indexer.ref_tracker()
                                      .get_outgoing_target_symbols(id);
-                             }));
+                             }),
+                        ctx.cap);
     return ToolResult{finalize_lcf(out), false};
 }
 
@@ -357,7 +366,7 @@ ToolResult build_structure_report(const InsightContext& ctx) {
     if (s.generated > 0) out << " generated=" << s.generated;
     out << "\n"
         << "top_dirs:\n";
-    size_t shown = std::min(s.top_dirs.size(), size_t{10});
+    size_t shown = std::min(s.top_dirs.size(), ctx.cap(10));
     for (size_t i = 0; i < shown; ++i)
         out << "  " << s.top_dirs[i].first << ": " << s.top_dirs[i].second
             << " files\n";
@@ -435,7 +444,7 @@ ToolResult build_git_report(const InsightContext& ctx,
             return make_error_response("code_insight", detail);
         }
         emit_lcf_header(out, mode, 1, 0);  // placeholder: finalize_lcf rewrites tokens= from the body
-        emit_git_changes(out, report, project_root);
+        emit_git_changes(out, report, project_root, ctx.cap);
     } else {  // git_hotspots
         git::ChangeFrequencyParams fp = git::ChangeFrequencyParams::defaults();
         fp.time_window = params.value("time_window", std::string("30d"));
@@ -451,7 +460,7 @@ ToolResult build_git_report(const InsightContext& ctx,
             return make_error_response("code_insight",
                                        "git frequency analysis failed");
         emit_lcf_header(out, mode, 1, 0);  // placeholder: finalize_lcf rewrites tokens= from the body
-        emit_git_hotspots(out, report, win, project_root);
+        emit_git_hotspots(out, report, win, project_root, ctx.cap);
 
         // == RISK MATRIX == — churn x complexity, the "refactor here
         // first" join. Both signals existed for years (hotspots here,
@@ -517,7 +526,7 @@ ToolResult build_git_report(const InsightContext& ctx,
                     << "risk = normalized churn x normalized max "
                        "complexity over window=" << to_string(win)
                     << "\n";
-                size_t lim = std::min(rows.size(), size_t{10});
+                size_t lim = std::min(rows.size(), ctx.cap(10));
                 for (size_t i = 0; i < lim; ++i) {
                     const auto& r = rows[i];
                     bool hot = r.changes * 2 >= peak_changes;
@@ -575,7 +584,7 @@ ToolResult build_engine_detailed_report(const InsightContext& ctx,
             out << " (rows = declared modules/dirs; cohesion = share of "
                    "members in the dominant call-graph community)";
         out << "\n";
-        size_t shown = std::min(r.modules.size(), size_t{20});
+        size_t shown = std::min(r.modules.size(), ctx.cap(20));
         for (size_t i = 0; i < shown; ++i) {
             const auto& m = r.modules[i];
             out << "  " << m.name << ": type=" << m.type
@@ -595,14 +604,14 @@ ToolResult build_engine_detailed_report(const InsightContext& ctx,
         if (graph) {
             if (!r.split_dirs.empty()) {
                 out << "split (maps to several communities):";
-                size_t sl = std::min(r.split_dirs.size(), size_t{8});
+                size_t sl = std::min(r.split_dirs.size(), ctx.cap(8));
                 for (size_t i = 0; i < sl; ++i)
                     out << " " << r.split_dirs[i];
                 if (r.split_dirs.size() > sl)
                     out << " +" << (r.split_dirs.size() - sl);
                 out << "\n";
             }
-            size_t ml = std::min(r.misplaced_files.size(), size_t{12});
+            size_t ml = std::min(r.misplaced_files.size(), ctx.cap(12));
             if (ml > 0) {
                 out << "misplaced (joins another module's community; "
                        "shared/utility communities exempt):\n";
@@ -625,7 +634,7 @@ ToolResult build_engine_detailed_report(const InsightContext& ctx,
                     out << "  ... and " << (r.misplaced_files.size() - ml)
                         << " more\n";
             }
-            size_t cl = std::min(r.communities.size(), size_t{12});
+            size_t cl = std::min(r.communities.size(), ctx.cap(12));
             if (cl > 0) {
                 out << "actual (call-graph communities; refactoring "
                        "guide):\n";
@@ -649,7 +658,7 @@ ToolResult build_engine_detailed_report(const InsightContext& ctx,
                     out << "  ... and " << (r.communities.size() - cl)
                         << " more communities\n";
             }
-            size_t tl = std::min(r.tight_couplings.size(), size_t{12});
+            size_t tl = std::min(r.tight_couplings.size(), ctx.cap(12));
             if (tl > 0) {
                 out << "tight coupling (calls many internals; consider "
                        "an interface):\n";
@@ -668,13 +677,19 @@ ToolResult build_engine_detailed_report(const InsightContext& ctx,
         const auto& r = *resp.layer_analysis;
         out << "== LAYERS ==\n"
             << "total=" << r.layers.size() << "\n";
-        for (const auto& l : r.layers) {
+        const size_t shown =
+            std::min(r.layers.size(), ctx.cap(r.layers.size()));
+        for (size_t i = 0; i < shown; ++i) {
+            const auto& l = r.layers[i];
             out << "  " << l.name << ": depth=" << l.depth
                 << " modules=" << l.modules.size()
                 << " symbols=" << l.metrics.symbol_count
                 << " cohesion=" << fmt2(l.metrics.cohesion_score) << "\n";
         }
-        for (const auto& p : r.patterns) {
+        const size_t patterns =
+            std::min(r.patterns.size(), ctx.cap(r.patterns.size()));
+        for (size_t i = 0; i < patterns; ++i) {
+            const auto& p = r.patterns[i];
             out << "  pattern: " << p.name
                 << " confidence=" << fmt2(p.confidence) << "\n";
         }
@@ -688,7 +703,7 @@ ToolResult build_engine_detailed_report(const InsightContext& ctx,
             << " avg_components=" << fmt2(r.metrics.average_components)
             << " avg_cohesion=" << fmt2(r.metrics.avg_cohesion)
             << " avg_complexity=" << fmt2(r.metrics.avg_complexity) << "\n";
-        size_t shown = std::min(r.features.size(), size_t{20});
+        size_t shown = std::min(r.features.size(), ctx.cap(20));
         for (size_t i = 0; i < shown; ++i) {
             const auto& f = r.features[i];
             out << "  " << f.name
@@ -698,7 +713,10 @@ ToolResult build_engine_detailed_report(const InsightContext& ctx,
         }
         if (r.features.size() > shown)
             out << "  ... and " << (r.features.size() - shown) << " more\n";
-        for (const auto& d : r.cross_feature_deps) {
+        const size_t deps = std::min(r.cross_feature_deps.size(),
+                                     ctx.cap(r.cross_feature_deps.size()));
+        for (size_t i = 0; i < deps; ++i) {
+            const auto& d = r.cross_feature_deps[i];
             out << "  dep: " << d.feature_a << "->" << d.feature_b
                 << " type=" << d.type
                 << " strength=" << fmt2(d.strength) << "\n";
@@ -707,7 +725,7 @@ ToolResult build_engine_detailed_report(const InsightContext& ctx,
         const auto& terms = resp.domain_terms;
         out << "== TERMS ==\n"
             << "total=" << terms.size() << "\n";
-        size_t shown = std::min(terms.size(), size_t{30});
+        size_t shown = std::min(terms.size(), ctx.cap(30));
         for (size_t i = 0; i < shown; ++i) {
             const auto& t = terms[i];
             out << "  " << t.domain
