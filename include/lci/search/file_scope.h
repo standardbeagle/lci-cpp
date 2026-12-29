@@ -30,7 +30,7 @@ class FileScope {
     std::string_view root_;
     std::string scope_;  // The one path scope, without its spellings.
     bool scope_is_glob_;
-    std::vector<std::string_view> scopes_;
+    std::vector<std::string> scopes_;
     std::string error_;  // Before the two that it is about.
     std::unique_ptr<RE2> include_;
     std::unique_ptr<RE2> exclude_;

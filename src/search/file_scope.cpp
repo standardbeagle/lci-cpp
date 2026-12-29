@@ -23,6 +23,9 @@ bool path_in_scope(std::string_view rel, std::string_view scope,
 std::string plain_scope(std::string scope, std::string_view root) {
     std::replace(scope.begin(), scope.end(), '\\', '/');
     while (scope.size() > 1 && scope.ends_with('/')) scope.pop_back();
+    while (root.size() > 1 && (root.ends_with('/') || root.ends_with('\\'))) {
+        root.remove_suffix(1);
+    }
     if (scope == root) return {};
     scope = std::string(relative_to_root(scope, root));
     if (scope.starts_with("./")) scope.erase(0, 2);
@@ -53,10 +56,13 @@ FileScope::FileScope(const SearchOptions& options, std::string_view root)
         exclude_ = compiled(options.exclude_pattern, "exclude_pattern", error_);
     }
     scopes_.reserve(options.path_scopes.size());
-    for (std::string_view scope : options.path_scopes) {
-        if (scope.starts_with("./")) scope.remove_prefix(2);
-        while (scope.size() > 1 && scope.ends_with('/')) scope.remove_suffix(1);
-        scopes_.push_back(scope);
+    for (const auto& path : options.path_scopes) {
+        std::string scope = plain_scope(path, root);
+        if (scope.empty()) {  // All of it, whatever the others say.
+            scopes_.clear();
+            break;
+        }
+        scopes_.push_back(std::move(scope));
     }
 }
 

@@ -6,6 +6,7 @@
 #include <lci/mcp/handlers_core.h>
 #include <lci/mcp/handlers_explore.h>
 #include <lci/search/element_search.h>
+#include <lci/search/file_scope.h>
 #include <lci/search/search_engine.h>
 
 #include <nlohmann/json.hpp>
@@ -148,7 +149,6 @@ TEST_F(ProjectDictionaryTest, DividersInAGlossaryAreNoTerms) {
     EXPECT_EQ(index_->dictionary()->terms().size(), 2u);
 }
 
-#ifndef _WIN32
 TEST_F(ProjectDictionaryTest, AClearedIndexHasNoWords) {
     index();
     ASSERT_GT(index_->dictionary()->named_with("folder"), 0);
@@ -156,6 +156,7 @@ TEST_F(ProjectDictionaryTest, AClearedIndexHasNoWords) {
     EXPECT_EQ(index_->dictionary()->named_with("folder"), 0);
 }
 
+#ifndef _WIN32
 TEST_F(ProjectDictionaryTest, AGlossaryElsewhereIsNotRead) {
     const auto outside = test::unique_temp_dir("lci_glossary_outside_");
     std::filesystem::create_directories(outside);
@@ -184,6 +185,30 @@ TEST_F(ProjectDictionaryTest, PathOfDictIsReadInAnySpelling) {
         EXPECT_EQ(found(same), in_src) << same;
     }
     EXPECT_EQ(found("."), found(""));
+    EXPECT_EQ(found(root_.generic_string()), found(""));
+
+    // The same for the paths of the command line and /dict, and with a root
+    // that ends in a slash.
+    const auto in_paths = [&](std::vector<std::string> paths) {
+        SearchOptions options;
+        options.path_scopes = std::move(paths);
+        return dictionary_answer(*index_, "worktree folder", options,
+                                 kDefaultLevels, kElementsShown)["elements"]
+            .size();
+    };
+    for (const std::string& same :
+         {std::string("src/"), std::string("./src"), std::string("src\\"),
+          (root_ / "src").generic_string()}) {
+        EXPECT_EQ(in_paths({same}), in_src) << same;
+    }
+    EXPECT_EQ(in_paths({"."}), found(""));
+    EXPECT_EQ(in_paths({"src", "./"}), found(""));
+    EXPECT_EQ(in_paths({"sr"}), 0u);
+    SearchOptions whole;
+    whole.path_scope = "/repo";
+    EXPECT_TRUE(FileScope(whole, "/repo/").has("/repo/a.cs"));
+    whole.path_scope = "/other";
+    EXPECT_FALSE(FileScope(whole, "/repo/").has("/repo/a.cs"));
     EXPECT_GT(found("."), in_src);
     EXPECT_EQ(found("sr"), 0u);
 }
