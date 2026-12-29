@@ -1591,6 +1591,8 @@ std::string derive_receiver_type(const EnhancedSymbol& es) {
         }
         if (!qual.empty()) return std::string(bare_type_name(qual));
     }
+    // `friend void f();` declares a function outside of the class around it.
+    if (st == SymbolType::Function && es.symbol.is_prototype()) return {};
     const auto& chain = es.scope_chain;
     for (size_t i = chain.size(); i > 0; --i) {
         const ScopeInfo& sc = chain[i - 1];
@@ -1722,7 +1724,9 @@ std::string_view take_last_scope(std::string_view& qualifier) {
 bool names_the_scope(const SymbolStore& symbols, std::string_view qualifier,
                      const EnhancedSymbol& prototype) {
     const ScopeChain& scopes = prototype.scope_chain;
-    for (size_t i = scopes.size(); i > 0; --i) {
+    // The class around a `friend` is no part of the function's name.
+    const bool member = prototype.symbol.type != SymbolType::Function;
+    for (size_t i = member ? scopes.size() : 0; i > 0; --i) {
         const ScopeInfo& scope = scopes[i - 1];
         if (scope.type != ScopeType::Class && scope.type != ScopeType::Struct)
             continue;
@@ -1777,7 +1781,9 @@ SymbolID ReferenceTracker::resolve_to_prototype(
     const auto split = receiver_and_name(full_name);
     const std::string_view receiver = split.first;
     const std::string_view name = split.second;
-    if (ref.type_position) return 0;
+    if (ref.type_position || ref.type == ReferenceType::Extends ||
+        ref.type == ReferenceType::Implements)
+        return 0;
     // The type of the receiver is not known, so any type could be meant.
     if (ref.foreign_receiver && receiver.empty()) return 0;
     const auto owner = file_resolution_meta_.find(owner_fid);

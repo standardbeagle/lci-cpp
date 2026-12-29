@@ -673,6 +673,8 @@ void UnifiedExtractor::add_prototype(TSNode node, TSNode name_node,
     Symbol* sym = add_declaration(node, name_node, type);
     if (sym == nullptr) return;
     describe_callable(*sym, node);
+    // Of this function: `void f(int), g(int, int);` declares two.
+    sym->parameter_count = count_parameter_names(ts_node_parent(name_node));
     sym->declaration_only = true;
     sym->abstract_method = abstract;
     note_declaration(node, extract_signature(node));

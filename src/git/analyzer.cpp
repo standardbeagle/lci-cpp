@@ -319,8 +319,8 @@ bool Analyzer::parse_changed_files(
             auto type = std::string(to_string(sym.type));
             if (type != "function" && type != "method") continue;
 
-            post_names.insert(sym.name);
             if (sym.is_prototype()) continue;
+            post_names.insert(sym.name);
 
             SymbolInfo si;
             si.name = sym.name;
@@ -370,6 +370,7 @@ bool Analyzer::extract_symbol_names(std::string_view content,
     for (const auto& sym : extracted.symbols) {
         auto type = std::string(to_string(sym.type));
         if (type != "function" && type != "method") continue;
+        if (sym.is_prototype()) continue;
         out.insert(sym.name);
     }
     return true;
