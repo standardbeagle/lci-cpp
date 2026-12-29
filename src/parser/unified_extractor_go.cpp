@@ -118,6 +118,7 @@ void UnifiedExtractor::extract_type_declaration(TSNode node) {
                                ts_node_start_point(elem), ts_node_end_point(elem));
                 method.parameter_count = count_parameter_names(elem);
                 method.declaration_only = true;
+                method.abstract_method = true;
             }
         }
     }

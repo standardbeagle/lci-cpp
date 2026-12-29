@@ -44,8 +44,10 @@ bool UnifiedExtractor::is_rust_test_scaffold(TSNode node) {
 void UnifiedExtractor::extract_rust_method(TSNode node) {
     Symbol* sym = extract_method(node);
     // Rust trait method declarations (`fn method(&self);`) carry no body.
-    if (sym != nullptr && get_node_type(node) == "function_signature_item")
+    if (sym != nullptr && get_node_type(node) == "function_signature_item") {
         sym->declaration_only = true;
+        sym->abstract_method = true;
+    }
 }
 
 void UnifiedExtractor::extract_impl(TSNode node) {

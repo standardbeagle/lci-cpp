@@ -90,7 +90,7 @@ CloneReport CloneDetector::analyze(MasterIndex& index,
         std::string rel = git::normalize_rel(index.get_file_path(fid), std::string(project_root));
 
         for (const auto& sym : rt_snap->get_file_enhanced_symbols(fid)) {
-            if (sym == nullptr) continue;
+            if (sym == nullptr || sym->symbol.is_prototype()) continue;
             auto type = sym->symbol.type;
             if (type != SymbolType::Function && type != SymbolType::Method)
                 continue;

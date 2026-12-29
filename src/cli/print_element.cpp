@@ -125,7 +125,8 @@ void print_element(const nlohmann::json& e, std::string_view indent) {
     if (e.contains("name")) {
         if (e.contains("file")) head = e["file"].get<std::string>() + ":";
         head += std::to_string(e.at("line").get<int>()) + ": " +
-                e.at("type").get<std::string>() + " ";
+                e.at("type").get<std::string>() +
+                (e.value("declaration", false) ? " declaration " : " ");
     } else {
         head = e.at("object_id").get<std::string>() + " ";
     }

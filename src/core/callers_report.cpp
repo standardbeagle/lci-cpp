@@ -6,6 +6,7 @@
 
 #include <absl/container/flat_hash_map.h>
 
+#include <lci/core/element_levels.h>
 #include <lci/language_map.h>
 
 namespace lci {
@@ -134,6 +135,22 @@ bool is_implementation(const EnhancedSymbol& def,
     });
 }
 
+/// The list has the body of this prototype: the two are one definition.
+bool has_body_in(const std::vector<Snapshot::SymbolHandle>& all,
+                 const EnhancedSymbol& prototype, const Snapshot& snap,
+                 FamilyLookup& family_of) {
+    if (!prototype.symbol.is_prototype()) return false;
+    if (snap.body_of_prototype(prototype) != prototype.id) return true;
+    const LangFamily family = family_of(prototype.symbol.file_id);
+    return std::any_of(all.begin(), all.end(), [&](const auto& d) {
+        return !d->symbol.declaration_only &&
+               d->symbol.name == prototype.symbol.name &&
+               d->symbol.type == prototype.symbol.type &&
+               d->receiver_type == prototype.receiver_type &&
+               same_family(family_of(d->symbol.file_id), family);
+    });
+}
+
 /// Every dynamic site has one implementation of the name in its language: a
 /// call through an unknown receiver that means indexed code at all means it.
 /// Such a site does not name the type, so for `Type::name` the other types
@@ -246,11 +263,13 @@ nlohmann::json build_callers_report(
 
     nlohmann::json defs = nlohmann::json::array();
     for (const auto& d : result.definitions) {
+        if (has_body_in(result.definitions, *d, snap, family_of)) continue;
         nlohmann::json j;
         j["name"] = d->symbol.name;
         j["type"] = std::string(to_string(d->symbol.type));
         j["file_path"] = path_of(d->symbol.file_id);
         j["line"] = d->symbol.line;
+        ElementLevels::declaration(j, *d);
         defs.push_back(std::move(j));
     }
     out["definitions"] = std::move(defs);

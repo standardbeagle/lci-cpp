@@ -252,7 +252,14 @@ ExpansionEngine::ResolveStart ExpansionEngine::resolve_start(
         matches.push_back(h);
     }
 
-    // A symbol of that very name stands before members like `Store::Open`.
+    // A body stands before what only declares it, and a symbol of that very
+    // name before members like `Store::Open`.
+    const auto is_declaration = [](const auto& h) {
+        return h->symbol.declaration_only;
+    };
+    if (!std::all_of(matches.begin(), matches.end(), is_declaration)) {
+        std::erase_if(matches, is_declaration);
+    }
     const auto is_member = [&](const auto& h) {
         return h->symbol.name != symbol_name;
     };
