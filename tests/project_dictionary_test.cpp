@@ -149,6 +149,13 @@ TEST_F(ProjectDictionaryTest, DividersInAGlossaryAreNoTerms) {
 }
 
 #ifndef _WIN32
+TEST_F(ProjectDictionaryTest, AClearedIndexHasNoWords) {
+    index();
+    ASSERT_GT(index_->dictionary()->named_with("folder"), 0);
+    ASSERT_TRUE(index_->clear());
+    EXPECT_EQ(index_->dictionary()->named_with("folder"), 0);
+}
+
 TEST_F(ProjectDictionaryTest, AGlossaryElsewhereIsNotRead) {
     const auto outside = test::unique_temp_dir("lci_glossary_outside_");
     std::filesystem::create_directories(outside);
