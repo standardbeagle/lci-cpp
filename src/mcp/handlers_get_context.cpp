@@ -95,16 +95,16 @@ std::vector<std::string> extract_oid_prefix(std::string_view s) {
     return out;
 }
 
-/// Mode presets (Go applyContextLookupMode, handlers.go:2327). Mutates params
-/// in place. Unrecognized non-empty modes normalize to "full" (Go's
-/// `default:` case); an empty mode is left untouched (compact id path).
+/// The names `mode` takes; an empty mode is no mode.
+constexpr std::string_view kContextModes[] = {
+    "full", "quick", "relationships", "semantic", "usage", "variables"};
 
 }  // namespace
 
-void apply_context_lookup_mode(nlohmann::json& params) {
-    if (!params.is_object()) return;
+std::string apply_context_lookup_mode(nlohmann::json& params) {
+    if (!params.is_object()) return {};
     std::string mode = params.value("mode", "");
-    if (mode.empty()) return;  // No mode → no preset.
+    if (mode.empty()) return {};  // No mode → no preset.
     auto set_if_unset = [&](const char* key, auto val) {
         if (!params.contains(key)) params[key] = val;
     };
@@ -137,15 +137,16 @@ void apply_context_lookup_mode(nlohmann::json& params) {
             params["include_sections"] = {"variables"};
         }
     } else {
-        // Unrecognized non-empty mode → "full" (Go applyContextLookupMode
-        // `default: args.Mode = "full"`, handlers.go:2372-2374). Go dispatches
-        // any Mode != "" to the rich mode path, so an unknown mode yields the
-        // rich context/metadata/performance envelope, not the compact one.
-        // Mirror the default's SHALLOW normalization only: set mode=full so
-        // rich_request fires downstream; do NOT apply the "full" branch's
-        // max_depth/include_ai_text presets (Go's default case doesn't either).
-        params["mode"] = "full";
+        std::string error = "unknown mode '" + mode + "'; valid modes:";
+        const char* separator = " ";
+        for (const std::string_view name : kContextModes) {
+            error += separator;
+            error += name;
+            separator = ", ";
+        }
+        return error;
     }
+    return {};
 }
 
 /// Returns true if `section` is allowed by include/exclude_sections (if set).
@@ -353,7 +354,9 @@ ToolResult handle_get_context(const nlohmann::json& params,
 
     // Apply mode-specific defaults (depth, sections, etc.) before reading
     // params downstream. mode="full" sets max_depth=5 when unset.
-    apply_context_lookup_mode(p);
+    if (std::string error = apply_context_lookup_mode(p); !error.empty()) {
+        return make_error_response("get_context", error);
+    }
 
     // Go validateGetContextParams (internal/mcp/handlers.go): exactly one of
     // 'id' or 'name' must be supplied. Fail fast — no silent empty result.

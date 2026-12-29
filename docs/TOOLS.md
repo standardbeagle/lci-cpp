@@ -231,7 +231,7 @@ hierarchy and purity. `id` and `name` are mutually exclusive.
 | `mode` | string | (empty) | `full` (depth 5, ai text), `quick` (depth 2, sections relationships+structure), `relationships`, `semantic`, `usage`, `variables`. |
 | `include_call_hierarchy` | boolean | false | Adds `caller_names[]`/`callees[]`/`call_tree` (name path only); integer `callers` is unaffected. |
 | `max_depth` | int | 1 (or mode preset) | Call-tree depth, clamped [1, 10]. |
-| `include_sections` / `exclude_sections` | array | — | Whitelist/blacklist of `relationships`, `variables`, `semantic`, `structure`, `usage`, `ai`. |
+| `include_sections` / `exclude_sections` | array | — | Whitelist/blacklist of `relationships`, `variables`, `semantic`, `structure`, `usage`, `ai`; `callers`/`callees` also name the call hierarchy (relationships). The rich `context` holds only the requested sections. |
 | `include_ai_text` | boolean | true (`quick`: false) | Fill the `ai` section's prose fields. |
 | `confidence_threshold` | number | 0.3 | Drop relationship references scored below it. A value outside [0, 1] is an error. |
 | `symbol` + `path` | string | (empty) | Auto-search path: if both set with no `id`, returns a workflow hint, not context. |
@@ -248,7 +248,12 @@ adds `caller_names[]`, `callees[]`, `call_tree` (cycle-marked) and
 receiver type is unknown and that has no entry in `caller_names`); the
 hierarchy lists are separate keys so `callers` keeps one type in every mode.
 
-**Errors**: neither `id` nor `name`; both `id` and `name`; per-id resolution
+A rich (mode/section) request adds `context`, `metadata` and `performance`
+{`total_time_ms`, `component_breakdown`: measured milliseconds for each section
+filled, including those filled because a requested one reads them}.
+
+**Errors**: neither `id` nor `name`; both `id` and `name`; an unknown `mode` or
+section name; per-id resolution
 errors collected in `errors[]`; index unavailable.
 
 ---
