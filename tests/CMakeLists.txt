@@ -220,6 +220,29 @@ set_tests_properties(lci_memory_soak PROPERTIES
 endif()
 
 # ---------------------------------------------------------------------------
+# What the files that once took gigabytes cost now, on generated ones. A
+# program of its own: it reads the process's heap, with glibc's allocator.
+# ---------------------------------------------------------------------------
+if(NOT WIN32 AND NOT APPLE)
+    add_executable(lci_index_defense_tests soak/index_defense_test.cpp)
+    target_include_directories(lci_index_defense_tests PRIVATE
+        "${CMAKE_SOURCE_DIR}/include"
+        "${CMAKE_BINARY_DIR}/generated"
+        "${CMAKE_CURRENT_SOURCE_DIR}"
+    )
+    target_link_libraries(lci_index_defense_tests PRIVATE
+        lci_lib
+        GTest::gtest_main
+    )
+    gtest_discover_tests(lci_index_defense_tests
+        DISCOVERY_TIMEOUT ${LCI_TEST_DISCOVERY_TIMEOUT}
+        PROPERTIES
+            LABELS "soak"
+            TIMEOUT 600
+    )
+endif()
+
+# ---------------------------------------------------------------------------
 # Index-size smoke tests (large long-tail repos across languages)
 # ---------------------------------------------------------------------------
 # Indexes real oversized repos (next.js, dotnet/runtime, kubernetes, ...)
