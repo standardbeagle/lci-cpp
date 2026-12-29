@@ -2,11 +2,7 @@
 // unit tests in tests/cli_test.cpp can exercise the pure logic without going
 // through the full CLI/server pipeline. Not part of the public API.
 //
-// Two filters are exposed:
-//
-//   - `path_is_test(path)` — Returns true if the path matches any test-file
-//     convention (`_test.`, `.test.`, `.spec.`, `test_*`, trailing `Test`/
-//     `Tests` suffix, or a `tests/` / `test/` directory component).
+// Exposed:
 //
 //   - `apply_exclude_tests`, `apply_exclude_comments`, `widen_context_blocks`
 //     — JSON transforms over the server's `results` array. Pure functions
@@ -23,21 +19,17 @@
 #include <nlohmann/json.hpp>
 #include <re2/re2.h>
 
+#include <lci/path_classifier.h>
+
 namespace lci {
 namespace cli {
 namespace grep_filters {
 
-/// Returns true if `path` looks like a test file. Recognizes the basename
-/// patterns handled by `lci::is_test_file` (`_test.`, `.test.`, `.spec.`,
-/// `test_*`) plus the trailing `Test`/`Tests` suffix used by GoogleTest-style
-/// C++ files (`FooTest.cpp`, `FooTests.cpp`), and any path that has a
-/// `tests/` or `test/` directory component. Paths in lci's pipeline are
-/// normalized to forward slashes.
-bool path_is_test(std::string_view path);
-
-/// Filters out result rows whose path matches `path_is_test()`. Stable order
-/// (preserves the input array's ordering for non-dropped rows).
-nlohmann::json apply_exclude_tests(nlohmann::json results);
+/// Drops the rows of test files, by the file attribute of their path below
+/// `root`. Keeps the order of the others.
+nlohmann::json apply_exclude_tests(
+    nlohmann::json results, const PathClassifier& classifier = PathClassifier(),
+    std::string_view root = {});
 
 /// Filters out result rows whose match line looks like it lives inside a
 /// comment. Reads the match line from the embedded `context` block when

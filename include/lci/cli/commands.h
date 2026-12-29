@@ -85,6 +85,11 @@ std::unique_ptr<Client> ensure_server_running(
     ServerWait wait = ServerWait::IndexReady,
     OtherBuild other_build = OtherBuild::Restart);
 
+/// The root as the server at `client` spells it, so the one its paths start
+/// with: a command can name it otherwise (`-r .`, a link). `root` if it does
+/// not say.
+std::string served_root(Client& client, const std::string& root);
+
 /// "unix" (AF_UNIX socket path) or "tcp" (127.0.0.1:<port>, Windows): how a
 /// server address from this build is reached.
 const char* server_transport();
