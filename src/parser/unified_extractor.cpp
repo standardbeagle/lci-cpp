@@ -50,7 +50,8 @@ std::string_view directive_word(std::string_view line) {
     return line.substr(at, end - at);
 }
 
-FirstBranches first_branches(std::string_view content) {
+/// `joins_lines`: a `\\` at its end carries a directive on, as in C.
+FirstBranches first_branches(std::string_view content, bool joins_lines) {
     FirstBranches out{std::string(content), {}, {}};
     std::vector<bool> past_first;  // for each open `#if`
     int hidden = 0;                // how many of them are past the first
@@ -80,7 +81,7 @@ FirstBranches first_branches(std::string_view content) {
                 ++hidden;
             }
         }
-        continued = conditional && line.ends_with('\\');
+        continued = joins_lines && conditional && line.ends_with('\\');
 
         if (conditional) {
             out.directives.push_back(
@@ -96,17 +97,16 @@ FirstBranches first_branches(std::string_view content) {
     return out;
 }
 
-/// The first and the last line, from 0, of each error below `root`.
-std::vector<std::pair<uint32_t, uint32_t>> error_lines(TSNode root) {
-    std::vector<std::pair<uint32_t, uint32_t>> errors;
+/// Calls `found` with each error node below `root`.
+template <typename Found>
+void for_each_error(TSNode root, const Found& found) {
     // A cursor: the children by index would cost the square of their number.
     TSTreeCursor cursor = ts_tree_cursor_new(root);
     for (bool more = true; more;) {
         const TSNode node = ts_tree_cursor_current_node(&cursor);
         const bool inside = ts_node_has_error(node);
         if (inside && (ts_node_is_error(node) || ts_node_is_missing(node))) {
-            errors.emplace_back(ts_node_start_point(node).row,
-                                ts_node_end_point(node).row);
+            found(node);
         }
         if (inside && ts_tree_cursor_goto_first_child(&cursor)) continue;
         while (!ts_tree_cursor_goto_next_sibling(&cursor)) {
@@ -117,22 +117,23 @@ std::vector<std::pair<uint32_t, uint32_t>> error_lines(TSNode root) {
         }
     }
     ts_tree_cursor_delete(&cursor);
-    return errors;
 }
 
 /// The tree of the first branches, if it has fewer errors than `root`; else
 /// null. It is only tried for an error that touches a conditional directive.
 UniqueTree parse_with_fewer_errors(const FirstBranches& first,
                                    std::string_view ext, TSNode root) {
-    const auto errors = error_lines(root);
     const auto& directives = first.directives;
-    const bool at_directive = std::any_of(
-        errors.begin(), errors.end(), [&](const auto& error) {
-            const uint32_t from = error.first == 0 ? 0 : error.first - 1;
-            const auto next = std::lower_bound(directives.begin(),
-                                               directives.end(), from);
-            return next != directives.end() && *next <= error.second + 1;
-        });
+    int errors = 0;
+    bool at_directive = false;
+    for_each_error(root, [&](TSNode error) {
+        ++errors;
+        const uint32_t row = ts_node_start_point(error).row;
+        const auto next = std::lower_bound(
+            directives.begin(), directives.end(), row == 0 ? 0 : row - 1);
+        at_directive |= next != directives.end() &&
+                        *next <= ts_node_end_point(error).row + 1;
+    });
     if (!at_directive) return nullptr;
 
     Language language{};
@@ -142,11 +143,36 @@ UniqueTree parse_with_fewer_errors(const FirstBranches& first,
     UniqueTree tree(ts_parser_parse_string(
         parser.get(), nullptr, first.text.data(),
         static_cast<uint32_t>(first.text.size())));
-    if (!tree ||
-        error_lines(ts_tree_root_node(tree.get())).size() >= errors.size()) {
-        return nullptr;
-    }
-    return tree;
+    if (!tree) return nullptr;
+    int left = 0;
+    for_each_error(ts_tree_root_node(tree.get()), [&](TSNode) { ++left; });
+    return left < errors ? std::move(tree) : nullptr;
+}
+
+/// By line, from 0: true where an error of the tree below `root` can hide a
+/// function or a type: on its own lines, and in all of a declarator around it.
+std::vector<bool> damaged_lines(TSNode root, std::size_t lines) {
+    std::vector<bool> damaged(lines);
+    for_each_error(root, [&](TSNode error) {
+        const TSNode parent = ts_node_parent(error);
+        const bool in_declarator =
+            !ts_node_is_null(parent) &&
+            std::string_view(ts_node_type(parent)).ends_with("declarator");
+        const TSNode around = in_declarator ? parent : error;
+        const std::size_t end = std::min<std::size_t>(
+            ts_node_end_point(around).row + std::size_t{1}, lines);
+        for (std::size_t line = ts_node_start_point(around).row; line < end;
+             ++line) {
+            damaged[line] = true;
+        }
+    });
+    return damaged;
+}
+
+/// Whether `lines`, by line from 0, marks the line `line`, from 1.
+bool is_marked(const std::vector<bool>& lines, int line) {
+    return line >= 1 && line <= static_cast<int>(lines.size()) &&
+           lines[static_cast<std::size_t>(line - 1)];
 }
 
 bool is_function_or_type(const Symbol& symbol) {
@@ -157,7 +183,9 @@ bool is_function_or_type(const Symbol& symbol) {
         case SymbolType::Class:
         case SymbolType::Interface:
         case SymbolType::Struct:
+        case SymbolType::Record:
         case SymbolType::Enum:
+        case SymbolType::Delegate:
         case SymbolType::Type:
             return true;
         default:
@@ -286,40 +314,62 @@ void UnifiedExtractor::extract(TSTree* tree) {
     FirstBranches first;
     UniqueTree first_tree;
     if ((is_c_family() || lang_ == LangId::CSharp) && ts_node_has_error(root)) {
-        first = first_branches(content_);
+        first = first_branches(content_, is_c_family());
         first_tree = parse_with_fewer_errors(first, ext_, root);
     }
+    SideEffectResultMap other_files;
+    if (first_tree && side_effects_) other_files = side_effects_->take_results();
     visit_node(root);
     if (first_tree) {
-        // The tree of the whole text tells about the other branches only. But
-        // an error that is left can hide a function that this tree has.
+        // The tree of the whole text tells about the other branches only, and
+        // about functions and types that an error left in this tree can hide.
+        const TSNode first_root = ts_tree_root_node(first_tree.get());
+        const std::vector<bool> damaged =
+            damaged_lines(first_root, first.other_branch.size());
         std::vector<Symbol> named;
-        const bool errors_left =
-            ts_node_has_error(ts_tree_root_node(first_tree.get()));
-        if (errors_left) {
-            std::copy_if(symbols_.begin(), symbols_.end(),
-                         std::back_inserter(named), is_function_or_type);
+        std::copy_if(symbols_.begin(), symbols_.end(),
+                     std::back_inserter(named), [&](const Symbol& symbol) {
+                         return is_function_or_type(symbol) &&
+                                is_marked(damaged, symbol.line);
+                     });
+        auto declarations = declarations_;
+        absl::erase_if(declarations, [&](const auto& entry) {
+            return !is_marked(damaged, entry.first.line + 1);
+        });
+        auto complexity = complexity_;
+        std::erase_if(complexity, [&](const auto& entry) {
+            return !is_marked(damaged, entry.first.line);
+        });
+        if (side_effects_) {
+            auto records = side_effects_->take_results();
+            absl::erase_if(records, [&](const auto& entry) {
+                const int line = entry.second.start_line;
+                return !is_marked(first.other_branch, line) &&
+                       !is_marked(damaged, line);
+            });
+            side_effects_->merge_results(std::move(records));
         }
-        auto declarations = errors_left ? declarations_ : decltype(declarations_){};
-        auto complexity = errors_left ? complexity_ : decltype(complexity_){};
         keep_only(first.other_branch);
         const std::string_view whole = std::exchange(content_, first.text);
-        visit_node(ts_tree_root_node(first_tree.get()));
+        visit_node(first_root);
         content_ = whole;
         lines_.clear();  // views into the text of the first branches
         lines_initialized_ = false;
-        if (errors_left) {
-            absl::flat_hash_set<std::pair<int, std::string>> listed;
-            for (const Symbol& s : symbols_) listed.emplace(s.line, s.name);
-            for (Symbol& s : named) {
-                if (listed.emplace(s.line, s.name).second)
-                    symbols_.push_back(std::move(s));
-            }
-            // What stands first for a place counts.
-            declarations_.insert(declarations.begin(), declarations.end());
-            complexity_.insert(complexity_.end(), complexity.begin(),
-                               complexity.end());
+        if (side_effects_) side_effects_->merge_results(std::move(other_files));
+
+        // Where this tree has a function or a type, the other misread it.
+        absl::flat_hash_set<int> listed;
+        for (const Symbol& symbol : symbols_) {
+            if (is_function_or_type(symbol)) listed.insert(symbol.line);
         }
+        for (Symbol& symbol : named) {
+            if (!listed.contains(symbol.line))
+                symbols_.push_back(std::move(symbol));
+        }
+        // What stands first for a place counts.
+        declarations_.insert(declarations.begin(), declarations.end());
+        complexity_.insert(complexity_.end(), complexity.begin(),
+                           complexity.end());
         const auto by_line = [](const auto& a, const auto& b) {
             return a.line < b.line;
         };
@@ -341,10 +391,7 @@ void UnifiedExtractor::extract(TSTree* tree) {
 }
 
 void UnifiedExtractor::keep_only(const std::vector<bool>& lines) {
-    const auto left_out = [&](int line) {  // from 1
-        return line < 1 || line > static_cast<int>(lines.size()) ||
-               !lines[static_cast<std::size_t>(line - 1)];
-    };
+    const auto left_out = [&](int line) { return !is_marked(lines, line); };
     const auto out_by_line = [&](const auto& found) {
         return left_out(found.line);
     };
