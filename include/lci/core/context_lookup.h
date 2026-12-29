@@ -2,6 +2,7 @@
 
 #include <atomic>
 #include <memory>
+#include <string_view>
 #include <vector>
 
 #include <lci/core/context_lookup_types.h>
@@ -132,5 +133,9 @@ class ContextLookupEngine {
     GraphPropagator* graph_propagator_{nullptr};
     SemanticAnnotator* semantic_annotator_{nullptr};
 };
+
+/// Whether `sym` is a variable of a function inside the class or struct
+/// `class_name`: it lies in the class, but is no member of it.
+bool is_local_in_class(const EnhancedSymbol& sym, std::string_view class_name);
 
 }  // namespace lci

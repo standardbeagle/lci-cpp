@@ -131,6 +131,25 @@ std::vector<VariableInfo> get_used_global_variables(const Snapshot& snap,
     return used;
 }
 
+}  // namespace
+
+bool is_local_in_class(const EnhancedSymbol& sym, std::string_view class_name) {
+    // A field that a method body declares (self.x = ...) stays a member.
+    if (sym.symbol.type != SymbolType::Variable) return false;
+    bool in_class = false;  // the chain runs from outermost to innermost
+    for (const auto& scope : sym.scope_chain) {
+        if (scope.type == ScopeType::Function ||
+            scope.type == ScopeType::Method) {
+            if (in_class) return true;
+        } else if (scope.name == class_name) {
+            in_class = true;
+        }
+    }
+    return false;
+}
+
+namespace {
+
 // getClassVariables — Field/Variable symbols nested in the class/struct by BOTH
 // line range AND scope-chain membership (dual gate). Accepts Class and Struct.
 std::vector<VariableInfo> get_class_variables(const Snapshot& snap,
@@ -161,7 +180,7 @@ std::vector<VariableInfo> get_class_variables(const Snapshot& snap,
                 break;
             }
         }
-        if (!belongs) continue;
+        if (!belongs || is_local_in_class(*sym, oid.name)) continue;
 
         VariableInfo info;
         info.name = std::string(sym->symbol.name);
