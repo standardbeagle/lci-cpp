@@ -1,6 +1,7 @@
 #pragma once
 
 #include <atomic>
+#include <chrono>
 #include <cstdint>
 #include <functional>
 #include <memory>
@@ -280,8 +281,9 @@ class MasterIndex {
         int64_t elapsed_ms{0};
     };
 
-    /// Returns a snapshot of the current indexing run, or an idle
-    /// snapshot when no run is in flight. Thread-safe — readers may
+    /// Returns a snapshot of the current indexing run (Merging once the
+    /// files are parsed and until the run ends), or an idle snapshot when no
+    /// run is in flight. Thread-safe — readers may
     /// poll while the pipeline is active without racing the writer.
     IndexingProgressSnapshot get_progress() const;
 
@@ -569,6 +571,10 @@ class MasterIndex {
     // `stop_mu_`.
     std::atomic<bool> stop_requested_{false};
     Pipeline* active_pipeline_{nullptr};
+    // What the run's pipeline had reached when it was withdrawn, and when:
+    // integration and publishing still follow. Guarded by stop_mu_.
+    std::optional<IndexingProgressSnapshot> committing_;
+    std::chrono::steady_clock::time_point committing_since_{};
     SideEffectAnalyzer* side_effect_sink_{nullptr};
     bool of_the_disk_{true};  // Set before the first generation.
     bool side_effects_missing_{false};  // Guarded by bulk_mu_.

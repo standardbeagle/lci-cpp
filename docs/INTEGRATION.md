@@ -162,6 +162,9 @@ every POST route the server registers:
 }
 ```
 
+`progress` is 1.0 when the server is ready. While the first index is built it
+is the share of files parsed, below 1.
+
 A server without `api_version` predates this document and has neither
 `/summary` nor `/modules`. Treat it as version 0.
 

@@ -158,7 +158,15 @@ void IndexServer::handle_status(const httplib::Request& /*req*/,
     j["file_count"] = fc;
     j["symbol_count"] = sc;
     j["indexing_active"] = active;
-    j["progress"] = ready ? 1.0 : 0.0;
+    // 1.0 means ready. Before that, the share of files parsed, held under 1
+    // while the parsed files are still being published.
+    double fraction = ready ? 1.0 : 0.0;
+    if (!ready && progress.files_total > 0 &&
+        progress.phase != MasterIndex::IndexingPhase::Scanning) {
+        fraction = std::min(0.99, static_cast<double>(progress.files_scanned) /
+                                      progress.files_total);
+    }
+    j["progress"] = fraction;
     j["indexing_progress"] = std::move(indexing_progress);
     // Feature detection for third-party clients (docs/INTEGRATION.md).
     j["api_version"] = kHttpApiVersion;
