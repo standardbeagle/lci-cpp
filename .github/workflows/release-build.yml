@@ -74,10 +74,20 @@ jobs:
             -G Ninja \
             -DFETCHCONTENT_BASE_DIR=$PWD/.deps-release-gcc-13 \
             -DLCI_VERSION="${RELEASE_TAG#v}" \
+            -DLCI_STATIC_GCC_RUNTIME=ON \
             -DCMAKE_TOOLCHAIN_FILE=$VCPKG_ROOT/scripts/buildsystems/vcpkg.cmake
 
       - name: Build
         run: cmake --build build/release --parallel
+
+      - name: The binary needs no GCC runtime
+        run: |
+          needed="$(readelf -d build/release/src/lci | grep NEEDED)"
+          echo "$needed"
+          if grep -E 'libstdc\+\+|libgcc_s|tcmalloc' <<<"$needed"; then
+            echo "::error::lci links a library that the release links statically."
+            exit 1
+          fi
 
       # Same gate as suite.yml's Linux leg: the full ctest preset (unit,
       # integration goldens, soak), so a tag cannot ship a binary that only

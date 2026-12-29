@@ -85,8 +85,9 @@ cpack -G DEB    # produces lci-<version>-Linux.deb
 
 The CPack output contains only `bin/lci`. Tree-sitter grammars are statically
 linked. A vcpkg build, which is how releases are made, links its other libraries
-statically too and leaves libc, libm, libstdc++ and libgcc_s dynamic. Release
-binaries need glibc 2.38 or newer (Ubuntu 24.04 or equivalent). The `.deb` and
+statically too. Release builds also set `LCI_STATIC_GCC_RUNTIME=ON`, which links
+libstdc++ and libgcc into the binary. Linux release binaries need glibc 2.38 or
+newer (Ubuntu 24.04 or equivalent). The `.deb` and
 `.rpm` declare their dependencies from what the built binary links.
 
 ## What it does
