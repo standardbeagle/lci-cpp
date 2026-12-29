@@ -1627,6 +1627,33 @@ TEST_F(IndexConsistencyTest, SoundAfterBuildAndAfterSingleFileWrites) {
     expect_sound();
 }
 
+// A call outside any function has no source symbol. It must leave its target's
+// incoming list with its file all the same.
+TEST_F(IndexConsistencyTest, SoundAfterRemovingAFileWithATopLevelCall) {
+    const std::string app = (dir_.path() / "app.py").generic_string();
+    dir_.write_file("lib.py", "def shared_helper():\n    return 1\n");
+    dir_.write_file("app.py",
+                    "from lib import shared_helper\n\nshared_helper()\n");
+    ASSERT_TRUE(index_->index_directory(dir_.path().string()));
+
+    const auto top_level_refs = [&] {
+        int count = 0;
+        const auto snap = index_->ref_tracker().pin();
+        for (const auto& [symbol, ref_ids] : snap->incoming_refs) {
+            for (uint64_t ref_id : ref_ids) {
+                const StoredRef* ref = snap->find_ref(ref_id);
+                if (ref != nullptr && ref->source_symbol == 0) ++count;
+            }
+        }
+        return count;
+    };
+    ASSERT_GT(top_level_refs(), 0) << "the case under test is not there";
+    expect_sound();
+
+    ASSERT_TRUE(index_->remove_file(app));
+    expect_sound();
+}
+
 TEST_F(IndexConsistencyTest, DroppedReverseFileEntryIsReported) {
     const FileID victim = files_.file_map.begin()->second;
     files_.reverse_file_map.erase(victim);

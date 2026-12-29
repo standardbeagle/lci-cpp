@@ -4,6 +4,8 @@
 
 #include <utility>
 
+#include <absl/container/flat_hash_set.h>
+
 namespace lci {
 
 namespace {
@@ -97,10 +99,14 @@ void check_symbols_by_file(const FileSnapshot& files,
                            IndexConsistencyReport& report) {
     Check check(report, "symbols_by_file_index");
     int64_t listed = 0;
+    absl::flat_hash_set<SymbolID> seen;
     for (const auto& [file_id, path] : files.reverse_file_map) {
         for (SymbolID id : refs.symbols.get_symbols_by_file(file_id)) {
             check.examined();
             ++listed;
+            if (!seen.insert(id).second) {
+                check.violation(path + " lists symbol " + num(id) + " again");
+            }
             const EnhancedSymbol* sym = refs.symbols.get(id);
             if (sym == nullptr) {
                 check.violation(path + " lists missing symbol " + num(id));
