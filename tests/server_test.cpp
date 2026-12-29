@@ -2007,18 +2007,19 @@ bool wait_until(const std::function<bool()>& cond,
     const auto deadline = std::chrono::steady_clock::now() + limit;
     while (std::chrono::steady_clock::now() < deadline) {
         if (cond()) return true;
-        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
     }
     return cond();
 }
 
+// The reaper checks every 10 ms in these tests (500 ms in a server), so a
+// policy's exit is seen within milliseconds of being due.
 class ReaperServer {
   public:
-    explicit ReaperServer(int idle_timeout_sec,
+    explicit ReaperServer(int idle_timeout_ms,
                           const std::string& registry_dir = "",
                           int max_instances = 0) {
         config_.project.root = tmp_.path().string();
-        config_.server.idle_timeout_sec = idle_timeout_sec;
         config_.server.max_instances = max_instances;
         indexer_ = std::make_unique<MasterIndex>(config_);
         engine_ = std::make_unique<SearchEngine>(*indexer_);
@@ -2026,6 +2027,9 @@ class ReaperServer {
                                                 engine_.get());
         address_ = test::next_test_server_address();
         server_->set_socket_path(address_);
+        server_->set_reaper_timing_for_test(
+            std::chrono::milliseconds(10),
+            std::chrono::milliseconds(idle_timeout_ms));
         if (!registry_dir.empty()) {
             server_->enable_instance_registry(registry_dir);
         }
@@ -2058,17 +2062,17 @@ class ReaperServer {
 };
 
 TEST(ServerReaperTest, IdleTimeoutStopsUnusedServer) {
-    ReaperServer s(/*idle_timeout_sec=*/1);
+    ReaperServer s(/*idle_timeout_ms=*/100);
     ASSERT_TRUE(s.server().start());
     EXPECT_TRUE(wait_until([&] { return !s.server().is_running(); },
                            std::chrono::milliseconds(5000)))
-        << "server must self-stop after 1s without requests";
+        << "server must self-stop once it has had no requests";
 }
 
 TEST(ServerReaperTest, PingDoesNotDeferIdleExit) {
     // /ping is a liveness probe (client discovery, eviction scans); it must
     // not count as activity or probing would keep every idle server alive.
-    ReaperServer s(/*idle_timeout_sec=*/1);
+    ReaperServer s(/*idle_timeout_ms=*/100);
     ASSERT_TRUE(s.server().start());
     EXPECT_TRUE(wait_until(
         [&] {
@@ -2080,12 +2084,14 @@ TEST(ServerReaperTest, PingDoesNotDeferIdleExit) {
 }
 
 TEST(ServerReaperTest, RequestsDeferIdleExit) {
-    ReaperServer s(/*idle_timeout_sec=*/1);
+    // The timeout is 700 ms longer than the time between two requests, so that
+    // a delay on a loaded machine does not read as idleness.
+    ReaperServer s(/*idle_timeout_ms=*/800);
     ASSERT_TRUE(s.server().start());
     // Keep touching /status (a real request) well past the idle timeout.
-    for (int i = 0; i < 6; ++i) {
+    for (int i = 0; i < 16; ++i) {
         s.post("/status");
-        std::this_thread::sleep_for(std::chrono::milliseconds(300));
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
     }
     EXPECT_TRUE(s.server().is_running())
         << "active server must not idle-exit";
@@ -2095,7 +2101,7 @@ TEST(ServerReaperTest, RequestsDeferIdleExit) {
 }
 
 TEST(ServerReaperTest, RootDeletionStopsServer) {
-    ReaperServer s(/*idle_timeout_sec=*/0);  // isolate the root-gone policy
+    ReaperServer s(/*idle_timeout_ms=*/0);  // isolate the root-gone policy
     ASSERT_TRUE(s.server().start());
     std::error_code ec;
     std::filesystem::remove_all(s.root(), ec);
@@ -2106,7 +2112,7 @@ TEST(ServerReaperTest, RootDeletionStopsServer) {
 
 TEST(ServerReaperTest, RegistryEntryPublishedAndRemoved) {
     TempDir registry;
-    ReaperServer s(/*idle_timeout_sec=*/0, registry.path().string(),
+    ReaperServer s(/*idle_timeout_ms=*/0, registry.path().string(),
                    /*max_instances=*/8);
     ASSERT_TRUE(s.server().start());
     auto count_entries = [&] {
@@ -2125,16 +2131,16 @@ TEST(ServerReaperTest, RegistryEntryPublishedAndRemoved) {
 TEST(ServerReaperTest, NewServerEvictsLeastRecentlyActivePastCap) {
     TempDir registry;
     const std::string reg = registry.path().string();
-    ReaperServer a(/*idle_timeout_sec=*/0, reg, /*max_instances=*/2);
+    ReaperServer a(/*idle_timeout_ms=*/0, reg, /*max_instances=*/2);
     ASSERT_TRUE(a.server().start());
     std::this_thread::sleep_for(std::chrono::milliseconds(50));
-    ReaperServer b(/*idle_timeout_sec=*/0, reg, /*max_instances=*/2);
+    ReaperServer b(/*idle_timeout_ms=*/0, reg, /*max_instances=*/2);
     ASSERT_TRUE(b.server().start());
     std::this_thread::sleep_for(std::chrono::milliseconds(50));
 
     // Third server over a cap of 2: the least-recently-active peer (a)
     // must be asked to shut down; b and c stay.
-    ReaperServer c(/*idle_timeout_sec=*/0, reg, /*max_instances=*/2);
+    ReaperServer c(/*idle_timeout_ms=*/0, reg, /*max_instances=*/2);
     ASSERT_TRUE(c.server().start());
 
     EXPECT_TRUE(wait_until([&] { return !a.server().is_running(); },
@@ -2147,10 +2153,10 @@ TEST(ServerReaperTest, NewServerEvictsLeastRecentlyActivePastCap) {
 TEST(ServerRegistryTest, ListsLiveServersLeastRecentlyActiveFirst) {
     TempDir registry;
     const std::string reg = registry.path().string();
-    ReaperServer a(/*idle_timeout_sec=*/0, reg, /*max_instances=*/8);
+    ReaperServer a(/*idle_timeout_ms=*/0, reg, /*max_instances=*/8);
     ASSERT_TRUE(a.server().start());
     std::this_thread::sleep_for(std::chrono::milliseconds(50));
-    ReaperServer b(/*idle_timeout_sec=*/0, reg, /*max_instances=*/8);
+    ReaperServer b(/*idle_timeout_ms=*/0, reg, /*max_instances=*/8);
     ASSERT_TRUE(b.server().start());
 
     auto live = list_server_instances(reg);
@@ -2165,7 +2171,7 @@ TEST(ServerRegistryTest, ListsLiveServersLeastRecentlyActiveFirst) {
 TEST(ServerRegistryTest, ExcludeEntryOmitsOneServer) {
     TempDir registry;
     const std::string reg = registry.path().string();
-    ReaperServer a(/*idle_timeout_sec=*/0, reg, /*max_instances=*/8);
+    ReaperServer a(/*idle_timeout_ms=*/0, reg, /*max_instances=*/8);
     ASSERT_TRUE(a.server().start());
 
     auto all = list_server_instances(reg);
@@ -2182,7 +2188,7 @@ TEST(ServerRegistryTest, DeadEntryIsNotReportedAndIsRemoved) {
 
     // Name the file with this user's real prefix (lci-srv-<uid>-) so the
     // scan considers it at all; take it from a real entry.
-    ReaperServer live(/*idle_timeout_sec=*/0, reg, /*max_instances=*/8);
+    ReaperServer live(/*idle_timeout_ms=*/0, reg, /*max_instances=*/8);
     ASSERT_TRUE(live.server().start());
     auto found = list_server_instances(reg);
     ASSERT_EQ(found.size(), 1u);
@@ -2221,7 +2227,7 @@ TEST(ServerRegistryTest, DeadEntryIsNotReportedAndIsRemoved) {
 TEST(ServerRegistryTest, DeadEntryAnotherScanIsReadingGoesWithTheNextScan) {
     TempDir registry;
     const std::string reg = registry.path().string();
-    ReaperServer live(/*idle_timeout_sec=*/0, reg, /*max_instances=*/0);
+    ReaperServer live(/*idle_timeout_ms=*/0, reg, /*max_instances=*/0);
     ASSERT_TRUE(live.server().start());
     auto found = list_server_instances(reg);
     ASSERT_EQ(found.size(), 1u);
@@ -2256,7 +2262,7 @@ TEST(ServerExitTest, SilenceIsNotTheEnd) {
     using Clock = std::chrono::steady_clock;
     TempDir registry;
     const std::string reg = registry.path().string();
-    ReaperServer owner(/*idle_timeout_sec=*/0, reg, /*max_instances=*/0);
+    ReaperServer owner(/*idle_timeout_ms=*/0, reg, /*max_instances=*/0);
     ASSERT_TRUE(owner.server().start());
     const auto found = list_server_instances(reg);
     ASSERT_EQ(found.size(), 1u);
@@ -2279,7 +2285,7 @@ TEST(ServerExitTest, SilenceIsNotTheEnd) {
 TEST(ServerExitTest, RegistryEntryIsFoundByAddress) {
     TempDir registry;
     const std::string reg = registry.path().string();
-    ReaperServer owner(/*idle_timeout_sec=*/0, reg, /*max_instances=*/0);
+    ReaperServer owner(/*idle_timeout_ms=*/0, reg, /*max_instances=*/0);
     const auto unknown = registered_instance(reg, owner.address());
     EXPECT_EQ(unknown.address, owner.address());
     EXPECT_EQ(unknown.pid, 0u);
@@ -2321,7 +2327,7 @@ TEST(ServerExitTest, RestartAfterAnUnfinishedBuildBuildsAgain) {
 TEST(ServerExitTest, SuccessorOnTheAddressIsNotTheOldServer) {
     TempDir registry;
     const std::string reg = registry.path().string();
-    ReaperServer owner(/*idle_timeout_sec=*/0, reg, /*max_instances=*/0);
+    ReaperServer owner(/*idle_timeout_ms=*/0, reg, /*max_instances=*/0);
     ASSERT_TRUE(owner.server().start());
     const auto found = list_server_instances(reg);
     ASSERT_EQ(found.size(), 1u);
@@ -2516,7 +2522,7 @@ TEST(ServerRegistryTest, StartingServerIsNotReportedAndKeepsItsEntry) {
     // window used to delete the entry, hiding the server until it exited.
     TempDir registry;
     const std::string reg = registry.path().string();
-    ReaperServer s(/*idle_timeout_sec=*/0, reg, /*max_instances=*/8);
+    ReaperServer s(/*idle_timeout_ms=*/0, reg, /*max_instances=*/8);
     ASSERT_TRUE(s.server().start());
     auto found = list_server_instances(reg);
     ASSERT_EQ(found.size(), 1u);
@@ -2549,7 +2555,7 @@ TEST(ServerRegistryTest, StartingServerIsNotReportedAndKeepsItsEntry) {
 TEST(ServerRegistryTest, ReportsDeletedRootAsGone) {
     TempDir registry;
     const std::string reg = registry.path().string();
-    ReaperServer s(/*idle_timeout_sec=*/0, reg, /*max_instances=*/8);
+    ReaperServer s(/*idle_timeout_ms=*/0, reg, /*max_instances=*/8);
     ASSERT_TRUE(s.server().start());
     auto before = list_server_instances(reg);
     ASSERT_EQ(before.size(), 1u);
@@ -2569,7 +2575,7 @@ TEST(ServerReaperTest, ShutdownEndpointStopsServer) {
     // Pins the fix that /shutdown clears running_: before, a remote
     // /shutdown left the CLI serve loop (which polls is_running()) alive
     // forever — the orphan-leak mechanism.
-    ReaperServer s(/*idle_timeout_sec=*/0);
+    ReaperServer s(/*idle_timeout_ms=*/0);
     ASSERT_TRUE(s.server().start());
     auto j = s.post("/shutdown");
     EXPECT_TRUE(j["success"].get<bool>());
