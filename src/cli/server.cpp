@@ -207,6 +207,12 @@ std::unique_ptr<Client> find_server_for_root(const std::string& root,
     return std::make_unique<Client>(address);
 }
 
+std::string served_root(Client& client, const std::string& root) {
+    std::string err;
+    const auto ping = client.ping(err);
+    return ping && !ping->root.empty() ? ping->root : root;
+}
+
 const char* server_transport() {
 #ifdef _WIN32
     return "tcp";

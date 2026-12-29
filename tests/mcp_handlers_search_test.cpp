@@ -176,6 +176,48 @@ TEST_F(SearchCallersFixture, MethodWithTwoCallSitesReportsTwoCallers) {
     EXPECT_EQ(search_callers("target", "target"), 2);
 }
 
+TEST_F(SearchCallersFixture, FlagNtLeavesOutACsharpTestFile) {
+    write_file(temp_dir_ / "src" / "Worktrees.cs",
+               "class Worktrees { void Prune() {} }\n");
+    write_file(temp_dir_ / "tests" / "WorktreesTests.cs",
+               "class WorktreesTests { void Prune() {} }\n");
+    ASSERT_TRUE(indexer_->index_directory(temp_dir_.string()));
+    auto files = [&](const char* flags) {
+        const auto result =
+            handle_search({{"pattern", "Prune"}, {"flags", flags}}, *indexer_,
+                          search_engine_.get());
+        EXPECT_FALSE(result.is_error) << result.text;
+        std::vector<std::string> found;
+        const auto json = nlohmann::json::parse(result.text);
+        for (const auto& group : json["results"]) {
+            found.push_back(group["file"].get<std::string>());
+        }
+        std::sort(found.begin(), found.end());
+        return found;
+    };
+    EXPECT_EQ(files(""), (std::vector<std::string>{"src/Worktrees.cs",
+                                                   "tests/WorktreesTests.cs"}));
+    EXPECT_EQ(files("nt"), std::vector<std::string>{"src/Worktrees.cs"});
+}
+
+TEST_F(SearchCallersFixture, PatternsNeedNoPattern) {
+    const nlohmann::json params = {{"patterns", "struct,login"}};
+    const auto result = handle_search(params, *indexer_, search_engine_.get());
+    ASSERT_FALSE(result.is_error) << result.text;
+    const auto json = nlohmann::json::parse(result.text);
+    ASSERT_EQ(json["showing"], 2) << result.text;
+    const auto& hits = json["results"][0]["hits"];
+    std::vector<std::string> matched;
+    for (const auto& hit : hits) {
+        for (const auto& match : hit["match"]) {
+            matched.push_back(match.get<std::string>());
+        }
+    }
+    std::sort(matched.begin(), matched.end());
+    EXPECT_EQ(matched, (std::vector<std::string>{"login", "struct"}))
+        << "each hit says which pattern it matched: " << result.text;
+}
+
 }  // namespace
 }  // namespace mcp
 }  // namespace lci

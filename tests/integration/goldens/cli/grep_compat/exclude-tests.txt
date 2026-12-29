@@ -1,2 +1,5 @@
-Found 0 matches in <MS> (grep mode)
+Found 3 matches in <MS> (grep mode)
 
+calculator.cpp:5:4:int Add(int a, int b) {
+calculator.cpp:2:12:// Provides Add, Subtract, Multiply functions.
+calculator.h:4:4:int Add(int a, int b);

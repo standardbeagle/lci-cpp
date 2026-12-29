@@ -1016,8 +1016,15 @@ class TestRealCorporaConfig(unittest.TestCase):
             self.assertEqual(len(spec["pinned_commit"]), 40)
             self.assertTrue(spec["validation"]["argv"])
             self.assertTrue(spec["mutations"]["decoys"] >= 1)
-            self.assertTrue(os.path.isabs(spec["source_path"]))
             self.assertTrue(spec["clone_url"].startswith("https://"))
+
+    def test_corpora_json_names_no_folder_of_one_machine(self):
+        with open(forge.CORPORA_PATH, encoding="utf-8") as handle:
+            corpora = json.load(handle)["corpora"]
+        self.assertEqual(
+            [c["source_path"] for c in corpora if os.path.isabs(c["source_path"])],
+            [],
+        )
 
     def test_no_source_path_depends_on_a_sibling_repo(self):
         """Every source_path must live under THIS checkout.
@@ -1027,10 +1034,9 @@ class TestRealCorporaConfig(unittest.TestCase):
         repo's presence. Paths that do not exist yet are fine -- verify_source
         fails fast naming them -- but paths OUTSIDE this repo are not.
         """
-        repo_root = os.path.dirname(os.path.dirname(forge.BENCH_ROOT))
         for spec in forge.load_corpora(forge.CORPORA_PATH).values():
             self.assertTrue(
-                spec["source_path"].startswith(repo_root + os.sep),
+                spec["source_path"].startswith(forge.REPO_ROOT + os.sep),
                 f"{spec['id']}: source_path escapes this checkout: "
                 f"{spec['source_path']}",
             )

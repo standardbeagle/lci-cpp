@@ -657,8 +657,15 @@ int run_search(const GlobalFlags& flags, const SearchCommandOptions& options) {
         // bit-identical for anyone diffing against prior runs.
         if (!rank_by.empty()) {
             auto raw = j.value("results", nlohmann::json::array());
+            std::string attr_error;  // the server reports a bad attributes block
+            const auto attributes = PathAttrRegistry::with_config(
+                cfg.attribute_defs, cfg.attributes, attr_error);
             j["results"] = rank_options::apply_rank(
-                std::move(raw), rank_options::parse_strategy(rank_by));
+                std::move(raw), rank_options::parse_strategy(rank_by),
+                PathClassifier(attributes),
+                // A full scan's rows have this command's spelling of the root.
+                regex_full_scan ? cfg.project.root
+                                : served_root(*client, cfg.project.root));
         }
     }
 

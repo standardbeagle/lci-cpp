@@ -7,7 +7,7 @@
 #include <lci/analysis/layer_analyzer.h>
 #include <lci/analysis/module_analyzer.h>
 #include <lci/reference.h>
-#include <lci/search/search_options.h>  // classify_file / categorize_file / FileCategory
+#include <lci/search/search_options.h>  // classify_file / FileCategory
 
 #include <absl/container/flat_hash_set.h>
 
@@ -348,6 +348,7 @@ CodebaseIntelligenceResponse CodebaseIntelligenceEngine::build_structure(
     absl::flat_hash_map<std::string, int> top_dir_files;
     absl::flat_hash_map<std::string, int> types_count;
     absl::flat_hash_set<std::string> all_dirs;
+    const PathClassifier classifier(registry);
     StructureAnalysis s;
     s.file_count = static_cast<int>(file_paths.size());
     s.symbol_count = count_all_symbols(files);
@@ -377,27 +378,20 @@ CodebaseIntelligenceResponse CodebaseIntelligenceEngine::build_structure(
         ++top_dir_files[top];
         auto dot = rel.rfind('.');
         if (dot != std::string::npos) ++types_count[rel.substr(dot)];
-        // Categorize through the structure-mode rule (Go categorizeFile): the
-        // 1:1 FileCategory mapping of the extension switch, PLUS the "/test/"
-        // and "/tests/" DIRECTORY-segment match the search classifier omits.
-        // The old code used rel.find("/test") which wrongly matched "/testing";
-        // categorize_file keeps Go's exact substring set ("/test/" and
-        // "/tests/", both requiring the trailing slash) so "/testing/" stays
-        // code while "src/tests/helper.py" is a test. FileCategory::Unknown
-        // (no recognized extension: bare README, LICENSE, Makefile, ...) routes
-        // to the "other" bucket, matching Go categorizeFile's default return
-        // "other" (codebase_intelligence_tools.go:846) — never to code.
-        // The stored PathClassifier attribute (index-time, config-aware)
-        // decides the tests/docs/example/vendored/generated segments; only
-        // production files fall through to the extension-category switch.
-        PathAttrId attr =
-            idx < file_attrs.size() ? file_attrs[idx] : kFallbackAttr;
+        // The file attribute decides the tests/docs/example/vendored/generated
+        // segments; only production files fall through to their category.
+        // FileCategory::Unknown (no recognized extension: bare README, LICENSE,
+        // Makefile, ...) routes to the "other" bucket, matching Go
+        // categorizeFile's default return "other"
+        // (codebase_intelligence_tools.go:846) — never to code.
+        PathAttrId attr = idx < file_attrs.size() ? file_attrs[idx]
+                                                  : classifier.classify(rel);
         if (attr != kFallbackAttr) {
             // Buckets are keyed by attribute NAME, not by an enum: the set is
             // open, so an attribute this build never heard of still lands
             // somewhere visible instead of being counted as production code.
+            if (registry.is_test(attr)) { ++s.tests; continue; }
             std::string_view an = registry.name(attr);
-            if (an == "test") { ++s.tests; continue; }
             if (an == "docs") { ++s.docs; continue; }
             if (an == "example") { ++s.example; continue; }
             if (an == "vendored") { ++s.vendored; continue; }
@@ -405,7 +399,7 @@ CodebaseIntelligenceResponse CodebaseIntelligenceEngine::build_structure(
             ++s.other;
             continue;
         }
-        switch (categorize_file(rel)) {
+        switch (classify_file(rel)) {
             case FileCategory::Test: ++s.tests; break;
             case FileCategory::Documentation: ++s.docs; break;
             case FileCategory::Config: ++s.config; break;

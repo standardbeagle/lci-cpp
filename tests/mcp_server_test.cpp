@@ -734,16 +734,18 @@ TEST_F(McpStdioTest, ToolsList) {
             << "tools/list must be alphabetical-by-name at index " << i;
     }
 
-    // Verify "search" tool exists and has required fields
+    // "search" takes `pattern` or `patterns`, so it requires neither, and
+    // `patterns` says how to write several.
     bool found_search = false;
     for (const auto& t : tools) {
         if (t["name"] == "search") {
             found_search = true;
             auto& schema = t["inputSchema"];
-            EXPECT_TRUE(schema.contains("required"));
-            auto& req = schema["required"];
-            EXPECT_EQ(req.size(), 1u);
-            EXPECT_EQ(req[0], "pattern");
+            EXPECT_FALSE(schema.contains("required"));
+            const auto about = schema["properties"]["patterns"]["description"]
+                                   .get<std::string>();
+            EXPECT_NE(about.find("omma-separated"), std::string::npos) << about;
+            EXPECT_NE(about.find("e.g."), std::string::npos) << about;
             break;
         }
     }

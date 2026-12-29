@@ -32,6 +32,51 @@ namespace lci {
 
 namespace {
 
+/// Cuts `ranked` to `max` rows shared between the patterns: each place goes to
+/// the pattern with the fewest rows so far (the earlier one on a tie), for its
+/// best row not yet taken, so a pattern with few rows leaves its places to the
+/// others. `matched_by[i]` names the patterns of `ranked[i]`; a row counts for
+/// each of them. The rows kept stay in rank order.
+void share_places_between_patterns(
+    std::vector<SearchResult>& ranked,
+    const std::vector<std::vector<size_t>>& matched_by,
+    size_t pattern_count, size_t max) {
+    if (ranked.size() <= max) return;
+    std::vector<std::vector<size_t>> rows_of(pattern_count);
+    for (size_t row = 0; row < matched_by.size(); ++row) {
+        for (size_t p : matched_by[row]) rows_of[p].push_back(row);
+    }
+
+    std::vector<size_t> next(pattern_count, 0);
+    std::vector<size_t> places(pattern_count, 0);
+    std::vector<char> taken(ranked.size(), 0);
+    for (size_t n = 0; n < max; ++n) {
+        size_t neediest = pattern_count;
+        for (size_t p = 0; p < pattern_count; ++p) {
+            while (next[p] < rows_of[p].size() && taken[rows_of[p][next[p]]]) {
+                ++next[p];
+            }
+            if (next[p] == rows_of[p].size()) continue;
+            if (neediest == pattern_count || places[p] < places[neediest]) {
+                neediest = p;
+            }
+        }
+        // Every row has a pattern and more than `max` rows exist, so one of
+        // the patterns always has a row left.
+        const size_t row = rows_of[neediest][next[neediest]];
+        taken[row] = 1;
+        for (size_t p : matched_by[row]) ++places[p];
+    }
+
+    size_t kept = 0;
+    for (size_t row = 0; row < ranked.size(); ++row) {
+        if (!taken[row]) continue;
+        if (kept != row) ranked[kept] = std::move(ranked[row]);
+        ++kept;
+    }
+    ranked.resize(kept);
+}
+
 /// Symbol kinds a `search X` caller means when they ask for "the definition of
 /// X": a thing with a body or a type, navigable via def/refs/get_context.
 /// Variables, fields, constants and members are excluded: a line that merely
@@ -347,24 +392,18 @@ std::string_view file_extension(std::string_view path) {
     return base.substr(dot);
 }
 
-FileCategory classify_file(std::string_view path) {
-    auto base = file_base(path);
-
-    if (text::ascii_contains_ci(base, "_test.") || text::ascii_contains_ci(base, ".test.") ||
-        text::ascii_contains_ci(base, ".spec.") ||
-        (base.size() >= 5 && text::ascii_contains_ci(base.substr(0, 5), "test_"))) {
-        return FileCategory::Test;
-    }
-
+FileCategory classify_file(std::string_view path, bool is_test) {
     auto ext = file_extension(path);
-    if (is_code_extension(ext)) return FileCategory::Code;
+    if (is_code_extension(ext)) {
+        return is_test ? FileCategory::Test : FileCategory::Code;
+    }
     if (is_doc_extension(ext)) return FileCategory::Documentation;
     if (is_config_extension(ext)) return FileCategory::Config;
     return FileCategory::Unknown;
 }
 
-double score_file_type(std::string_view path) {
-    auto cat = classify_file(path);
+double score_file_type(std::string_view path, bool is_test) {
+    auto cat = classify_file(path, is_test);
     switch (cat) {
         case FileCategory::Code: return kCodeFileBoost;
         case FileCategory::Documentation: return kDocFilePenalty;
@@ -373,25 +412,6 @@ double score_file_type(std::string_view path) {
         case FileCategory::Unknown: return 0.0;
     }
     return 0.0;
-}
-
-bool is_test_file(std::string_view path) {
-    return classify_file(path) == FileCategory::Test;
-}
-
-// Go's structure-mode categorizer (categorizeFile, codebase_intelligence_tools
-// .go:813) buckets a file as Test when its lowercased path contains a "/test/"
-// or "/tests/" directory SEGMENT, in addition to classify_file's basename
-// markers. A bare ".py" under src/tests/ therefore counts as a test here even
-// though the search classifier (engine.go classifyFile, basename-only) would
-// call it code. "/testing/" has no "/test/" substring (needs the trailing
-// slash), so it correctly stays out — matching Go's exact string set.
-FileCategory categorize_file(std::string_view path) {
-    if (text::ascii_contains_ci(path, "/test/") ||
-        text::ascii_contains_ci(path, "/tests/")) {
-        return FileCategory::Test;
-    }
-    return classify_file(path);
 }
 
 // -- SearchEngine -------------------------------------------------------------
@@ -851,7 +871,7 @@ std::vector<SearchResult> SearchEngine::search(
 
     struct Slot {
         SearchResult result;
-        int pattern_count{1};
+        std::vector<size_t> matched_by;  // indexes into `patterns`
     };
 
     auto append_match = [](std::vector<std::string>& matches,
@@ -914,9 +934,9 @@ std::vector<SearchResult> SearchEngine::search(
             ResultKey k{r.file_id, r.line};
             auto it = acc.find(k);
             if (it == acc.end()) {
-                acc.emplace(std::move(k), Slot{std::move(r), 1});
+                acc.emplace(std::move(k), Slot{std::move(r), {i}});
             } else {
-                ++it->second.pattern_count;
+                it->second.matched_by.push_back(i);
                 const bool all_synonyms =
                     it->second.result.from_synonym && r.from_synonym;
                 if (r.score > it->second.result.score) {
@@ -955,8 +975,8 @@ std::vector<SearchResult> SearchEngine::search(
     auto file_snapshot = identifier_terms.empty() ? nullptr : index_.load_snapshot();
     absl::flat_hash_map<FileID, std::string> reloaded_content;
     for (auto& [_, slot] : acc) {
-        if (slot.pattern_count > 1) {
-            double extra = static_cast<double>(slot.pattern_count - 1) *
+        if (slot.matched_by.size() > 1) {
+            double extra = static_cast<double>(slot.matched_by.size() - 1) *
                            kAdditionalPatternCoverageBoost;
             if (extra > kPatternCoverageBoostCap) {
                 extra = kPatternCoverageBoostCap;
@@ -992,7 +1012,22 @@ std::vector<SearchResult> SearchEngine::search(
 
     if (options.max_results > 0 &&
         static_cast<int>(out.size()) > options.max_results) {
-        out.resize(static_cast<size_t>(options.max_results));
+        const auto max = static_cast<size_t>(options.max_results);
+        if (metadata.empty()) {
+            // The caller asked for each pattern by name. Expanded words are
+            // one question instead, answered in rank order.
+            std::vector<std::vector<size_t>> matched_by;
+            matched_by.reserve(out.size());
+            for (const auto& row : out) {
+                matched_by.push_back(std::move(
+                    acc.find(ResultKey{row.file_id, row.line})
+                        ->second.matched_by));
+            }
+            share_places_between_patterns(out, matched_by, patterns.size(),
+                                          max);
+        } else {
+            out.resize(max);
+        }
     }
     return out;
 }
@@ -1177,7 +1212,7 @@ double SearchEngine::score_result(const SearchResult& result,
     // resolves a match to a symbol here, so the `has_symbol` parameter this
     // used to take was always false and the branch was dead.
     double score = kBaseMatchScore + kNonSymbolPenalty;
-    score += score_file_type(result.path);
+    score += score_file_type(result.path, index_.is_test_file(result.file_id));
     score += static_cast<double>(calculate_pattern_complexity(pattern)) * 0.5;
     return score;
 }
@@ -1205,7 +1240,8 @@ int SearchEngine::process_file(
         content_sv = reloaded;
     }
 
-    if (options.exclude_tests && is_test_file(path)) return 0;
+    const bool is_test = index_.attr_registry().is_test(snap.attr_of(file_id));
+    if (options.exclude_tests && is_test) return 0;
 
     // Resolved once per file, not per match: '#' means a comment in some
     // languages and a preprocessor directive in others, and the comment filter
@@ -1290,7 +1326,7 @@ int SearchEngine::process_file(
     const double file_score = options.invert_match
                                   ? 0.0
                                   : kBaseMatchScore + kNonSymbolPenalty +
-                                        score_file_type(path) +
+                                        score_file_type(path, is_test) +
                                         static_cast<double>(
                                             calculate_pattern_complexity(
                                                 pattern)) *

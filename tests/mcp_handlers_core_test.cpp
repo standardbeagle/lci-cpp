@@ -143,9 +143,9 @@ TEST_F(InfoRegistryFixture, SearchDerivesFullParameterSurface) {
         EXPECT_TRUE(json["parameters"].contains(prop.name))
             << "missing parameter: " << prop.name;
     }
-    EXPECT_NE(json["parameters"]["pattern"].get<std::string>().find(
-                  "REQUIRED"),
-              std::string::npos);
+    // `patterns` can stand in for `pattern`, so neither is marked.
+    EXPECT_EQ(json["parameters"].dump().find("REQUIRED"), std::string::npos)
+        << json["parameters"];
 }
 
 TEST_F(InfoRegistryFixture, GetContextDerivesFullParameterSurface) {
