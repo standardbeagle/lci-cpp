@@ -363,7 +363,7 @@ PurityLevel compute_purity_level(uint32_t categories, bool has_unresolved_calls)
 uint32_t effects_of_callee(std::string_view callee);
 
 /// Resource acquire/release callee classification (prefix tables, extends the
-/// classify_callee_category mechanism).
+/// effects_of_callee mechanism).
 enum class ResourceOpKind : uint8_t { None = 0, Acquire, Release };
 ResourceOpKind classify_resource_callee(std::string_view callee);
 
