@@ -1,6 +1,8 @@
 #include <lci/parser/parser.h>
 #include "unified_extractor_internal.h"
 #include <lci/parser/unified_extractor.h>
+
+#include <algorithm>
 #include <lci/analysis/finding_suppressions.h>
 
 #include <lci/language_map.h>
@@ -58,6 +60,7 @@ void UnifiedExtractor::reset() {
     outer_names_.clear();
     declarations_.clear();
     complexity_.clear();
+    shapes_.clear();
     field_types_.clear();
 
     lines_.clear();
@@ -73,6 +76,7 @@ void UnifiedExtractor::reset() {
     depth_limit_hit_ = false;
 
     complexity_stack_.clear();
+    else_ifs_.clear();
     has_current_func_ = false;
 
     side_effects_ = nullptr;
@@ -145,16 +149,16 @@ void UnifiedExtractor::extract(TSTree* tree) {
 
 ExtractionResults UnifiedExtractor::get_results() const {
     return {symbols_,     blocks_,       imports_,     scopes_,
-            references_,  declarations_, complexity_, field_types_,
-            depth_limit_hit_};
+            references_,  declarations_, complexity_, shapes_,
+            field_types_,  depth_limit_hit_};
 }
 
 ExtractionResults UnifiedExtractor::take_results() {
     return {std::move(symbols_),      std::move(blocks_),
             std::move(imports_),      std::move(scopes_),
             std::move(references_),   std::move(declarations_),
-            std::move(complexity_),   std::move(field_types_),
-            depth_limit_hit_};
+            std::move(complexity_),   std::move(shapes_),
+            std::move(field_types_),  depth_limit_hit_};
 }
 
 std::pair<std::string_view, std::string_view>
@@ -220,7 +224,7 @@ void UnifiedExtractor::visit_node(TSNode node) {
         TSPoint start = function_start(node);
         func_key = {static_cast<int>(start.row) + 1,
                      static_cast<int>(start.column) + 1};
-        complexity_stack_.push_back(1);  // base complexity = 1
+        complexity_stack_.push_back({});  // base cyclomatic complexity = 1
 
         // Side-effect lifecycle: the outermost function takes the effects of
         // the functions written inside it. Each of those is read once more on
@@ -241,8 +245,9 @@ void UnifiedExtractor::visit_node(TSNode node) {
         }
     }
 
+    bool opened_nesting = false;
     if (!complexity_stack_.empty()) {
-        count_complexity_point(node, node_type);
+        opened_nesting = count_complexity_point(node, node_type);
     }
 
     // === SYMBOL/BLOCK/IMPORT EXTRACTION ===
@@ -331,11 +336,16 @@ void UnifiedExtractor::visit_node(TSNode node) {
         current_level_--;
     }
 
+    if (opened_nesting && !complexity_stack_.empty()) {
+        --complexity_stack_.back().nesting;
+    }
+
     // Finalize complexity for function exit
     if (is_func && !complexity_stack_.empty()) {
-        int cx = complexity_stack_.back();
+        const ComplexityFrame frame = complexity_stack_.back();
         complexity_stack_.pop_back();
-        complexity_.push_back({func_key, cx});
+        complexity_.push_back({func_key, frame.cyclomatic});
+        shapes_.push_back(frame.shape);
     }
 
     // Close the side-effect context when the outermost tracked function exits.
@@ -432,69 +442,165 @@ bool UnifiedExtractor::is_c_family() const {
     return family_ == LangFamily::kCFamily;
 }
 
-void UnifiedExtractor::count_complexity_point(TSNode node,
+namespace {
+
+bool is_if_type(std::string_view t) {
+    return t == "if_statement" || t == "if_expression" || t == "if" ||
+           t == "unless" || t == "if_modifier" || t == "unless_modifier";
+}
+
+}  // namespace
+
+void UnifiedExtractor::count_else_branches(TSNode if_node) {
+    const auto first_code_child = [&](TSNode node) {
+        const uint32_t count = ts_node_named_child_count(node);
+        for (uint32_t i = 0; i < count; ++i) {
+            const TSNode child = ts_node_named_child(node, i);
+            if (!ts_node_is_extra(child)) return child;
+        }
+        return TSNode{};
+    };
+    const auto note_else = [&](TSNode branch) {
+        if (!ts_node_is_null(branch) &&
+            get_node_type(branch) == "control_structure_body") {  // Kotlin
+            branch = first_code_child(branch);
+        }
+        if (!ts_node_is_null(branch) && is_if_type(get_node_type(branch))) {
+            else_ifs_.push_back(branch.id);
+        } else {
+            ++complexity_stack_.back().shape.cognitive;
+        }
+    };
+    const uint32_t count = ts_node_child_count(if_node);
+    for (uint32_t i = 0; i < count; ++i) {
+        const TSNode child = ts_node_child(if_node, i);
+        const std::string_view type = get_node_type(child);
+        if (type == "else_clause") {
+            note_else(first_code_child(child));
+        } else if (type == "else") {
+            if (ts_node_is_named(child)) {  // Ruby: the whole branch
+                ++complexity_stack_.back().shape.cognitive;
+                continue;
+            }
+            uint32_t next = i + 1;
+            while (next < count &&
+                   ts_node_is_extra(ts_node_child(if_node, next))) {
+                ++next;
+            }
+            if (next >= count) continue;
+            const TSNode branch = ts_node_child(if_node, next);
+            // `else` as a token in front of its own clause is counted there.
+            if (get_node_type(branch) != "else_clause") note_else(branch);
+        }
+    }
+}
+
+bool UnifiedExtractor::count_complexity_point(TSNode node,
                                               std::string_view node_type) {
-    if (complexity_stack_.empty()) return;
+    if (complexity_stack_.empty()) return false;
     // Only named nodes are decision points. Every bundled grammar also emits
     // ANONYMOUS keyword tokens whose type is the keyword itself (`if`,
     // `for`, `while`, `when`, `rescue`), so matching on the type alone
     // counted each `if` statement twice: once for `if_statement` and once
     // for its `if` token. Ruby's bare names (if, while, when, rescue,
     // conditional, binary, ...) are named statement nodes and still count.
-    if (!ts_node_is_named(node)) return;
-    int& top = complexity_stack_.back();
+    if (!ts_node_is_named(node)) return false;
+    ComplexityFrame& frame = complexity_stack_.back();
+    int& top = frame.cyclomatic;
 
-    if (node_type == "if_statement" || node_type == "if_expression" ||
-        node_type == "if" || node_type == "unless" || node_type == "elsif" ||
-        node_type == "elif_clause" ||            // Python
-        node_type == "if_modifier" || node_type == "unless_modifier") {
+    // A structure that nests adds 1 plus the levels around it.
+    const auto open_nesting = [&frame]() {
+        frame.shape.cognitive += 1 + frame.nesting;
+        frame.shape.max_nesting =
+            std::max(frame.shape.max_nesting, ++frame.nesting);
+        return true;
+    };
+
+    if (is_if_type(node_type)) {
         ++top;
-    } else if (node_type == "for_statement" ||
-               node_type == "for_range_statement" ||
-               node_type == "for_in_statement" ||
-               node_type == "foreach_statement" ||  // C# / PHP
-               node_type == "while_statement" ||
-               node_type == "do_while_statement" ||
-               node_type == "while_expression" ||   // Rust
-               node_type == "for_expression" ||     // Rust
-               node_type == "for" || node_type == "while" ||
-               node_type == "until" ||
-               node_type == "while_modifier" ||
-               node_type == "until_modifier") {
-        ++top;
-    } else if (node_type == "case_clause" || node_type == "case_statement" ||
-               node_type == "expression_case" ||
-               node_type == "type_case" ||
-               node_type == "match_arm" ||          // Rust
-               node_type == "when_entry" ||         // Kotlin
-               node_type == "switch_case" ||        // JS / TS
-               node_type == "switch_default" ||     // JS / TS
-               node_type == "switch_label" ||       // Java
-               node_type == "switch_section" ||     // C#
-               node_type == "when" || node_type == "in_clause") {
-        ++top;
-    } else if (node_type == "conditional_expression" ||
-               node_type == "ternary_expression" ||
-               node_type == "conditional") {
-        ++top;
-    } else if (node_type == "catch_clause" ||
-               node_type == "except_clause" ||
-               node_type == "rescue" || node_type == "rescue_modifier") {
-        ++top;
-    } else if (node_type == "binary_expression" ||
-               node_type == "boolean_operator" ||   // Python
-               node_type == "binary") {
-        if (ts_node_child_count(node) >= 3) {
-            TSNode op = ts_node_child(node, 1);
-            if (!ts_node_is_null(op)) {
-                std::string_view op_type = get_node_type(op);
-                if (op_type == "&&" || op_type == "||" ||
-                    op_type == "and" || op_type == "or") {
-                    ++top;
-                }
-            }
-        }
+        count_else_branches(node);
+        const auto noted =
+            std::find(else_ifs_.begin(), else_ifs_.end(), node.id);
+        if (noted == else_ifs_.end()) return open_nesting();
+        else_ifs_.erase(noted);
+        ++frame.shape.cognitive;
+        return false;
     }
+    if (node_type == "elsif" || node_type == "elif_clause" ||  // Ruby, Python
+        node_type == "else_if_clause") {                       // PHP
+        if (node_type != "else_if_clause") ++top;
+        ++frame.shape.cognitive;
+        if (node_type == "elsif") count_else_branches(node);
+        return false;
+    }
+
+    if (node_type == "for_statement" ||
+        node_type == "for_range_statement" ||
+        node_type == "for_in_statement" ||
+        node_type == "foreach_statement" ||  // C# / PHP
+        node_type == "while_statement" ||
+        node_type == "do_while_statement" ||
+        node_type == "while_expression" ||   // Rust
+        node_type == "for_expression" ||     // Rust
+        node_type == "for" || node_type == "while" || node_type == "until" ||
+        node_type == "while_modifier" || node_type == "until_modifier") {
+        ++top;
+        return open_nesting();
+    }
+    // Loops the cyclomatic count above does not have.
+    if (is_loop_node(node_type)) return open_nesting();
+
+    if (node_type == "switch_statement" ||
+        node_type == "expression_switch_statement" ||
+        node_type == "type_switch_statement" ||
+        node_type == "select_statement" || node_type == "switch_expression" ||
+        node_type == "match_expression" || node_type == "match_statement" ||
+        node_type == "when_expression" || node_type == "case") {
+        return open_nesting();
+    }
+    if (node_type == "case_clause" || node_type == "case_statement" ||
+        node_type == "expression_case" || node_type == "type_case" ||
+        node_type == "match_arm" ||       // Rust
+        node_type == "when_entry" ||      // Kotlin
+        node_type == "switch_case" ||     // JS / TS
+        node_type == "switch_default" ||  // JS / TS
+        node_type == "switch_label" ||    // Java
+        node_type == "switch_section" ||  // C#
+        node_type == "when" || node_type == "in_clause") {
+        ++top;
+        return false;
+    }
+    if (node_type == "conditional_expression" ||
+        node_type == "ternary_expression" || node_type == "conditional" ||
+        node_type == "catch_clause" || node_type == "except_clause" ||
+        node_type == "rescue" || node_type == "rescue_modifier") {
+        ++top;
+        return open_nesting();
+    }
+    if (node_type != "binary_expression" &&
+        node_type != "boolean_operator" &&  // Python
+        node_type != "binary") {
+        return false;
+    }
+    const auto short_circuit = [this](TSNode binary) -> std::string_view {
+        if (ts_node_child_count(binary) < 3) return {};
+        const TSNode op = ts_node_child(binary, 1);
+        if (ts_node_is_null(op)) return {};
+        const std::string_view type = get_node_type(op);
+        if (type == "&&" || type == "||" || type == "and" || type == "or") {
+            return type;
+        }
+        return {};
+    };
+    const std::string_view op = short_circuit(node);
+    if (op.empty()) return false;
+    ++top;
+    // `a && b && c` is one run: only its innermost operator adds.
+    const TSNode left = ts_node_child(node, 0);
+    if (get_node_type(left) != node_type || short_circuit(left) != op) {
+        ++frame.shape.cognitive;
+    }
+    return false;
 }
 
 bool UnifiedExtractor::is_declaration_node(std::string_view t) {

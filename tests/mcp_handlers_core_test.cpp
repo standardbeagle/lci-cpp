@@ -3120,7 +3120,8 @@ TEST_F(UsageAnalysisFixture, ComplexityMetricsMirrorSymbolFields) {
 
     const auto& metrics = ctx.usage_analysis.complexity_metrics;
     EXPECT_EQ(metrics.cyclomatic_complexity, target_sym->complexity);
-    EXPECT_EQ(metrics.cognitive_complexity, target_sym->complexity);
+    // Target is one top-level `if`: cognitive 1, nesting 1.
+    EXPECT_EQ(metrics.cognitive_complexity, 1);
     EXPECT_EQ(metrics.line_count,
              target_sym->symbol.end_line > target_sym->symbol.line
                  ? target_sym->symbol.end_line - target_sym->symbol.line
@@ -3131,9 +3132,7 @@ TEST_F(UsageAnalysisFixture, ComplexityMetricsMirrorSymbolFields) {
     // "(" present -> 1 param) is the path actually exercised here for
     // Target(x int) — a single, unnamed-comma parameter.
     EXPECT_EQ(metrics.parameter_count, 1);
-    EXPECT_EQ(metrics.nesting_depth, target_sym->complexity > 1
-                                         ? target_sym->complexity / 2
-                                         : 0);
+    EXPECT_EQ(metrics.nesting_depth, 1);
 }
 
 // change_impact: low risk (fan_in=0, fan_out=2, both <=3); dependent_components

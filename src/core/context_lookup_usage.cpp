@@ -107,17 +107,12 @@ ComplexityMetrics calculate_complexity_metrics(const Snapshot& snap,
     }
 
     metrics.cyclomatic_complexity = target->complexity;
-    // calculateCognitiveComplexity's live-path fallback reads the SAME
-    // EnhancedSymbol.Complexity field as cyclomatic (context_lookup_usage.go:
-    // 292-317) — the AST-walking cognitive-complexity counter is dead under
-    // this index-driven path.
-    metrics.cognitive_complexity = target->complexity;
+    metrics.cognitive_complexity = target->cognitive_complexity;
+    metrics.nesting_depth = target->max_nesting;
     if (target->symbol.end_line > target->symbol.line) {
         metrics.line_count = target->symbol.end_line - target->symbol.line;
     }
     metrics.parameter_count = count_parameters(*target);
-    // calculateNestingDepth: complexity/2 heuristic, gated on complexity>1.
-    if (target->complexity > 1) metrics.nesting_depth = target->complexity / 2;
     return metrics;
 }
 

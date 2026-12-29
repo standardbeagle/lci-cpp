@@ -66,6 +66,18 @@ struct ScopeStackEntry {
     int end_line{};
 };
 
+/// What the extraction walk measures about one function besides its
+/// cyclomatic complexity.
+///   cognitive   — after SonarSource's cognitive complexity: an if, loop,
+///                 switch, catch or ternary adds 1 plus the number of such
+///                 structures around it; an else, an else-if and each run of
+///                 one short-circuit operator add 1.
+///   max_nesting — the most of those structures inside one another.
+struct FunctionShape {
+    int cognitive = 0;
+    int max_nesting = 0;
+};
+
 /// Results from a unified extraction pass.
 struct ExtractionResults {
     std::vector<Symbol> symbols;
@@ -78,6 +90,8 @@ struct ExtractionResults {
     absl::flat_hash_map<PositionKey, DeclarationInfo, PositionKeyHash>
         declarations;
     std::vector<std::pair<PositionKey, int>> complexity;
+    /// One entry for each entry of `complexity`, at the same index.
+    std::vector<FunctionShape> shapes;
     std::vector<::lci::FieldType> field_types;
     /// True when the visit_node depth guard pruned a subtree (pathologically
     /// deep expression nesting). Symbols/refs under the pruned subtree are
@@ -344,7 +358,12 @@ class UnifiedExtractor {
     static uint8_t call_argument_count(TSNode call_node);
 
     // --- Complexity tracking ---
-    void count_complexity_point(TSNode node, std::string_view node_type);
+    /// Counts `node` into the innermost function. Returns true when the node
+    /// opens a nesting level; the caller closes it after the children.
+    bool count_complexity_point(TSNode node, std::string_view node_type);
+    /// Reads the else branches of an if: a plain else adds to the cognitive
+    /// score, an else-if is noted so that it does not nest.
+    void count_else_branches(TSNode if_node);
 
     // --- Type relationship extraction (in unified_extractor_<family>.cpp) ---
     void process_type_relationships(TSNode node, std::string_view node_type);
@@ -427,6 +446,7 @@ class UnifiedExtractor {
     absl::flat_hash_map<PositionKey, DeclarationInfo, PositionKeyHash>
         declarations_;
     std::vector<std::pair<PositionKey, int>> complexity_;
+    std::vector<FunctionShape> shapes_;
     std::vector<::lci::FieldType> field_types_;
 
     // Cached content lines (lazily initialized)
@@ -469,7 +489,16 @@ class UnifiedExtractor {
     uint32_t se_branch_id_{};
 
     // Complexity tracking (stack for nested functions)
-    std::vector<int> complexity_stack_;
+    struct ComplexityFrame {
+        int cyclomatic = 1;
+        FunctionShape shape;
+        int nesting = 0;
+    };
+    std::vector<ComplexityFrame> complexity_stack_;
+    /// If nodes that are the else branch of another if and are still to be
+    /// visited. Found from above: asking a node for its parent walks the tree
+    /// from the root.
+    std::vector<const void*> else_ifs_;
     PositionKey current_func_key_{};
     bool has_current_func_{};
 
