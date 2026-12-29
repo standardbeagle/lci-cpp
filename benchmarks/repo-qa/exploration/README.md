@@ -10,12 +10,10 @@ gitignored: corpus content is NEVER committed, only regenerated from
 (source commit, forge version, seed). Losing `.work/` loses nothing that the
 recipe below cannot rebuild byte-identically.
 
-All three `source_path`s live under THIS checkout (`lci-cpp/real_projects/`).
-A benchmark must never depend on a sibling repo's presence. The paths are
-absolute and assume the checkout at `/home/beagle/work/core/lci-cpp`; on a
-host where the checkout lives elsewhere, edit the three `source_path` values
-in `corpora.json` (and the clone targets below) before forging -- the forge
-fails fast naming the path if you forget.
+All three `source_path`s live under THIS checkout (`real_projects/`) and are
+relative to its root, so each worktree needs its own clones. A benchmark must
+never depend on a sibling repo's presence. Run the commands below from the
+root of the checkout.
 
 ## If a source checkout is missing
 
@@ -27,8 +25,8 @@ the pin explicitly.
 ### pocketbase
 
     git clone https://github.com/pocketbase/pocketbase.git \
-        /home/beagle/work/core/lci-cpp/real_projects/go/pocketbase
-    git -C /home/beagle/work/core/lci-cpp/real_projects/go/pocketbase \
+        real_projects/go/pocketbase
+    git -C real_projects/go/pocketbase \
         checkout d438c6a96a0252ff9df62c1cfe193480ed9ff15d
     /usr/bin/python3 benchmarks/repo-qa/scripts/exploration_corpus_forge.py \
         forge --corpus pocketbase --seed 7
@@ -36,8 +34,8 @@ the pin explicitly.
 ### scikit-learn
 
     git clone https://github.com/scikit-learn/scikit-learn.git \
-        /home/beagle/work/core/lci-cpp/real_projects/python/scikit-learn
-    git -C /home/beagle/work/core/lci-cpp/real_projects/python/scikit-learn \
+        real_projects/python/scikit-learn
+    git -C real_projects/python/scikit-learn \
         checkout 0885712e436b07cd04d60e955101aaf6a8cbb709
     /usr/bin/python3 benchmarks/repo-qa/scripts/exploration_corpus_forge.py \
         forge --corpus scikit-learn --seed 7
@@ -45,8 +43,8 @@ the pin explicitly.
 ### next.js
 
     git clone https://github.com/vercel/next.js.git \
-        /home/beagle/work/core/lci-cpp/real_projects/typescript/next.js
-    git -C /home/beagle/work/core/lci-cpp/real_projects/typescript/next.js \
+        real_projects/typescript/next.js
+    git -C real_projects/typescript/next.js \
         checkout 97532172c065ca2b49dd79d1fa44c3a0b864065b
     /usr/bin/python3 benchmarks/repo-qa/scripts/exploration_corpus_forge.py \
         forge --corpus next.js --seed 7
