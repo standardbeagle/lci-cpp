@@ -2100,6 +2100,27 @@ TEST_F(HandlersFixture, GetContextSectionTokensAccepted) {
     EXPECT_FALSE(name_json["context"].contains("usage_analysis"));
 }
 
+// "callers" and "callees" both name the call hierarchy: asking for either shows
+// it, excluding either hides it.
+TEST_F(HandlersFixture, GetContextSectionsShowAndHideTheCallHierarchy) {
+    const auto shows_hierarchy = [&](const char* list, const char* section) {
+        nlohmann::json params;
+        params["name"] = "Add";
+        params["include_call_hierarchy"] = true;
+        params[list] = {section};
+        auto result = handle_get_context(params, *indexer_);
+        EXPECT_FALSE(result.is_error) << result.text;
+        const auto json = nlohmann::json::parse(result.text);
+        return json["contexts"].at(0).contains("caller_names");
+    };
+    for (const char* s : {"relationships", "callers", "callees"}) {
+        EXPECT_TRUE(shows_hierarchy("include_sections", s)) << s;
+        EXPECT_FALSE(shows_hierarchy("exclude_sections", s)) << s;
+    }
+    EXPECT_FALSE(shows_hierarchy("include_sections", "structure"));
+    EXPECT_TRUE(shows_hierarchy("exclude_sections", "structure"));
+}
+
 // CLX S1 RED->GREEN: a full-mode name lookup returns the ported
 // CodeObjectContext with identity, signature, location, version, and all six
 // section keys present.
