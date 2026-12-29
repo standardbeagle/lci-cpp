@@ -437,7 +437,9 @@ TEST(UnifiedExtractorTest, PrototypesAndSignaturesAreDeclarations) {
         auto tree = parse(c.language, c.source);
         ASSERT_NE(tree.get(), nullptr);
         UnifiedExtractor ue;
-        ue.init(c.source, 1, c.extension, std::string("a") + c.extension);
+        // The extractor keeps a view of the path.
+        const std::string path = std::string("a") + c.extension;
+        ue.init(c.source, 1, c.extension, path);
         ue.extract(tree.get());
         const auto r = ue.get_results();
         decltype(Case::declared) found;
