@@ -296,8 +296,6 @@ void attach_rich_context(
         return;
     }
     ContextLookupEngine engine(indexer);
-    engine.set_max_context_depth(
-        std::clamp(p.value("max_depth", 1), 1, 10));
     engine.set_include_ai_text(p.value("include_ai_text", true));
     // Without these, propagation_labels/criticality/annotator fields are
     // always empty although McpRuntime seeds and runs a propagator at warmup.

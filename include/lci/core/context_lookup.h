@@ -44,15 +44,6 @@ class ContextLookupEngine {
     // Trap 8: the confidence threshold is a std::atomic<double>, not the Go
     // math.Float64bits-in-an-int64 dance.
 
-    void set_max_context_depth(int depth) {
-        if (depth > 0 && depth <= 20) {
-            max_context_depth_.store(depth, std::memory_order_relaxed);
-        }
-    }
-    int max_context_depth() const {
-        return max_context_depth_.load(std::memory_order_relaxed);
-    }
-
     void set_include_ai_text(bool include) {
         include_ai_text_.store(include, std::memory_order_relaxed);
     }
@@ -136,7 +127,6 @@ class ContextLookupEngine {
                          const EnhancedSymbol& sym) const;
 
     MasterIndex& indexer_;
-    std::atomic<int> max_context_depth_{5};
     std::atomic<bool> include_ai_text_{true};
     std::atomic<double> confidence_threshold_{0.3};
     GraphPropagator* graph_propagator_{nullptr};
