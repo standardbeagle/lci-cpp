@@ -28,7 +28,7 @@ _Avoid_: inverted index
 **File attribute**: the one class a file gets from its path, or from how its content looks, such as `production`, `test` or `vendored`. It decides whether the file is indexed, searched, resolved to and analyzed, and `.lci.kdl` can add more.
 _Avoid_: path attribute
 
-**File category**: what sort of content a file has for the ranking of search results: code, documentation, config or test. It is apart from the file attribute, though both say `test`.
+**File category**: what sort of content a file has for the ranking of search results: code, documentation, config or test. It is apart from the file attribute, which alone decides what a test is: the category `test` is code whose attribute is `test`.
 
 **Shipping code**: the files whose file attribute takes part in the analysis. `code_insight` reports on these unless asked otherwise.
 
