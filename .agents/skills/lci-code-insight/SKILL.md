@@ -13,7 +13,7 @@ description: "Use when: touching the code_insight MCP tool or any src/analysis a
 |---|---|---|
 | MCP tool `code_insight` (schema + description) | `src/mcp/handlers_analysis.cpp` (`register_analysis_handlers`) | Registered by `register_analysis_handlers` in that file, called from `src/mcp/runtime.cpp`. Params: mode, attributes, analysis, min_lines, threshold, target, flow, max_results, scope, base_ref, target_ref, time_window, file_pattern. |
 | Handler dispatch | `src/mcp/handlers_analysis.cpp` `handle_code_insight` | Validates, gathers the corpus into an `InsightContext` (`insight_modes.h`), calls one builder; mode default `overview`. |
-| `analysis=` sub-modes | `handle_code_insight`, builders in `src/mcp/insight_detailed.cpp` and `insight_modes.cpp` | modules, layers, features, terms, errors, resources, clones, deadcode, security, impact, annotate. |
+| `analysis=` sub-modes | `handle_code_insight`, builders in `src/mcp/insight_{detailed,impact,security,modes}.cpp` | modules, layers, features, terms, errors, resources, clones, deadcode, security, impact, annotate. |
 | `attributes=` scope | `src/mcp/insight_model.cpp` `parse_attribute_scope` | `shipping` (default: every attribute activating the Analysis gate), `all`, one name, or a list. Gate model: `include/lci/path_classifier.h:8-30`. |
 | `.lci.kdl` `insight { error_report; entry_points }` | `src/config/config.cpp:335` `apply_insight` | Struct `InsightConfig` at `include/lci/config.h:154`. |
 | Env `LCI_ERROR_REPORT` | `src/config/config.cpp:865` | off/capture/on; beats the file. |
@@ -28,7 +28,9 @@ Entry (MCP) -> core analyzers -> index snapshots. Everything reads `MasterIndex`
 
 - `src/mcp/handlers_analysis.cpp` — `handle_code_insight` (validation, corpus, dispatch), `register_analysis_handlers`, `write_error_report_capture`.
 - `src/mcp/insight_modes.cpp` + `include/lci/mcp/insight_modes.h` — overview, unified, statistics, structure, git modes (with the RISK MATRIX), modules/layers/features/terms; `tally_purity`.
-- `src/mcp/insight_detailed.cpp` — clones, impact, security, annotate, deadcode, errors/resources.
+- `src/mcp/insight_detailed.cpp` — clones, annotate, deadcode, errors/resources.
+- `src/mcp/insight_deadcode.cpp` — `find_dead_code`: what the deadcode report and its annotation flow print.
+- `src/mcp/insight_impact.cpp`, `src/mcp/insight_security.cpp` — impact, security.
 - `src/mcp/insight_dynamic.cpp` — `emit_dynamic` (== DYNAMIC ==) and `SameNameCallGrouping` (dynamic/unresolved call split).
 - `src/mcp/insight_model.cpp` — attribute scope, path-ordered corpus, census, entry-point ranking, shared with the JSON routes.
 - `src/mcp/insight_sections.cpp` + `include/lci/mcp/insight_sections.h` — LCF emitters: `emit_lcf_header`, `emit_repository_map`, `emit_health`, `emit_modules`, `emit_statistics`, `emit_git_changes`, `emit_git_hotspots`, `emit_error_handling`, `emit_resource_management`, `emit_vocabulary`, `emit_summary`, `emit_entry_points`, `emit_next_steps`, `finalize_lcf`.

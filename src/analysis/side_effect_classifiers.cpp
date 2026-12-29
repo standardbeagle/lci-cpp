@@ -22,6 +22,138 @@ bool iprefix(std::string_view name, std::string_view prefix) {
 }
 }  // namespace
 
+// Cross-language conservative impure-callee classifier. Names matched
+// case-insensitively against the bare callee identifier (no qualifier
+// prefix). Source: Go's classifyKnownCallee with a few cross-language
+// additions for Python/JS/TS coverage on the real-project corpora.
+uint32_t effects_of_callee(std::string_view callee) {
+    // Word-boundary match (kw entries are lowercase): a keyword matches only
+    // as the whole identifier, as a snake_case-bounded segment
+    // (`db_query`, `query_db`, `db_query_now`), or as a camelCase tail word
+    // (`executeQuery`). A bare prefix never matches — `querySelector` is a
+    // DOM read, `login` is not `log`, `closest` is not `close`
+    // (stdlib-name collision class, 2026-08-30 sweep).
+    auto matches_keyword = [](std::string_view name, std::string_view kw) {
+        if (kw.empty() || name.size() < kw.size()) return false;
+        for (size_t pos = 0; pos + kw.size() <= name.size(); ++pos) {
+            size_t i = 0;
+            for (; i < kw.size(); ++i) {
+                char a = static_cast<char>(
+                    std::tolower(static_cast<unsigned char>(name[pos + i])));
+                if (a != kw[i]) break;
+            }
+            if (i < kw.size()) continue;
+            size_t end = pos + kw.size();
+            bool right_boundary = end == name.size() || name[end] == '_';
+            if (pos == 0 && right_boundary) return true;
+            if (pos > 0 && name[pos - 1] == '_' && right_boundary) return true;
+            if (pos > 0 && end == name.size() &&
+                std::isupper(static_cast<unsigned char>(name[pos])))
+                return true;
+        }
+        return false;
+    };
+
+    // Leading-camel stdlib compounds: <verb><decoration>, where the
+    // decoration is a stdlib spelling habit rather than a new word sense
+    // (fs.readFileSync, os.OpenFile, io.ReadAll, http.Server.ListenAndServe,
+    // net.Dialer.DialContext). The boundary rule cannot reach the leading
+    // word, so strip one known decoration and re-run the SAME boundary rule
+    // on the stem. Enumerating every compound instead would leave the family
+    // open (306 readFileSync call sites in the next.js corpus scored pure
+    // when only the pocketbase compounds were listed).
+    static constexpr std::string_view compound_suffixes[] = {
+        "sync", "all", "file", "context", "andserve"};
+    std::string_view stem;
+    for (auto sfx : compound_suffixes) {
+        if (callee.size() <= sfx.size()) continue;
+        size_t at = callee.size() - sfx.size();
+        size_t i = 0;
+        for (; i < sfx.size(); ++i) {
+            if (static_cast<char>(std::tolower(
+                    static_cast<unsigned char>(callee[at + i]))) != sfx[i])
+                break;
+        }
+        if (i == sfx.size()) {
+            stem = callee.substr(0, at);
+            break;
+        }
+    }
+    // The stem carries the leading verb that the boundary rule cannot reach on
+    // the full identifier (`readFileSync` -> `readFile` -> leading word `readfile`).
+    // It must NOT re-run the camel-tail arm: the stem is `callee` minus its final
+    // decoration, so a camel-tail word in the stem (`<x>RequestContext` -> stem
+    // `<x>Request` -> tail `request`) is a different sense, not the leading verb,
+    // and readmits false positives the pre-word-boundary tree never had. The stem
+    // match is therefore restricted to the leading word (snake/prefix boundary at
+    // pos 0 only). Trade-off: leading-camel compounds whose keyword is NOT the
+    // stem's first word (appendFileSync, safeReaddirSync) lose the bonus TPs the
+    // unrestricted stem re-match had picked up; those are not stdlib verb-decorations.
+    auto matches_leading = [](std::string_view name, std::string_view kw) {
+        if (name.size() < kw.size()) return false;
+        size_t i = 0;
+        for (; i < kw.size(); ++i) {
+            char a = static_cast<char>(
+                std::tolower(static_cast<unsigned char>(name[i])));
+            if (a != kw[i]) return false;
+        }
+        return name.size() == kw.size() || name[kw.size()] == '_';
+    };
+    auto matches_any = [&](const auto& keywords) {
+        for (auto kw : keywords) {
+            if (matches_keyword(callee, kw)) return true;
+            if (!stem.empty() && matches_leading(stem, kw)) return true;
+        }
+        return false;
+    };
+
+    // I/O: print, log, write, read, scan, open, close, fopen, etc.
+    // Compound spellings that carry the keyword as a leading camel word
+    // (`println`, `fprintf`) need their own entry — leading camel words do
+    // not match under the boundary rule.
+    static constexpr std::string_view io_keywords[] = {
+        "print", "println", "fprint", "puts",  "fputs", "printf", "fprintf",
+        "scanf", "fscanf", "fopen", "fread", "fwrite", "open",
+        "close", "log",    "logger",
+        // Filesystem verbs (pocketbase audit: os.MkdirAll / os.RemoveAll
+        // scored pure). Stems chosen to not collide with in-memory names:
+        // bare "read"/"write"/"remove"/"create"/"stat" stay unlisted.
+        "mkdir", "rmdir",  "removeall", "readfile", "writefile", "readdir",
+        "walkdir", "chmod", "chown", "symlink", "truncate",
+        // Leading-camel compounds the boundary rule cannot reach through
+        // the stem: os.MkdirAll / os.OpenFile / io.ReadAll.
+        "mkdirall", "openfile", "readall",
+        // PHP filesystem/stream builtins (battery audit: file_put_contents
+        // in FileCookieJar::save carried no io). "file" covers the
+        // file_get/put_contents/exists family; unlink is the posix delete.
+        "file", "fput", "fget", "unlink", "tempnam", "tmpfile"};
+    if (matches_any(io_keywords)) return side_effect::kIO;
+
+    // Network: send, recv, fetch, dial, listen, accept, connect,
+    // http.Get/Post/etc.
+    static constexpr std::string_view net_keywords[] = {
+        "send", "recv", "fetch", "dial", "listen", "accept",
+        "connect", "request", "httpget", "httppost"};
+    if (matches_any(net_keywords)) return side_effect::kNetwork;
+
+    // Database: query, exec, prepare, execute, transaction
+    static constexpr std::string_view db_keywords[] = {
+        "query", "execute", "prepare", "transaction", "commit",
+        "rollback"};
+    if (matches_any(db_keywords)) return side_effect::kDatabase;
+
+    // Throw/panic/raise
+    static constexpr std::string_view throw_keywords[] = {
+        "panic", "raise", "throw", "abort"};
+    if (matches_any(throw_keywords)) return side_effect::kThrow;
+
+    // Dynamic / reflective
+    static constexpr std::string_view dynamic_keywords[] = {"eval", "exec"};
+    if (matches_any(dynamic_keywords)) return side_effect::kDynamicCall;
+
+    return side_effect::kNone;
+}
+
 ResourceOpKind classify_resource_callee(std::string_view callee) {
     if (callee.empty()) return ResourceOpKind::None;
     // Release first: "close" must not be shadowed by any acquire prefix.

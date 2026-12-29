@@ -8,7 +8,10 @@
 //   insight_modes.cpp     overview, unified, statistics, structure, the git
 //                         modes, and the engine-backed detailed analyses
 //                         (modules, layers, features, terms)
-//   insight_detailed.cpp  the detailed analyses with their own corpus walk
+//   insight_detailed.cpp  clones, annotate, deadcode, errors, resources
+//   insight_deadcode.cpp  what the deadcode report prints
+//   insight_impact.cpp    impact
+//   insight_security.cpp  security
 
 #include <string>
 #include <vector>
@@ -77,13 +80,50 @@ ToolResult build_engine_detailed_report(const InsightContext& ctx,
 
 // -- insight_detailed.cpp -----------------------------------------------------
 ToolResult build_clones_report(const InsightContext& ctx);
-ToolResult build_impact_report(const InsightContext& ctx);
-ToolResult build_security_report(const InsightContext& ctx);
 ToolResult build_annotate_report(const InsightContext& ctx);
 ToolResult build_deadcode_report(const InsightContext& ctx);
 /// analysis = errors | resources.
 ToolResult build_error_report(const InsightContext& ctx,
                               const std::string& detailed_mode);
+
+// -- insight_deadcode.cpp -----------------------------------------------------
+struct DeadSymbol {
+    std::string name;
+    std::string path;
+    int line;
+    std::string type;
+    int dynamic{};  // same-name dynamic-dispatch call sites
+};
+
+/// The unreferenced code of the analysis scope. Candidates, not verdicts:
+/// static reachability sees no reflection, dynamic dispatch or outside caller.
+struct DeadCode {
+    struct File {
+        std::string path;
+        int symbols;
+    };
+    /// A candidate that an agent should mark.
+    struct ToAnnotate {
+        std::string kind;  // UNUSED TYPE / DEAD EXPORT / ...
+        std::string name;
+        std::string location;
+        std::string reason;  // why static analysis is unsure
+    };
+    int exported_total = 0;
+    std::vector<DeadSymbol> exports;
+    std::vector<DeadSymbol> privates;
+    std::vector<DeadSymbol> types;
+    std::vector<File> files;
+    std::vector<ToAnnotate> to_annotate;  // filled for the annotation flow only
+};
+
+DeadCode find_dead_code(const InsightContext& ctx, bool flow);
+
+// -- insight_impact.cpp -------------------------------------------------------
+ToolResult build_impact_report(const InsightContext& ctx);
+
+// -- insight_security.cpp -----------------------------------------------------
+ToolResult build_security_report(const InsightContext& ctx);
 
 }  // namespace insight
 }  // namespace mcp
