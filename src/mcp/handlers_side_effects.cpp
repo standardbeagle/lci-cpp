@@ -581,11 +581,39 @@ ToolResult side_effect_symbol_query(const nlohmann::json& params,
 
 ToolResult side_effect_file_query(const nlohmann::json& params,
                                   SideEffectAnalyzer& analyzer,
+                                  MasterIndex* indexer,
                                   std::string_view root) {
     auto file_path = params.value("file_path", "");
-    if (file_path.empty()) {
+    const int file_id = params.value("file_id", 0);
+    if (file_path.empty() && file_id <= 0) {
         return make_error_response(
-            "side_effects", "file mode requires 'file_path'");
+            "side_effects", "file mode requires 'file_path' or 'file_id'");
+    }
+    // file_id names the file exactly (the id search/browse_file emit). When
+    // both are given they must name the same file: silently preferring one
+    // would answer for a file the caller may not have meant.
+    if (file_id > 0) {
+        if (!indexer) {
+            return make_error_response(
+                "side_effects", "file_id lookup requires an index");
+        }
+        std::string id_path =
+            indexer->get_file_path(static_cast<FileID>(file_id));
+        if (id_path.empty()) {
+            return make_error_response(
+                "side_effects",
+                "file_id " + std::to_string(file_id) + " not found in the index");
+        }
+        std::string id_rel(relative_to_root(id_path, root));
+        if (!file_path.empty() &&
+            std::string(relative_to_root(file_path, root)) != id_rel) {
+            return make_error_response(
+                "side_effects", "file_id " + std::to_string(file_id) +
+                                    " is '" + id_rel +
+                                    "' but file_path is '" + file_path +
+                                    "'; pass one, or both naming the same file");
+        }
+        file_path = std::move(id_rel);
     }
 
     bool include_reasons = params.value("include_reasons", false);
@@ -824,7 +852,8 @@ ToolResult handle_side_effects(const nlohmann::json& raw_params,
 
     if (mode == "symbol")
         return side_effect_symbol_query(params, analyzer, indexer, root);
-    if (mode == "file") return side_effect_file_query(params, analyzer, root);
+    if (mode == "file")
+        return side_effect_file_query(params, analyzer, indexer, root);
     if (mode == "pure")
         return side_effect_purity_query(params, analyzer, true, root);
     if (mode == "impure")

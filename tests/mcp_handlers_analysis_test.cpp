@@ -330,6 +330,45 @@ TEST_F(SemanticAnnotationsPropagationTest, MinStrengthFiltersPropagatedRows) {
     EXPECT_EQ(row(j, "checkout"), nullptr) << j.dump(2);
 }
 
+// side_effects file mode accepts file_id (the id search and browse_file emit)
+// as an exact alternative to file_path. Same real index + warmed runtime.
+class SideEffectsFileIdTest : public SemanticAnnotationsPropagationTest {
+  protected:
+    ToolResult file_mode(nlohmann::json params) {
+        params["mode"] = "file";
+        return handle_side_effects(params, runtime_->side_effects, idx_.get());
+    }
+    int main_go_id() {
+        return static_cast<int>(idx_->path_to_id((tmp_ / "main.go").string()));
+    }
+};
+
+TEST_F(SideEffectsFileIdTest, FileIdSelectsTheFile) {
+    ASSERT_NE(main_go_id(), 0);
+    auto result = file_mode({{"file_id", main_go_id()}});
+    ASSERT_FALSE(result.is_error) << result.text;
+    auto j = nlohmann::json::parse(result.text);
+    ASSERT_GE(j["total_count"].get<int>(), 3) << j.dump(2);
+    for (const auto& r : j["results"]) EXPECT_EQ(r["file_path"], "main.go");
+}
+
+TEST_F(SideEffectsFileIdTest, FileIdWithSameFilePathIsAccepted) {
+    auto result = file_mode({{"file_id", main_go_id()}, {"file_path", "main.go"}});
+    EXPECT_FALSE(result.is_error) << result.text;
+}
+
+TEST_F(SideEffectsFileIdTest, FileIdConflictingWithFilePathIsAnError) {
+    auto result = file_mode({{"file_id", main_go_id()}, {"file_path", "other.go"}});
+    ASSERT_TRUE(result.is_error) << result.text;
+    EXPECT_NE(result.text.find("main.go"), std::string::npos) << result.text;
+}
+
+TEST_F(SideEffectsFileIdTest, UnknownFileIdIsAnError) {
+    auto result = file_mode({{"file_id", 999999}});
+    ASSERT_TRUE(result.is_error) << result.text;
+    EXPECT_NE(result.text.find("999999"), std::string::npos) << result.text;
+}
+
 // =============================================================================
 // Side effects handler tests
 // =============================================================================
