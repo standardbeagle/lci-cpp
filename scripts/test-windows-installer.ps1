@@ -8,9 +8,12 @@ param(
 $ErrorActionPreference = 'Stop'
 if ($env:GITHUB_ACTIONS -ne 'true') { throw 'this test runs on a CI machine only' }
 
+# A failed check does not end the test: one run shows all of them.
+$script:failed = @()
 function Check([bool]$ok, [string]$what) {
-    if (-not $ok) { throw "FAILED: $what" }
-    Write-Output "ok: $what"
+    if ($ok) { Write-Output "ok: $what"; return }
+    $script:failed += $what
+    Write-Output "FAILED: $what"
 }
 function UserPath {
     (Get-Item -LiteralPath 'HKCU:\Environment').GetValue('Path', '', 'DoNotExpandEnvironmentNames')
@@ -49,12 +52,15 @@ Check (-not (Test-Path $arp)) 'lci is no longer listed in Apps'
 Remove-Item -LiteralPath $foreign
 
 # Install again, over an install whose lci runs, and uninstall while that lci,
-# now lci.exe.old, still runs.
+# now lci.exe.old, still runs. lci mcp needs a project to serve.
+$project = Join-Path $env:RUNNER_TEMP 'lci-project'
+git init --quiet $project
+Check ($LASTEXITCODE -eq 0) 'the project is created'
 Run $Setup '/S'
 $info = [System.Diagnostics.ProcessStartInfo]::new((Join-Path $dir 'lci.exe'), 'mcp')
 $info.UseShellExecute = $false
 $info.RedirectStandardInput = $true
-$info.WorkingDirectory = $env:RUNNER_TEMP
+$info.WorkingDirectory = $project
 $mcp = [System.Diagnostics.Process]::Start($info)
 Start-Sleep -Seconds 2
 Check (-not $mcp.HasExited) 'lci mcp runs'
@@ -112,4 +118,5 @@ Check (-not (Test-Path $dir)) 'uninstall.ps1 removes the directory'
 Check ((UserPath) -ceq $before) 'uninstall.ps1 removes its PATH entry only'
 schtasks /Query /TN 'lci-update' 2>$null
 Check ($LASTEXITCODE -ne 0) 'uninstall.ps1 removes the update task'
+if ($script:failed) { throw "$($script:failed.Count) checks failed: $($script:failed -join '; ')" }
 exit 0
