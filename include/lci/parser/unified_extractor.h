@@ -279,12 +279,12 @@ class UnifiedExtractor {
     void extract_cpp_fields(TSNode node);
     void extract_go_embedded_field(TSNode node);
 
-    // --- Language-specific extraction (in parse_methods.cpp) ---
-    // Java
+    // --- Language-specific extraction (in unified_extractor_<family>.cpp) ---
+    // Java and C#, so with the shared ones
     void extract_constructor_declaration(TSNode node);
+    // C#
     /// Name of the C# type that `node` is declared in; empty outside one.
     std::string_view enclosing_type_name(TSNode node);
-    // C#
     void extract_using_directive(TSNode node);
     void extract_csharp_declarators(TSNode node, SymbolType type);
     void extract_event(TSNode node);
@@ -302,7 +302,6 @@ class UnifiedExtractor {
     // Zig
     void extract_zig_import(TSNode node);
     void extract_zig_struct(TSNode node);
-    // Ruby
 
     // Import extraction
     void extract_js_import(TSNode node);
@@ -317,7 +316,7 @@ class UnifiedExtractor {
     /// The string that opens the body of a function or class; empty if none.
     std::string_view python_docstring(TSNode node);
 
-    // --- Reference extraction ---
+    // --- Reference extraction (in unified_extractor_<family>.cpp) ---
     void process_reference_node(TSNode node, std::string_view node_type);
     void process_go_reference(TSNode node, std::string_view node_type);
     void process_js_reference(TSNode node, std::string_view node_type);
@@ -330,6 +329,7 @@ class UnifiedExtractor {
     void process_ruby_reference(TSNode node, std::string_view node_type);
     void process_zig_reference(TSNode node, std::string_view node_type);
     void process_c_family_reference(TSNode node, std::string_view node_type);
+    // Of several languages, in unified_extractor_references.cpp:
     /// Adds a call through a receiver, as "Type.method" where its type is known.
     void add_qualified_call(Reference cref, std::string_view recv_text,
                             std::string_view method_text);
@@ -346,7 +346,7 @@ class UnifiedExtractor {
     // --- Complexity tracking ---
     void count_complexity_point(TSNode node, std::string_view node_type);
 
-    // --- Type relationship extraction (in unified_extractor_types.cpp) ---
+    // --- Type relationship extraction (in unified_extractor_<family>.cpp) ---
     void process_type_relationships(TSNode node, std::string_view node_type);
     void process_go_type_relationships(TSNode node, std::string_view node_type);
     void process_js_type_relationships(TSNode node, std::string_view node_type);
