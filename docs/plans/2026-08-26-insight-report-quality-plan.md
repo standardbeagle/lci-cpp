@@ -1,3 +1,5 @@
+> State: partly built. Built in 0.9.0: apart recursion and cycles, the word list behind the vocabulary, the note on guessed layers. Not checked again: the module types and the panel of P4.
+
 # code_insight report quality plan
 
 Source: 2026-08-26 four-repo field run (slop/Go 155f, agnt/Go+JS 1211f,

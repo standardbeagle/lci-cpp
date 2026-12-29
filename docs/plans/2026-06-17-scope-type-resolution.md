@@ -1,3 +1,5 @@
+> State: built, in 0.6.0 or before, for all 13 languages. Its limits are at the end.
+
 # Scope-based type resolution (SCIP base case) — call-graph precision
 
 ## Problem
