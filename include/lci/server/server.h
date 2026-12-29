@@ -289,6 +289,7 @@ struct InspectSymbolRequest {
     std::string type;
     std::string include;
     std::string levels;  // see Level; empty for the older fields
+    bool rows{};  // As in a list of many: ElementLevels::Detail::Row.
     int max_depth{};
 };
 

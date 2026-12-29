@@ -293,7 +293,9 @@ void IndexServer::handle_inspect_symbol(const httplib::Request& req,
         !server_request::optional_string(body, "type", type_filter,
                                          decode_error) ||
         !server_request::optional_string(body, "include", include_raw,
-                                         decode_error)) {
+    bool rows = false;
+                                         decode_error) ||
+        !server_request::optional_field(body, "rows", rows, decode_error)) {
         error_response(res, 400, decode_error);
         return;
     }
@@ -368,7 +370,8 @@ void IndexServer::handle_inspect_symbol(const httplib::Request& req,
         nlohmann::json e;
         if (levels_asked) {
             levels.write(e, *sym, fp, *levels_asked,
-                         ElementLevels::Detail::Full);
+                         rows ? ElementLevels::Detail::Row
+                              : ElementLevels::Detail::Full);
             symbols.push_back(std::move(e));
             continue;
         }

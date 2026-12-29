@@ -1549,6 +1549,18 @@ TEST_F(ServerTest, ShowEndpoint) {
     }
 }
 
+TEST_F(ServerTest, InspectAsRowsLeavesOutWhatOnlyOneElementGets) {
+    const auto meta = [&](bool rows) {
+        return post("/inspect-symbol",
+                    {{"name", "Add"}, {"levels", "meta"}, {"rows", rows}})
+            .at("symbols")
+            .at(0);
+    };
+    EXPECT_TRUE(meta(false).contains("lines_with_name"));
+    EXPECT_FALSE(meta(true).contains("lines_with_name"));
+    EXPECT_TRUE(meta(true).contains("complexity"));
+}
+
 TEST_F(ServerTest, BrowseFileWithStats) {
     auto j = post("/browse-file", {
         {"file", "main.go"},

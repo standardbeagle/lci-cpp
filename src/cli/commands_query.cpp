@@ -17,6 +17,7 @@
 #include <string_view>
 
 #include <lci/core/callers_report.h>
+#include <lci/core/element_levels.h>
 #include <lci/indexing/pipeline_scanner.h>
 #include <lci/semantic/fuzzy_matcher.h>
 #include <nlohmann/json.hpp>
@@ -435,6 +436,11 @@ int run_symbols(const GlobalFlags& flags, const std::string& kind,
                 int min_complexity, int max_complexity,
                 const std::string& sort, int max_results,
                 const std::string& levels, bool json_output) {
+    // Also when nothing matches, and then no answer would say so.
+    if (std::string error; !levels.empty() && !parse_levels(levels, error)) {
+        std::cerr << "Error: " << error << "\n";
+        return 1;
+    }
     Config cfg;
     if (std::string err = load_config_with_overrides(flags, cfg); !err.empty()) {
         std::cerr << "Error: " << err << "\n";
@@ -530,6 +536,7 @@ int run_symbols(const GlobalFlags& flags, const std::string& kind,
     }
     if (showing > 0) {
         InspectSymbolRequest shown;
+        shown.rows = true;
         shown.levels = levels.empty() ? kDefaultLevelWords : levels;
         for (const auto& sym : symbols_arr) {
             if (!shown.id.empty()) shown.id += ',';

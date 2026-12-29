@@ -431,6 +431,7 @@ std::optional<nlohmann::json> Client::inspect_symbol(
     if (!req.type.empty()) body["type"] = req.type;
     if (!req.include.empty()) body["include"] = req.include;
     if (!req.levels.empty()) body["levels"] = req.levels;
+    if (req.rows) body["rows"] = true;
     if (req.max_depth > 0) body["max_depth"] = req.max_depth;
 
     auto j = post_json("/inspect-symbol", body, error);

@@ -83,7 +83,9 @@ additionally accept `GET` with no body. Responses are `application/json`.
 `/list-symbols`, `/inspect-symbol`, `/browse-file`, `/show` and `/dict`
 take `"levels": "tags,name,signature,summary,body,parent,related,meta"` in any
 combination: how much to say of each element. `costs` in the answer says how many
-characters the others would add. Without `levels` the older fields come as before.
+characters the others would add. `/inspect-symbol` with `"rows": true` says of
+each what a list says: no `lines_with_name`, no `last_change`, the first line of a
+signature. Without `levels` the older fields come as before.
 `/search` answers with lines only; ask `/dict` for the elements of a question, as
 `lci search` does.
 
