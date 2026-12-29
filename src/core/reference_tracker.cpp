@@ -1606,6 +1606,7 @@ std::string derive_receiver_type(const EnhancedSymbol& es) {
     }
     // `friend void f();` declares a function outside of the class around it.
     if (st == SymbolType::Function && es.symbol.is_prototype()) return {};
+    if (es.symbol.in_object_literal) return {};
     const auto& chain = es.scope_chain;
     for (size_t i = chain.size(); i > 0; --i) {
         const ScopeInfo& sc = chain[i - 1];
@@ -1622,6 +1623,7 @@ std::string derive_receiver_type(const EnhancedSymbol& es) {
 bool symbol_matches_receiver_type(const EnhancedSymbol& sym,
                                   std::string_view recv_type) {
     if (go_signature_receiver(sym.signature) == recv_type) return true;
+    if (sym.symbol.in_object_literal) return false;
     for (const auto& sc : sym.scope_chain) {
         // The chain holds every enclosing scope, the symbol's own included:
         // a METHOD named List is no evidence that its owner is a type List.

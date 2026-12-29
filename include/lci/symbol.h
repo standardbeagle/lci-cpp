@@ -50,6 +50,9 @@ struct Symbol {
     // method, accessor or lambda. Never API, and left out of a file's outline
     // unless asked for. Fits the same tail padding.
     bool is_local{};
+    // Function of a JavaScript or TypeScript object literal: a Method, but not
+    // of the class that the literal stands in. Fits the same tail padding.
+    bool in_object_literal{};
 
     /// Its one body is elsewhere, in the index or outside of it.
     bool is_prototype() const { return declaration_only && !abstract_method; }

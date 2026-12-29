@@ -57,9 +57,9 @@ Grounded in the dispatch sites above and `tests/language_extraction_test.cpp`.
 | Language (exts) | Symbols | References | Cross-file imports (`import_resolver.cpp:22-31`) | Receiver-type call resolution | Type relationships (`process_type_relationships`) | Side effects | Catch sites |
 |---|---|---|---|---|---|---|---|
 | Go `.go` | yes | yes | yes | yes | yes | yes (+ error-drop, panic) | no catch construct; error-return tracked |
-| Python `.py .pyw .pyi .pyx .pxd` | yes (Cython cpdef/cdef recovered by line scan; module/class-level assignments as Variables) | yes | yes | yes (`self`/`cls`) | yes | yes | `except_clause` |
-| JavaScript `.js .jsx .mjs .cjs` | yes | yes | yes | yes (`this`, `new T()`) | yes | yes | `catch_clause` |
-| TypeScript `.ts .tsx .mts .cts` | yes (TSX grammar for `.tsx`) | yes | yes | yes (typed params) | yes | yes | `catch_clause` |
+| Python `.py .pyw .pyi .pyx .pxd` | yes (Cython cpdef/cdef recovered by line scan; module/class-level assignments as Variables; the first `self.x = ...` in the methods of a class as Field) | yes | yes | yes (`self`/`cls`) | yes | yes | `except_clause` |
+| JavaScript `.js .jsx .mjs .cjs` | yes (functions of object literals as Method, `Symbol::in_object_literal`) | yes | yes | yes (`this`, `new T()`) | yes | yes | `catch_clause` |
+| TypeScript `.ts .tsx .mts .cts` | yes (TSX grammar for `.tsx`; object literals as in JavaScript) | yes | yes | yes (typed params) | yes | yes | `catch_clause` |
 | Rust `.rs` | yes (pub/`mod tests` visibility; `type`/`const`/`static`/`union`/`macro_rules!`, trait method signatures) | yes | yes | yes (`self`, `let x: T`) | no | yes | no catch construct |
 | C `.c` | yes (locals, params, `typedef` alias names) | yes | yes (`#include`) | yes (`this` n/a; `T x;`) | no | yes | none |
 | C++ `.cpp .cc .cxx .h .hpp .hh .hxx .h++` | yes | yes | yes | yes | no | yes | `catch_clause` |
