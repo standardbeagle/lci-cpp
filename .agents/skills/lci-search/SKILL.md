@@ -62,11 +62,6 @@ All in `include/lci/config.h`; parsed in `src/config/config.cpp`. No environment
 
 | `.lci.kdl` key | Struct field | Default | Consumed? |
 |---|---|---|---|
-| `search { max_results }` | `SearchConfig::max_results` | 100 | yes |
-| `search { max_context_lines }` | `SearchConfig::max_context_lines` | 100 | yes |
-| `search { enable_fuzzy }` | `SearchConfig::enable_fuzzy` | true | NO. Header comment `config.h:121-126`: parsed for Go parity, not read by the engine. |
-| `search { merge_file_results }` | `SearchConfig::merge_file_results` | true | yes |
-| `search { ensure_complete_stmt }` | `SearchConfig::ensure_complete_stmt` | false | yes |
 | `search { include_leading_comments }` | `SearchConfig::include_leading_comments` | true | yes |
 | `search { ranking { enabled code_file_boost doc_file_penalty config_file_boost require_symbol non_symbol_penalty } }` | `SearchRankingConfig` (`config.h:109`) | true / 50 / -20 / 10 / false / -30 | yes (`config.cpp:374-390`) |
 | `synonyms { clear-all; clear "a" "b"; group "get" "fetch" }` | `Config::synonyms` (`config.h:182`, default `SynonymTable::build_default`) | curated dev-verb set | yes, MCP `semantic=true` fan-out |
@@ -86,7 +81,7 @@ MCP-side caps that are not config: `max` default 15 clamp 100 (`handlers_search.
 - MCP `search` caps at 100 results by design; `truncated:true` plus a `dirs` histogram tell the caller to narrow with `path=`. Renderers must honour `truncated`/`total_matches` or a cap reads as recall loss. Source: `docs/TOOLS.md:72-109`, `.claude/rules/bench-harness-oracle-independence.md` rule 9.
 - Semantic fan-out (`semantic=true`, multi-word pattern, no `patterns`) expands via `SynonymTable`; synonym-injected patterns match case-insensitively. Regex auto-fallback fires only when the literal pass returns fewer than `max` and `looks_like_regex` is true; those rows are scaled by 0.7 and deduped against literal hits (`src/mcp/handlers_search.cpp:596-630`).
 - Trigram maps cover only incrementally indexed files; bulk-indexed corpora are narrowed by per-file case-folded `TrigramBloom`s (about 2.4% false positives) plus postings. Hostile/high-entropy files stay unfiltered (`TrigramHostileTest`).
-- `--rank-by` accepts Go aliases `proximity|similarity` that both map to `relevance` (`src/cli/rank_options.h`). `--compare-search` only prints a notice. `--light` and `enable_fuzzy` are parity shells.
+- `--rank-by` accepts Go aliases `proximity|similarity` that both map to `relevance` (`src/cli/rank_options.h`). Any other unknown `--rank-by` or `--context-filter` value is an error. `--compare-search` only prints a notice. `--light` is a parity shell.
 - Read path is lock-free (RCU snapshots); no mutex on `/search`. Source: `.claude/rules/karpathy-principles.md` rule 3, `src/server/handlers_search.cpp:53-55`.
 - Known gaps from `docs/reviews/2026-09-03-review.md` S12 (verify against the tree before citing, some are fixed): pure-meta regex full-scan path ignoring `scoped_paths`/`--exclude`/`--max-count`; post-filters capped by the server page; any token starting with `-` treated as an exclusion (`->next` needs `--`). The `nc`/`iv`-never-read finding (S5) is fixed: `handlers_search.cpp:433-434` set the options.
 - Findings from the 2026-09-08 mapping (fixed or filed): see `docs/reviews/2026-09-08-skill-mapping-findings.md`.
@@ -144,14 +139,14 @@ Comparison axes:
 | Regex | RE2, seeded fast path, full scan for pure-meta in `search`, refusal in `grep` | rg: full Rust regex incl. lookaround absent; GNU grep: PCRE via -P; Zoekt: RE2-class | Test with `\pL`, `\x41`, `\Q..\E`, alternations with one unseeded branch. |
 | Case folding | `-i` folds; blooms are case-folded, stored trigram maps case-sensitive | rg `-i`, `-S` smart case | lci has no smart-case. |
 | Symbol awareness | each hit carries enclosing symbol, type, object id, caller count; ranking boosts code files, penalises non-symbol lines | Zoekt ranks symbols via ctags; Sourcegraph adds SCIP precise nav; rg has none | Compare on "find the definition of X" precision, `control_unique_name_definition` in the discovery sweep (F1 0.729 vs 0.292). |
-| Synonym/semantic expansion | KDL `synonyms` groups, multi-word fan-out, Porter stemmer and name splitter in `src/semantic/` | Cursor/embedding search: vector similarity; rg/Zoekt: none | lci expansion is deterministic and auditable; `enable_fuzzy` is a no-op. |
+| Synonym/semantic expansion | KDL `synonyms` groups, multi-word fan-out, Porter stemmer and name splitter in `src/semantic/` | Cursor/embedding search: vector similarity; rg/Zoekt: none | lci expansion is deterministic and auditable. |
 | Scope filters | positional paths, `--inc/-e` regex, `languages`, `symbol_types`, `nt/nc` flags, `--comments-only/--strings-only/--code-only` | rg `-g`, `-t`, `--type-add`; Zoekt `file:` `lang:` atoms | lci `-e` is exclude, not pattern (differs from grep). |
 | Result caps and paging | MCP hard cap 100 with `truncated` + `dirs` histogram; CLI pages to 100000 | rg `-m`, `--max-count`; Zoekt `num`/`max_match_display` | A renderer must honour `truncated`. |
 | Latency measurement | in-process bench + 5 ms gate; CLI wall clock includes socket + spawn | `hyperfine rg PATTERN` on the same corpus, warm cache | Compare like with like: lci engine vs rg cold and warm. |
 | Incremental update | watch mode via efsw + debouncer; blooms rebuilt per file | rg none needed; Zoekt reindex; Sourcegraph scheduled | See lci-indexing-pipeline. |
 | Multi-repo | one server per root | Zoekt/Sourcegraph/GitHub: fleet-wide | lci is single-corpus by design. |
 
-Honest gaps versus the field: no disk persistence (`README.md:161`); no smart-case; no multi-repo; `grep -E` refuses unseeded regexes rather than scanning; MCP results capped at 100; the 80% context-reduction claim has no reproducing artifact in the repo; the only agent-level literal-search measurement shows grep ahead on F1 (`ANALYSIS-discovery-sweep.md:92`); `SemanticConfig`/`SemanticScoringConfig`/`enable_fuzzy` are declared but inert.
+Honest gaps versus the field: no disk persistence (`README.md:161`); no smart-case; no multi-repo; `grep -E` refuses unseeded regexes rather than scanning; MCP results capped at 100; the 80% context-reduction claim has no reproducing artifact in the repo; the only agent-level literal-search measurement shows grep ahead on F1 (`ANALYSIS-discovery-sweep.md:92`); `SemanticConfig`/`SemanticScoringConfig` are declared but inert.
 
 ## Related skills
 

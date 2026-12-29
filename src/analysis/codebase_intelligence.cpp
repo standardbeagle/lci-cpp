@@ -6,7 +6,6 @@
 #include <lci/analysis/health_analyzer.h>
 #include <lci/analysis/layer_analyzer.h>
 #include <lci/analysis/module_analyzer.h>
-#include <lci/analysis/token_budget.h>
 #include <lci/reference.h>
 #include <lci/search/search_options.h>  // classify_file / FileCategory
 
@@ -87,11 +86,9 @@ CodebaseIntelligenceParams CodebaseIntelligenceEngine::apply_defaults(
         params.confidence_threshold = ci_defaults::kDefaultConfidenceThreshold;
 
     if (params.mode == "overview") {
-        bool any_set = params.include.repository_map ||
-                       params.include.health_dashboard ||
+        bool any_set = params.include.health_dashboard ||
                        params.include.entry_points;
         if (!any_set) {
-            params.include.repository_map = true;
             params.include.health_dashboard = true;
             params.include.entry_points = true;
         }
@@ -187,10 +184,6 @@ CodebaseIntelligenceEngine::Result CodebaseIntelligenceEngine::analyze(
         std::chrono::system_clock::now();
     response.analysis_metadata.index_version = "1.0";
 
-    TokenBudgetManager::enforce_budget(
-        response,
-        params.max_results ? &*params.max_results : nullptr);
-
     return Result{std::move(response), {}};
 }
 
@@ -203,31 +196,6 @@ CodebaseIntelligenceResponse CodebaseIntelligenceEngine::build_overview(
     const std::vector<FileSymbolData>& files,
     int file_count, int symbol_count) const {
     CodebaseIntelligenceResponse response;
-    response.navigation_hints["clickable_ids"] =
-        "Every entity_id is clickable - use with get_object_context";
-    response.navigation_hints["navigation_flow"] =
-        "Click entry_point -> see call hierarchy -> follow references";
-
-    int max_results = params.max_results.value_or(ci_defaults::kDefaultMaxResults);
-
-    if (params.include.repository_map) {
-        auto map = std::make_unique<RepositoryMap>();
-        map->total_files = file_count > 0 ? file_count
-                                          : static_cast<int>(files.size());
-        map->total_symbols = symbol_count > 0 ? symbol_count
-                                              : count_all_symbols(files);
-        map->total_functions = count_functions(files);
-        map->analyzed_at = std::chrono::system_clock::now();
-
-        map->critical_functions = extract_critical_functions(files, max_results);
-
-        CIVocabularyAnalyzer vocab;
-        map->domain_terms = vocab.extract_domain_terms_from_files(files);
-
-        map->note =
-            "Use EntityIDs with get_object_context for full navigation.";
-        response.repository_map = std::move(map);
-    }
 
     if (params.include.health_dashboard) {
         auto health = std::make_unique<HealthDashboard>();
@@ -313,32 +281,12 @@ CodebaseIntelligenceResponse CodebaseIntelligenceEngine::build_detailed(
 // Statistics (Tier 3)
 // ============================================================================
 
-CodebaseIntelligenceResponse CodebaseIntelligenceEngine::build_statistics(
-    const CodebaseIntelligenceParams& /*params*/,
+StatisticsReport CodebaseIntelligenceEngine::build_statistics(
     const std::vector<FileSymbolData>& files, std::string_view project_root,
     double purity_ratio,
     const std::function<std::vector<SymbolID>(SymbolID)>& targets_of) const {
-    CodebaseIntelligenceResponse response;
-
     HealthAnalyzer ha = make_health_analyzer();
     ComplexityMetrics complexity = ha.calculate_complexity_from_files(files);
-
-    // Health dashboard kept for callers that read it via analyze() (mirrors
-    // the previous behavior); the STATISTICS section renders from
-    // statistics_report below.
-    auto health = std::make_unique<HealthDashboard>();
-    health->complexity = complexity;
-    health->massive_files = ha.identify_massive_files(files);
-    health->overall_score = HealthAnalyzer::calculate_overall_health_score(
-        complexity, ha.calculate_tech_debt_ratio_from_files(files),
-        static_cast<int>(ha.identify_problematic_symbols(files).size()),
-        files.empty() ? 0.0
-                      : static_cast<double>(health->massive_files.size()) /
-                            static_cast<double>(files.size()));
-    health->analysis_metadata.analyzed_at = std::chrono::system_clock::now();
-    health->analysis_metadata.files_analyzed = static_cast<int>(files.size());
-    response.health_dashboard = std::move(health);
-
     auto coupling = CouplingAnalyzer().analyze(files, project_root, targets_of);
 
     StatisticsReport report;
@@ -354,9 +302,7 @@ CodebaseIntelligenceResponse CodebaseIntelligenceEngine::build_statistics(
     report.quality.technical_debt_ratio =
         ha.calculate_tech_debt_ratio_from_files(files);
     report.purity_ratio = purity_ratio;
-    response.statistics_report = std::move(report);
-
-    return response;
+    return report;
 }
 
 // ============================================================================
@@ -370,7 +316,6 @@ CodebaseIntelligenceResponse CodebaseIntelligenceEngine::build_unified(
     // Build overview with all components enabled
     CodebaseIntelligenceParams overview_params = params;
     overview_params.mode = "overview";
-    overview_params.include.repository_map = true;
     overview_params.include.health_dashboard = true;
     overview_params.include.entry_points = true;
 
@@ -389,12 +334,6 @@ CodebaseIntelligenceResponse CodebaseIntelligenceEngine::build_structure(
     const PathAttrRegistry& registry,
     std::string_view project_root) const {
     CodebaseIntelligenceResponse response;
-
-    // Set navigation hints so callers know the mode exists.
-    response.navigation_hints["explore_directory"] =
-        "Use search with filter to see files in a directory";
-    response.navigation_hints["focus_area"] =
-        "Use mode='structure' with focus='<term>' to filter results";
 
     // Walk the indexed file paths: full directory census (root + every
     // ancestor dir), count per top-level dir + per extension, categorize
@@ -504,60 +443,6 @@ CodebaseIntelligenceResponse CodebaseIntelligenceEngine::build_structure(
 // ============================================================================
 // Private helpers
 // ============================================================================
-
-std::vector<FunctionSignature>
-CodebaseIntelligenceEngine::extract_critical_functions(
-    const std::vector<FileSymbolData>& files, int max_results) const {
-    struct Scored {
-        const EnhancedSymbol* sym;
-        std::string path;
-        double score;
-    };
-
-    std::vector<Scored> candidates;
-    for (const auto& f : files) {
-        for (const auto* sym : f.symbols) {
-            if (!is_function_like(sym->symbol.type)) continue;
-            double score = calculate_importance_score(*sym);
-            if (score > 0.0) {
-                candidates.push_back({sym, f.path, score});
-            }
-        }
-    }
-
-    // Total order before the max_results truncation below: importance scores
-    // collide readily across a corpus, and std::sort is not stable, so the
-    // surviving head was unstable run to run (Karpathy rule 4).
-    std::sort(candidates.begin(), candidates.end(),
-              [](const Scored& a, const Scored& b) {
-                  if (a.score != b.score) return a.score > b.score;
-                  if (a.path != b.path) return a.path < b.path;
-                  if (a.sym->symbol.name != b.sym->symbol.name) {
-                      return a.sym->symbol.name < b.sym->symbol.name;
-                  }
-                  return a.sym->symbol.line < b.sym->symbol.line;
-              });
-
-    if (max_results > 0 &&
-        static_cast<int>(candidates.size()) > max_results) {
-        candidates.resize(static_cast<size_t>(max_results));
-    }
-
-    std::vector<FunctionSignature> result;
-    result.reserve(candidates.size());
-    for (const auto& c : candidates) {
-        FunctionSignature fs;
-        fs.name = c.sym->symbol.name;
-        fs.module = c.path;
-        fs.signature = c.sym->signature;
-        fs.importance_score = c.score;
-        fs.referenced_by = static_cast<int>(c.sym->incoming_ref_count);
-        fs.is_exported = c.sym->is_exported;
-        fs.location = c.path + ":" + std::to_string(c.sym->symbol.line);
-        result.push_back(std::move(fs));
-    }
-    return result;
-}
 
 namespace {
 

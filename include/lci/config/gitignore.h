@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <functional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -57,14 +58,21 @@ class GitignoreParser {
     /// Loads patterns from .gitignore files: the one in `root_path` plus
     /// every nested .gitignore, each applying to its own subtree (deeper
     /// files override shallower ones, as in git). Ignored directories are
-    /// not descended into. Returns false on read error (missing .gitignore
+    /// not descended into, nor is one `skip` names (relative to the match
+    /// root): its rules could only reach files the caller never looks at.
+    /// Returns false on read error (missing .gitignore
     /// files are not an error). Also loads `.git/info/exclude` (repo-local,
     /// not committed) and the user's global excludes file (`core.excludesFile`
     /// from `.git/config`, or the git default of
     /// `$XDG_CONFIG_HOME/git/ignore` / `~/.config/git/ignore`) — same
     /// precedence order git itself uses: global, then repo-wide
     /// info/exclude, then tracked .gitignore files root-to-leaf.
-    bool load_gitignore(const std::string& root_path);
+    bool load_gitignore(
+        const std::string& root_path,
+        const std::function<bool(std::string_view)>& skip = {});
+
+    /// Directories load_gitignore has read for nested .gitignore files.
+    int dirs_walked() const { return dirs_walked_; }
 
     /// Adds a single pattern line (for programmatic use and testing).
     /// `base` is the .gitignore's directory relative to the match root.
@@ -89,7 +97,9 @@ class GitignoreParser {
   private:
     std::vector<GitignorePattern> patterns_;
 
-    bool load_dir(const std::string& dir_path, const std::string& base);
+    int dirs_walked_{};
+    bool load_dir(const std::string& dir_path, const std::string& base,
+                  const std::function<bool(std::string_view)>& skip);
     /// Reads one plain gitignore-syntax file (no directory recursion) into
     /// patterns_ at base "". Missing file is not an error.
     bool load_flat_file(const std::string& file_path);

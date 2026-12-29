@@ -137,7 +137,7 @@ std::vector<NamingFinding> NameCheck::of_words(const SymbolInfo& named) {
             if (term == nullptr || explained[i]) continue;
             std::fill_n(explained.begin() + static_cast<std::ptrdiff_t>(i),
                         count, true);
-            if (stems_of(text) == stems_of(term->name)) continue;
+            if (term->is_called(text)) continue;
             NamingFinding f = finding_for(named, NamingIssueType::SynonymSplit);
             f.description = "'" + text + "' is '" + term->name + "' here";
             f.issue = term->file + " calls this '" + term->name + "'" +

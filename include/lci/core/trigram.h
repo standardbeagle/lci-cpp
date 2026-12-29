@@ -119,6 +119,10 @@ class TrigramIndex {
     /// Total bytes held by per-file blooms (index_size_bytes census).
     size_t bloom_bytes() const;
 
+    /// Files holding a bloom: the prefilter's coverage (index_stats health).
+    /// O(1), unlike file_count(), which walks every stored location.
+    size_t bloom_file_count() const;
+
     /// Number of stored locations for the ASCII trigram key
     /// ((b0 << 16) | (b1 << 8) | b2), 0 when the trigram is absent.
     /// The dedup-by-file query APIs (find_candidates, narrow) cannot

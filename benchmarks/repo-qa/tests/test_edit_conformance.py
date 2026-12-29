@@ -107,6 +107,139 @@ GO_HANDLER = "\n".join([
     "}",                                                     # 9
 ]) + "\n"
 
+TS_EXPORT_FN = "\n".join([
+    "export function parseRoute(input) {",       # 1  positive
+    "  return input.trim()",                     # 2
+    "}",                                         # 3
+    "",                                          # 4
+    "export const legacyParse = (input) => {",   # 5  negative (arrow const)
+    "  return input",                            # 6
+    "}",                                         # 7
+    "",                                          # 8
+    "function internalHelper(value) {",          # 9  negative (not exported)
+    "  return value",                            # 10
+    "}",                                         # 11
+]) + "\n"
+
+TS_BARREL = "\n".join([
+    "export { parseRoute, formatRoute } from './route'",  # 1  positive
+    "",                                                   # 2
+    "export * from './legacy'",                           # 3  negative (star)
+    "",                                                   # 4
+    "export {} from './empty'",                           # 5  negative (no names)
+]) + "\n"
+
+GO_LOGGER = "\n".join([
+    "package core",                                       # 1
+    "",                                                   # 2
+    "func (a *App) reportFailure(err error) {",           # 3
+    "\ta.Logger().Error(\"failed\", \"err\", err)",       # 4  positive
+    "}",                                                  # 5
+    "",                                                   # 6
+    "func (a *App) reportLegacy(err error) {",            # 7  negative
+    "\tlog.Println(\"failed\", err)",                     # 8
+    "}",                                                  # 9
+    "",                                                   # 10
+    "func (a *App) reportBare(err error) {",              # 11
+    "\ta.Logger().Error(\"failed\")",                     # 12 negative (no attrs)
+    "}",                                                  # 13
+]) + "\n"
+
+GO_ERRORF = "\n".join([
+    "package core",                                            # 1
+    "",                                                        # 2
+    "func loadConfig(path string) error {",                    # 3
+    "\tif err := read(path); err != nil {",                    # 4
+    "\t\treturn fmt.Errorf(\"load config %s: %w\", path, err)",  # 5  positive
+    "\t}",                                                     # 6
+    "\treturn nil",                                            # 7
+    "}",                                                       # 8
+    "",                                                        # 9
+    "func loadLegacy(path string) error {",                    # 10 negative
+    "\tif err := read(path); err != nil {",                    # 11
+    "\t\treturn err",                                          # 12
+    "\t}",                                                     # 13
+    "\treturn nil",                                            # 14
+    "}",                                                       # 15
+    "",                                                        # 16
+    "func loadEscaped(path string) error {",                   # 17
+    "\treturn fmt.Errorf(\"progress 50%%w unwrapped\")",       # 18 negative (escaped)
+    "}",                                                       # 19
+]) + "\n"
+
+PY_FIT = "\n".join([
+    "class Estimator:",                          # 1
+    "    def fit(self, X, y=None):",             # 2  positive
+    "        self.n_ = len(X)",                  # 3
+    "        return self",                       # 4
+    "",                                          # 5
+    "    def fit_legacy(self, X, y=None):",      # 6  negative (returns None)
+    "        self.n_ = len(X)",                  # 7
+    "        return None",                       # 8
+    "",                                          # 9
+    "    def transform(self, X):",               # 10 negative (not a fit method)
+    "        self._check()",                     # 11
+    "        return self",                       # 12
+]) + "\n"
+
+PY_WARN = "\n".join([
+    "import warnings",                                          # 1
+    "",                                                         # 2
+    "def check_input(X):",                                      # 3
+    "    if X is None:",                                        # 4
+    "        warnings.warn(\"X is None\", UserWarning)",        # 5  positive
+    "    return X",                                             # 6
+    "",                                                         # 7
+    "",                                                         # 8
+    "def check_legacy(X):",                                     # 9  negative (print)
+    "    if X is None:",                                        # 10
+    "        print(\"X is None\")",                             # 11
+    "    return X",                                             # 12
+    "",                                                         # 13
+    "",                                                         # 14
+    "def check_silent(X):",                                     # 15
+    "    warnings.warn()",                                      # 16 negative (no msg)
+    "    return X",                                             # 17
+]) + "\n"
+
+PY_ALL = "\n".join([
+    "from ._base import Estimator",                       # 1
+    "",                                                   # 2
+    "__all__ = [\"Estimator\", \"check_input\"]",         # 3  positive
+    "",                                                   # 4
+    "",                                                   # 5
+    "def check_input(X):",                                # 6  negative (no __all__)
+    "    return X",                                       # 7
+    "",                                                   # 8
+    "",                                                   # 9
+    "__all__ = []",                                       # 10 negative (empty list)
+]) + "\n"
+
+PY_RAISE = "\n".join([
+    "def check_shape(X, n):",                                       # 1
+    "    if len(X) != n:",                                          # 2
+    "        raise ValueError(f\"expected {n} rows\")",             # 3  positive
+    "    return X",                                                 # 4
+    "",                                                             # 5
+    "",                                                             # 6
+    "def check_shape_legacy(X, n):",                                # 7  negative
+    "    if len(X) != n:",                                          # 8
+    "        assert False",                                         # 9
+    "    return X",                                                 # 10
+    "",                                                             # 11
+    "",                                                             # 12
+    "def check_shape_bare(X, n):",                                  # 13
+    "    if len(X) != n:",                                          # 14
+    "        raise ValueError()",                                   # 15 negative (bare)
+    "    return X",                                                 # 16
+    "",                                                             # 17
+    "",                                                             # 18
+    "def check_shape_typed(X, n):",                                 # 19
+    "    if len(X) != n:",                                          # 20
+    "        raise TypeError(\"bad type\")",                        # 21 negative (type)
+    "    return X",                                                 # 22
+]) + "\n"
+
 
 def _write(path, obj):
     os.makedirs(os.path.dirname(path), exist_ok=True)
@@ -244,6 +377,66 @@ class DiscriminationTest(GateTestBase):
             "go-request-event-handler-shape", "apis/route.go", GO_HANDLER,
             pos=[3], neg=[7], ident_pos=["handleList"], ident_neg=["handleLegacy"],
             decoy_rel="apis/route_dead.go",
+        )
+
+    def test_exported_function_declaration(self):
+        self._discriminate(
+            "ts-exported-function-declaration", "pkg/route.ts", TS_EXPORT_FN,
+            pos=[1], neg=[5, 7], ident_pos=["parseRoute"],
+            ident_neg=["legacyParse"], decoy_rel="pkg/route_dead.ts",
+        )
+
+    def test_named_reexport_barrel(self):
+        self._discriminate(
+            "ts-named-reexport-barrel", "pkg/index.ts", TS_BARREL,
+            pos=[1], neg=[3], ident_pos=["parseRoute"], ident_neg=["legacy"],
+            decoy_rel="pkg/index_dead.ts",
+        )
+
+    def test_structured_logger_attrs(self):
+        self._discriminate(
+            "go-structured-logger-attrs", "core/app.go", GO_LOGGER,
+            # `Logger` only ever occurs dot-qualified, which _word_present
+            # deliberately does not count -- anchor on the enclosing func.
+            pos=[3, 5], neg=[7, 8], ident_pos=["reportFailure"],
+            ident_neg=["reportLegacy"],
+            decoy_rel="core/app_dead.go",
+        )
+
+    def test_wrap_errors_percent_w(self):
+        self._discriminate(
+            "go-wrap-errors-percent-w", "core/config.go", GO_ERRORF,
+            pos=[3, 8], neg=[10, 12], ident_pos=["loadConfig"],
+            ident_neg=["loadLegacy"],
+            decoy_rel="core/config_dead.go",
+        )
+
+    def test_fit_returns_self(self):
+        self._discriminate(
+            "py-fit-returns-self", "sklearn/estimator.py", PY_FIT,
+            pos=[2, 4], neg=[6, 8], ident_pos=["fit"], ident_neg=["fit_legacy"],
+            decoy_rel="sklearn/estimator_dead.py",
+        )
+
+    def test_warnings_warn_channel(self):
+        self._discriminate(
+            "py-warnings-warn-channel", "sklearn/validation.py", PY_WARN,
+            pos=[5], neg=[9, 11], ident_pos=["warnings"], ident_neg=["check_legacy"],
+            decoy_rel="sklearn/validation_dead.py",
+        )
+
+    def test_all_export_list(self):
+        self._discriminate(
+            "py-all-export-list", "sklearn/__init__.py", PY_ALL,
+            pos=[3], neg=[6, 7], ident_pos=["__all__"], ident_neg=["check_input"],
+            decoy_rel="sklearn/_init_dead.py",
+        )
+
+    def test_raise_valueerror_informative(self):
+        self._discriminate(
+            "py-raise-valueerror-informative", "sklearn/checks.py", PY_RAISE,
+            pos=[3], neg=[7, 9], ident_pos=["ValueError"],
+            ident_neg=["check_shape_legacy"], decoy_rel="sklearn/checks_dead.py",
         )
 
     def test_constructor_without_pointer_return_fails(self):
@@ -474,6 +667,62 @@ class FailClosedTest(GateTestBase):
 
 
 class OracleIndependenceTest(GateTestBase):
+    # (rule_id, rel, body, lines, identifiers, the bank's AUTHORED pattern).
+    # Every row is a site the authored regex ACCEPTS but which does not actually
+    # honour the convention. Asserting the regex matches AND the gate fails is
+    # the proof that the two mechanisms are independent: a gate that shared the
+    # authored pattern would pass all seven.
+    _REGEX_ACCEPTS_GATE_REJECTS = [
+        ("ts-named-reexport-barrel", "pkg/index.ts", TS_BARREL, [5],
+         ["empty"], r"^export \{"),
+        ("go-structured-logger-attrs", "core/app.go", GO_LOGGER, [11, 13],
+         ["reportBare"], r"\.Logger\(\)\.(?:Error|Info|Warn|Debug)\("),
+        ("go-wrap-errors-percent-w", "core/config.go", GO_ERRORF, [17, 19],
+         ["loadEscaped"], r"fmt\.Errorf\([^)]*%w"),
+        ("py-fit-returns-self", "sklearn/estimator.py", PY_FIT, [10, 12],
+         ["transform"], r"^        return self$"),
+        ("py-warnings-warn-channel", "sklearn/validation.py", PY_WARN, [16],
+         ["warnings"], r"warnings\.warn\("),
+        ("py-all-export-list", "sklearn/__init__.py", PY_ALL, [10],
+         ["__all__"], r"^__all__ = "),
+        ("py-raise-valueerror-informative", "sklearn/checks.py", PY_RAISE, [15],
+         ["ValueError"], r"raise ValueError\("),
+    ]
+
+    def test_structure_rejects_sites_the_authored_pattern_accepts(self):
+        import re
+
+        for rule_id, rel, body, lines, idents, pattern in (
+            self._REGEX_ACCEPTS_GATE_REJECTS
+        ):
+            with self.subTest(rule_id=rule_id):
+                corpus = self.corpus({rel: body})
+                evidence = gate.vet._read_range(
+                    os.path.join(corpus.tree_dir, rel), lines[0], lines[-1]
+                )
+                # the authored rule would call this site conforming ...
+                self.assertRegex(evidence, re.compile(pattern, re.MULTILINE))
+                # ... the independent structural predicate does not.
+                out = gate.evaluate_task(
+                    _task(rule_id, [_anchor(rel, lines, idents)],
+                          conforms_pattern=pattern),
+                    corpus.manifest, corpus.tree_dir,
+                )
+                self.assertFalse(out["passed"], msg=out["diagnostic"])
+                self.assertEqual(self.reasons(out), [gate.Reason.MATCH_ABSENT])
+
+    def test_unexported_function_declaration_is_not_the_convention(self):
+        # `function internalHelper(` is a declaration but carries no `export`
+        # modifier -- the predicate decides export-ness from the preceding
+        # token, so it rejects it.
+        corpus = self.corpus({"pkg/route.ts": TS_EXPORT_FN})
+        out = gate.evaluate_task(
+            _task("ts-exported-function-declaration",
+                  [_anchor("pkg/route.ts", [9, 11], ["internalHelper"])]),
+            corpus.manifest, corpus.tree_dir,
+        )
+        self.assertEqual(self.reasons(out), [gate.Reason.MATCH_ABSENT])
+
     def test_gate_ignores_sabotaged_conforms_pattern(self):
         # The authored conforms_pattern is sabotaged to a regex that MATCHES the
         # broken (sentinel-return) form. If the gate re-ran that regex, the
@@ -900,6 +1149,28 @@ class DeterminismTest(GateTestBase):
 
 
 class RealBankGateTest(unittest.TestCase):
+    def _bank_tasks(self):
+        tasks_dir = os.path.join(os.path.dirname(CONFORMANCE), "tasks")
+        for name in sorted(n for n in os.listdir(tasks_dir) if n.endswith(".json")):
+            with open(os.path.join(tasks_dir, name), encoding="utf-8") as fh:
+                yield name, json.load(fh)
+
+    def test_every_bank_rule_id_has_a_structural_handler(self):
+        # No real bank task may resolve to RULE_UNSUPPORTED: an unhandled rule
+        # means that task's convention gate cannot be evaluated at all.
+        bank_rules = {t["convention"]["rule_id"] for _, t in self._bank_tasks()}
+        self.assertEqual(len(bank_rules), 12)
+        self.assertEqual(sorted(bank_rules - set(gate.supported_rule_ids())), [])
+
+    def test_no_bank_task_reports_rule_unsupported(self):
+        with tempfile.TemporaryDirectory() as empty_root:
+            for name, task in self._bank_tasks():
+                out = gate.evaluate_task_in_corpus(task, empty_root)
+                self.assertNotIn(gate.Reason.RULE_UNSUPPORTED, out["diagnostic"],
+                                 msg=name)
+                # the handler resolved, so the outcome carries its kind label.
+                self.assertTrue(out["kind"], msg=name)
+
     def test_gate_over_committed_bank_is_deterministic_and_fail_closed(self):
         tasks_dir = os.path.join(
             os.path.dirname(CONFORMANCE), "tasks"

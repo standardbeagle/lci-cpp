@@ -33,6 +33,8 @@ FetchContent_MakeAvailable(googlebenchmark)
 # ---------------------------------------------------------------------------
 add_executable(lci_tests
     version_test.cpp
+    symbol_contract_test.cpp
+    symbol_contract_health.cpp
     language_map_test.cpp
     types_test.cpp
     side_effects_test.cpp
@@ -107,6 +109,7 @@ set_source_files_properties(
     mcp_server_test.cpp
     semantic_test.cpp
     server_insight_api_test.cpp
+    symbol_contract_test.cpp
     integration/spec_runner.cpp
     PROPERTIES COMPILE_DEFINITIONS "LCI_TESTS_SOURCE_DIR=\"${CMAKE_CURRENT_SOURCE_DIR}\"")
 target_include_directories(lci_tests PRIVATE
@@ -220,13 +223,38 @@ set_tests_properties(lci_memory_soak PROPERTIES
 endif()
 
 # ---------------------------------------------------------------------------
+# What the files that once took gigabytes cost now, on generated ones. A
+# program of its own: it reads the process's heap, with glibc's allocator.
+# ---------------------------------------------------------------------------
+if(NOT WIN32 AND NOT APPLE)
+    add_executable(lci_index_defense_tests soak/index_defense_test.cpp)
+    target_include_directories(lci_index_defense_tests PRIVATE
+        "${CMAKE_SOURCE_DIR}/include"
+        "${CMAKE_BINARY_DIR}/generated"
+        "${CMAKE_CURRENT_SOURCE_DIR}"
+    )
+    target_link_libraries(lci_index_defense_tests PRIVATE
+        lci_lib
+        GTest::gtest_main
+    )
+    gtest_discover_tests(lci_index_defense_tests
+        DISCOVERY_TIMEOUT ${LCI_TEST_DISCOVERY_TIMEOUT}
+        PROPERTIES
+            LABELS "soak"
+            TIMEOUT 600
+    )
+endif()
+
+# ---------------------------------------------------------------------------
 # Index-size smoke tests (large long-tail repos across languages)
 # ---------------------------------------------------------------------------
 # Indexes real oversized repos (next.js, dotnet/runtime, kubernetes, ...)
 # with default config and asserts RSS growth stays under a hard ceiling —
 # the 26 GB / crashed-host incident class. Pass-by-skip when the corpora
 # are not fetched (scripts/fetch-smoke-corpora.sh); local runs only, like
-# the real-project suites. RUN_SERIAL: RSS is a whole-process measurement.
+# the real-project suites. One ctest entry, and so one process, per corpus: in
+# one process each corpus's RSS baseline held what the one before had left.
+# RUN_SERIAL: each takes several GB.
 add_executable(lci_index_size_smoke
     soak/index_size_smoke_test.cpp
 )
@@ -241,11 +269,13 @@ target_link_libraries(lci_index_size_smoke PRIVATE
     lci_lib
     GTest::gtest_main
 )
-add_test(NAME lci_index_size_smoke COMMAND lci_index_size_smoke)
-set_tests_properties(lci_index_size_smoke PROPERTIES
-    LABELS "soak"
-    TIMEOUT 3600
-    RUN_SERIAL TRUE)
+gtest_discover_tests(lci_index_size_smoke
+    DISCOVERY_TIMEOUT ${LCI_TEST_DISCOVERY_TIMEOUT}
+    PROPERTIES
+        LABELS "soak"
+        TIMEOUT 3600
+        RUN_SERIAL TRUE
+)
 
 # The integration + real-project suites and the parity runner spawn child
 # processes via fork/exec (tests/parity/runner/modes/*.cpp, child_guard.h) and

@@ -59,7 +59,7 @@ Entry
 
 Core
 - `include/lci/core/element_levels.h`, `src/core/element_levels.cpp` — `ElementLevels`: the one place that writes an element. `Level` (tags, name, signature, summary, body, parent, related, meta), `parse_levels`, `write` counts what every other level would add and `write_costs` says it. Every surface goes through it; add a field to a level here and nowhere else.
-- `include/lci/core/project_dictionary.h`, `src/core/project_dictionary.cpp` — `ProjectDictionary`: words of names, parents, `@lci:` tags and comments, and the terms of `CONTEXT.md`/`GLOSSARY.md`. Made once for a generation of the index by `MasterIndex::dictionary()`, when first asked for. Computed tags never stand among the author's.
+- `include/lci/core/project_dictionary.h`, `src/core/project_dictionary.cpp` — `ProjectDictionary`: words of names, parents, `@lci:` tags and comments, and the terms of the glossary (`glossaries_of`: at the root or under `docs/`). Made once for a generation of the index by `MasterIndex::dictionary()`, when first asked for. Computed tags never stand among the author's.
 - `src/core/callers_report.cpp`, `include/lci/core/callers_report.h` — `build_callers_report`: one JSON builder for HTTP `/callers` and MCP `callers` (definitions, grouped confirmed callers, dynamic and unresolved sites split out).
 - `src/core/reference_tracker.cpp`, `include/lci/core/reference_tracker.h` — `ReferenceTracker` and its RCU `Snapshot` (`pin()` / `load_snapshot`): `find_symbols_by_name` (`:621`), `get_enhanced_symbol` (`:631`), `get_file_enhanced_symbols` (`:632`), `get_symbol_at_line` (`:641`), `collect_callers` (`:614`, `CallersResult` `:604`), `build_function_tree` (`:463`), `get_caller_names`, `get_callee_symbols`, type relationships (`get_implementors`, `get_base_types`). `resolve_reference_target` (`reference_tracker.cpp:1280`) is the name plus receiver-type call resolver; `derive_receiver_type` (`:637`) writes `receiver_type` at enrichment.
 - `include/lci/core/reference_tracker.h:90` `ImportResolver`, `src/core/import_resolver.cpp` — line-based import extraction per language family (Go, JS/TS, Python, Rust, C#, C-family, PHP, Zig), feeds import-aware disambiguation.
@@ -94,7 +94,6 @@ Docs
 No `.lci.kdl` key is specific to this area. What reaches it:
 - `include` / `exclude` (`Config::include`, `Config::exclude`, `include/lci/config.h:176-177`) and `index.respect_gitignore` (`IndexConfig`, `:48`) decide which files exist for `list`, `find_files`, `browse`.
 - `index.max_parse_file_size` (2 MB default, `:25`) — larger files are indexed for text but have no symbols, so `def`/`browse` miss them while `refs` still hits.
-- `search.max_results` (100, `:120`) and `search.max_context_lines` (100, `:127`) bound `/definition` and `/references` since both are search calls; CLI `refs -m` overrides per call.
 - `attributes` / test path rules (`Config::attributes`, `:188`) drive the test-caller demotion in `name_aggregation.h`.
 - Env: `LCI_MCP_MODE` (forces MCP stdio mode), `LCI_UPDATE_GOLDENS=1` (test-only). Only `LCI_ERROR_REPORT` and `LCI_MCP_MODE` are read by the binary.
 

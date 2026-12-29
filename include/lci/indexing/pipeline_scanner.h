@@ -34,6 +34,11 @@ struct ScanResult {
     std::vector<std::string> unreadable;
     /// What a rule kept out, sorted by path. A folder stands for all in it.
     std::vector<LeftOutPath> left_out;
+    /// Directories the scan read, and those the search for nested .gitignore
+    /// files read when the scanner was made. Counts, so that a test can tell
+    /// a pruned tree from a walked one without timing either.
+    int dirs_walked{};
+    int gitignore_dirs_walked{};
 };
 
 /// True when `path` may enter the index: it exists, it resolves to a location

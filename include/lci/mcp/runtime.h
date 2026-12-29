@@ -9,6 +9,7 @@
 #include <lci/core/graph_propagator.h>
 #include <lci/core/semantic_annotator.h>
 #include <lci/indexing/master_index.h>
+#include <lci/indexing/watcher.h>
 
 namespace lci {
 
@@ -28,6 +29,8 @@ struct McpRuntime {
     GraphPropagator propagator;
     SideEffectAnalyzer side_effects{"generic"};
     CodebaseIntelligenceEngine ci_engine;
+    /// Set by a host whose server watches the root; index_stats reads it.
+    WatchStatusSource watch_status;
 
     explicit McpRuntime(MasterIndex& index)
         : propagator(&index.ref_tracker()),

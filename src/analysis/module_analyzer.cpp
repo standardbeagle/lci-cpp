@@ -20,26 +20,6 @@ namespace lci {
 
 namespace {
 
-// Prefix-based cohesion for a set of symbols.
-double prefix_cohesion(const std::vector<const EnhancedSymbol*>& syms) {
-    if (syms.empty()) return 0.0;
-
-    absl::flat_hash_map<std::string, int> prefix_counts;
-    for (const auto* sym : syms) {
-        auto pos = sym->symbol.name.find('_');
-        std::string prefix = (pos != std::string::npos)
-            ? text::ascii_lower(sym->symbol.name.substr(0, pos))
-            : text::ascii_lower(sym->symbol.name);
-        prefix_counts[prefix]++;
-    }
-
-    int max_count = 0;
-    for (const auto& [_, count] : prefix_counts) {
-        if (count > max_count) max_count = count;
-    }
-    return static_cast<double>(max_count) / static_cast<double>(syms.size());
-}
-
 double stability_score(int sym_count) {
     if (sym_count == 0) return 0.0;
     return 1.0 / (1.0 + static_cast<double>(sym_count) / 10.0);
@@ -99,6 +79,7 @@ ModuleAnalysis ModuleAnalyzer::analyze_graph(
     struct NodeMeta {
         std::string dir;
         std::string file;
+        std::string_view name;  // borrowed from the EnhancedSymbol in `files`
     };
     std::vector<SymbolID> nodes;
     absl::flat_hash_map<SymbolID, NodeMeta> meta;
@@ -115,7 +96,10 @@ ModuleAnalysis ModuleAnalyzer::analyze_graph(
                 t != SymbolType::Constructor)
                 continue;
             nodes.push_back(sym->id);
-            meta[sym->id] = {pkg, git::normalize_rel(file.path, std::string(project_root))};
+            meta[sym->id] = {pkg,
+                             git::normalize_rel(file.path,
+                                                std::string(project_root)),
+                             sym->symbol.name};
         }
     }
 
@@ -431,9 +415,37 @@ ModuleAnalysis ModuleAnalyzer::analyze_graph(
                   return a.callee < b.callee;
               });
 
+    // Hub per community: the member with the most intra-community call edges
+    // (either direction). Two communities owned by one directory share a
+    // label; the hub is what tells them apart. Ties break by name, then
+    // SymbolID, so the pick is a total order.
+    std::vector<int> intra_degree(static_cast<size_t>(n_nodes), 0);
+    for (int u = 0; u < n_nodes; ++u) {
+        for (int v : adj[u]) {
+            if (comm[u] != comm[v]) continue;
+            ++intra_degree[u];
+            ++intra_degree[v];
+        }
+    }
+    std::vector<int> comm_hub(k, -1);
+    for (int i = 0; i < n_nodes; ++i) {
+        int& h = comm_hub[comm[i]];
+        if (h < 0) {
+            h = i;
+            continue;
+        }
+        if (intra_degree[i] != intra_degree[h]) {
+            if (intra_degree[i] > intra_degree[h]) h = i;
+            continue;
+        }
+        std::string_view ni = meta[graph.id_at(i)].name;
+        std::string_view nh = meta[graph.id_at(h)].name;
+        if (ni < nh || (ni == nh && graph.id_at(i) < graph.id_at(h))) h = i;
+    }
+
     // The measured communities, as the refactoring guide: what the modules
     // WOULD look like if the layout followed the call structure. Sorted by
-    // size desc, label asc; singletons omitted.
+    // size desc, label asc, hub asc; singletons omitted.
     for (int c = 0; c < k; ++c) {
         // Dust floor: single-file or tiny communities are resolution
         // artifacts more often than architecture (183 mostly-single-file
@@ -443,6 +455,7 @@ ModuleAnalysis ModuleAnalyzer::analyze_graph(
         CommunitySummary cs;
         cs.label = comm_owner[c].empty() ? "(shared)" : comm_owner[c];
         cs.size = comm_size[c];
+        cs.hub = std::string(meta[graph.id_at(comm_hub[c])].name);
         absl::flat_hash_set<std::string> cfiles;
         for (int i = 0; i < n_nodes; ++i) {
             if (comm[i] != c) continue;
@@ -465,7 +478,8 @@ ModuleAnalysis ModuleAnalyzer::analyze_graph(
     std::sort(result.communities.begin(), result.communities.end(),
               [](const CommunitySummary& a, const CommunitySummary& b) {
                   if (a.size != b.size) return a.size > b.size;
-                  return a.label < b.label;
+                  if (a.label != b.label) return a.label < b.label;
+                  return a.hub < b.hub;
               });
 
     double coh = 0.0, coup = 0.0;

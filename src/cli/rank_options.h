@@ -39,8 +39,7 @@
 //                Original score is preserved as `original_score` for JSON
 //                consumers that want to recover the engine's view.
 //
-// Unknown strategies fall through to relevance (warned on stderr) so
-// typos don't fail the search outright.
+// `lci search` fails on any other value.
 //
 // -- --context-filter ----------------------------------------------------
 //
@@ -57,8 +56,7 @@
 //                or "module" / "namespace" (containers that are still
 //                outside any function/class).
 //
-// Unknown context filters fall through to pass-through (warned on stderr).
-// Empty filter = no filtering at all.
+// `lci search` fails on any other value. Empty filter = no filtering at all.
 //
 // IMPORTANT — like `kind:`/`symbol:` directives in query_parser.h, the
 // context filter relies on the server populating `context.block_type` on
@@ -96,8 +94,8 @@ namespace rank_options {
 
 // -- Strategy parsing --------------------------------------------------------
 
-/// Recognized ranking strategies. `Unknown` means a typo or empty string —
-/// the caller should pass through (no reweighting) and may warn the user.
+/// Recognized ranking strategies. `Unknown` is any other value; the caller
+/// refuses it.
 enum class RankStrategy : uint8_t {
     Relevance = 0,
     Recency,
@@ -106,8 +104,7 @@ enum class RankStrategy : uint8_t {
 };
 
 /// Recognized context filters. `None` = empty input (no filtering at all).
-/// `Unknown` = the user typed something we don't recognize; caller should
-/// pass through and may warn.
+/// `Unknown` is any other value; the caller refuses it.
 enum class ContextFilter : uint8_t {
     None = 0,
     Function,
@@ -167,9 +164,7 @@ inline RankStrategy parse_strategy(std::string_view raw) {
     return RankStrategy::Unknown;
 }
 
-/// Parses a `--context-filter` value. Empty -> `None`. Unknown values
-/// resolve to `Unknown` so the caller can warn the user; the safe
-/// fallback in that case is to pass results through unchanged.
+/// Parses a `--context-filter` value. Empty -> `None`.
 inline ContextFilter parse_context_filter(std::string_view raw) {
     if (raw.empty()) return ContextFilter::None;
     std::string lower = ascii_lower(raw);

@@ -49,6 +49,7 @@ add_library(lci_lib STATIC
     indexing/pipeline.cpp
     indexing/master_index.cpp
     indexing/master_index_search.cpp
+    indexing/index_consistency.cpp
     indexing/deleted_file_tracker.cpp
     indexing/debounced_rebuilder.cpp
     indexing/watcher.cpp
@@ -65,6 +66,7 @@ add_library(lci_lib STATIC
     analysis/call_graph.cpp
     analysis/side_effect_analyzer.cpp
     analysis/side_effect_classifiers.cpp
+    analysis/side_effect_propagation.cpp
     analysis/scope_set.cpp
     analysis/finding_suppressions.cpp
     analysis/error_handling_analyzer.cpp
@@ -79,7 +81,6 @@ add_library(lci_lib STATIC
     analysis/naming_analyzer.cpp
     analysis/code_similarity.cpp
     analysis/clone_detector.cpp
-    analysis/token_budget.cpp
     analysis/codebase_intelligence.cpp
     core/graph_propagator.cpp
     core/semantic_annotator.cpp
@@ -111,11 +112,20 @@ add_library(lci_lib STATIC
     mcp/handlers_find_files.cpp
     mcp/insight_graph.cpp
     mcp/insight_sections.cpp
+    mcp/insight_modes.cpp
+    mcp/insight_detailed.cpp
+    mcp/insight_deadcode.cpp
+    mcp/insight_impact.cpp
+    mcp/insight_security.cpp
+    mcp/insight_dynamic.cpp
     mcp/insight_model.cpp
     mcp/handlers_explore.cpp
     mcp/handlers_index.cpp
     mcp/handlers_context.cpp
+    mcp/context_manifest_json.cpp
+    mcp/context_manifest_loader.cpp
     mcp/context_manifest_expander.cpp
+    mcp/context_manifest_expansions.cpp
     cli/cli_core.cpp
     cli/search.cpp
     cli/grep.cpp
@@ -143,6 +153,7 @@ add_library(lci_lib STATIC
     git/analyzer.cpp
     git/name_check.cpp
     git/serialize.cpp
+    git/request.cpp
     git/frequency_analyzer.cpp
 )
 

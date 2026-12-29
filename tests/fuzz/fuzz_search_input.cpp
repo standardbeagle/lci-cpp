@@ -14,7 +14,6 @@ namespace {
 lci::MasterIndex& get_index() {
     static auto* index = [] {
         auto cfg = lci::make_default_config();
-        cfg.search.max_results = 5;
         auto* idx = new lci::MasterIndex(cfg);
         idx->update_file("test.go", "package main\n\nfunc handler() {}\n");
         idx->update_file("util.go",

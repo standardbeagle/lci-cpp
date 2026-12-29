@@ -8,7 +8,9 @@
 
 namespace lci {
 
-bool GitignoreParser::load_gitignore(const std::string& root_path) {
+bool GitignoreParser::load_gitignore(
+    const std::string& root_path,
+    const std::function<bool(std::string_view)>& skip) {
     // git's own precedence, low to high: the user's global excludes file,
     // then the repo-local (untracked) .git/info/exclude, then every tracked
     // .gitignore root-to-leaf. should_ignore is last-match-wins, so loading
@@ -17,7 +19,7 @@ bool GitignoreParser::load_gitignore(const std::string& root_path) {
     load_flat_file(
         (std::filesystem::path(root_path) / ".git" / "info" / "exclude")
             .string());
-    return load_dir(root_path, "");
+    return load_dir(root_path, "", skip);
 }
 
 bool GitignoreParser::load_flat_file(const std::string& file_path) {
@@ -115,8 +117,9 @@ void GitignoreParser::load_global_excludes(const std::string& root_path) {
 // not read .gitignore files inside ignored directories either (their
 // contents are excluded regardless), and skipping them keeps the walk out
 // of node_modules-scale trees.
-bool GitignoreParser::load_dir(const std::string& dir_path,
-                               const std::string& base) {
+bool GitignoreParser::load_dir(
+    const std::string& dir_path, const std::string& base,
+    const std::function<bool(std::string_view)>& skip) {
     namespace fs = std::filesystem;
     bool ok = true;
 
@@ -136,6 +139,7 @@ bool GitignoreParser::load_dir(const std::string& dir_path,
     if (!fs::is_directory(dir_path, ec)) return true;  // nothing to load
     fs::directory_iterator it(dir_path, fs::directory_options::skip_permission_denied, ec);
     if (ec) return false;
+    ++dirs_walked_;
     std::error_code walk_ec;  // increment(ec): the range-for form throws
     for (; it != fs::directory_iterator(); it.increment(walk_ec)) {
         const auto& entry = *it;
@@ -145,7 +149,8 @@ bool GitignoreParser::load_dir(const std::string& dir_path,
         std::string child_base =
             base.empty() ? name : base + "/" + name;
         if (should_ignore(child_base, /*is_dir=*/true)) continue;
-        if (!load_dir(entry.path().string(), child_base)) ok = false;
+        if (skip && skip(child_base)) continue;
+        if (!load_dir(entry.path().string(), child_base, skip)) ok = false;
     }
     return ok && !walk_ec;
 }

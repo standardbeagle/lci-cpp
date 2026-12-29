@@ -44,9 +44,13 @@ struct ElementSummary {
 /// One concept of the project under the name the project gives it.
 struct Term {
     std::string name;
-    std::string meaning;             // Empty unless the glossary has it.
-    std::vector<std::string> avoid;  // Words the glossary says not to use.
-    std::string file;                // The glossary; empty when from names.
+    std::string meaning;               // Empty unless the glossary has it.
+    std::vector<std::string> in_code;  // The names that code has for it.
+    std::vector<std::string> avoid;    // Words the glossary says not to use.
+    std::string file;                  // The glossary; empty when from names.
+
+    /// Whether `word` is right for it: its name or one in the code.
+    bool is_called(std::string_view word) const;
 };
 
 struct FoundElement {
@@ -81,7 +85,8 @@ class ProjectDictionary {
                                    const Wanted& wanted = {}) const;
 
     const std::vector<Term>& terms() const { return terms_; }
-    /// The glossary's term for a word: its own name or one to avoid.
+    /// The glossary's term for a word: its own name, one in the code or one
+    /// to avoid.
     const Term* term_for(std::string_view word) const;
 
     struct OtherWord {

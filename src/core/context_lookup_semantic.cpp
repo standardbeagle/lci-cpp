@@ -6,17 +6,10 @@
 // nullptr, matching Go's `if cle.graphPropagator != nil` /
 // `if cle.semanticAnnotator == nil { return empty }` gates.
 //
-// Traps preserved bug-for-bug (see internal/core/context_lookup_semantic.go
-// and the CLX port map, comment 01KXCYNRCFJECKP5EVTZ9A75B7):
-//   trap 6b — the service-dependency matcher always reports the FIRST
-//             service-pattern's operation ("api_call") regardless of which
-//             hardcoded substring check actually fired: Go's inner
-//             per-pattern loop body never tests `servicePattern.pattern`,
-//             so the match condition is identical on every iteration and
-//             the loop always records servicePatterns[0].operation before
-//             breaking. TODO(clx-port): this is Go's bug
-//             (context_lookup_semantic.go:139-156), ported verbatim rather
-//             than "fixed" to report the pattern that conceptually fired.
+// service_dependencies: outgoing calls whose callee name contains one of
+// the service keywords; operation_type is the keyword that matched.
+//
+// Notes carried from the port:
 //   trap 8  — analyzeCriticality reuses the propagation labels this fill
 //             already computed (see fill_semantic_context) instead of
 //             recomputing them a second time. Go calls getPropagationLabels
@@ -261,22 +254,26 @@ std::vector<ServiceRef> get_service_dependencies(const Snapshot& snap,
     auto target = find_target(snap, oid);
     if (target == nullptr) return services;
 
+    // First keyword found in the callee name wins; the order is the
+    // reporting precedence for a name holding several.
+    static constexpr std::string_view kServiceKeywords[] = {
+        "connect", "dial", "query", "execute"};
     for (const auto& ref : snap.get_symbol_references(target->id, "outgoing")) {
         if (ref.type != ReferenceType::Call) continue;
         const std::string& call_name = ref.referenced_name;
-        // trap 6b: hardcoded substring check, independent of any
-        // servicePatterns entry — see file-level comment.
-        bool matches = call_name.find("connect") != std::string::npos ||
-                      call_name.find("dial") != std::string::npos ||
-                      call_name.find("query") != std::string::npos ||
-                      call_name.find("execute") != std::string::npos;
-        if (!matches) continue;
+        std::string_view matched;
+        for (auto keyword : kServiceKeywords) {
+            if (call_name.find(keyword) != std::string::npos) {
+                matched = keyword;
+                break;
+            }
+        }
+        if (matched.empty()) continue;
 
         ServiceRef svc;
         svc.service_name = call_name;
-        svc.operation_type = "api_call";  // trap 6b: always servicePatterns[0].
+        svc.operation_type = std::string(matched);
         svc.dependency_type = "direct";
-        svc.confidence = 0.6;
         services.push_back(std::move(svc));
     }
 
@@ -480,100 +477,6 @@ CriticalityInfo analyze_criticality(const Snapshot& snap,
     return info;
 }
 
-// -- determinePurpose (context_lookup_semantic.go:267) -----------------------
-
-bool makes_api_calls(const Snapshot& snap, const CodeObjectID& oid) {
-    if (oid.type != SymbolType::Function && oid.type != SymbolType::Method) {
-        return false;
-    }
-    auto target = find_target(snap, oid);
-    if (target == nullptr) return false;
-    for (const auto& ref : snap.get_symbol_references(target->id, "outgoing")) {
-        if (ref.type != ReferenceType::Call) continue;
-        std::string call_name = lower(ref.referenced_name);
-        if (call_name.find("http") != std::string::npos ||
-            call_name.find("get") != std::string::npos ||
-            call_name.find("post") != std::string::npos ||
-            call_name.find("request") != std::string::npos) {
-            return true;
-        }
-    }
-    return false;
-}
-
-bool accesses_database(const Snapshot& snap, const CodeObjectID& oid) {
-    if (oid.type != SymbolType::Function && oid.type != SymbolType::Method) {
-        return false;
-    }
-    auto target = find_target(snap, oid);
-    if (target == nullptr) return false;
-    for (const auto& ref : snap.get_symbol_references(target->id, "outgoing")) {
-        if (ref.type != ReferenceType::Call) continue;
-        std::string call_name = lower(ref.referenced_name);
-        if (call_name.find("sql") != std::string::npos ||
-            call_name.find("query") != std::string::npos ||
-            call_name.find("exec") != std::string::npos ||
-            call_name.find("db") != std::string::npos ||
-            call_name.find("database") != std::string::npos) {
-            return true;
-        }
-    }
-    return false;
-}
-
-std::pair<std::string, double> determine_purpose(const Snapshot& snap,
-                                                  const CodeObjectID& oid) {
-    std::string name = lower(oid.name);
-
-    if (name.find("handler") != std::string::npos ||
-        name.find("controller") != std::string::npos) {
-        return {"API handler", 0.9};
-    }
-    if (name.find("middleware") != std::string::npos) {
-        return {"middleware", 0.9};
-    }
-    if (name.find("util") != std::string::npos ||
-        name.find("helper") != std::string::npos) {
-        return {"utility function", 0.8};
-    }
-    if (name.find("config") != std::string::npos ||
-        name.find("settings") != std::string::npos) {
-        return {"configuration", 0.9};
-    }
-    if (name.find("test") != std::string::npos ||
-        name.find("spec") != std::string::npos) {
-        return {"test", 0.9};
-    }
-    if (name.find("model") != std::string::npos ||
-        name.find("entity") != std::string::npos) {
-        return {"data model", 0.8};
-    }
-    if (name.find("service") != std::string::npos) {
-        return {"service layer", 0.8};
-    }
-    if (name.find("repo") != std::string::npos ||
-        name.find("repository") != std::string::npos) {
-        return {"data access", 0.8};
-    }
-
-    if (makes_api_calls(snap, oid)) return {"API client", 0.7};
-    if (accesses_database(snap, oid)) return {"data access", 0.7};
-    if (processes_business_logic(snap, oid)) return {"business logic", 0.6};
-
-    switch (oid.type) {
-        case SymbolType::Function:
-            return {"function", 0.5};
-        case SymbolType::Class:
-            return {"class", 0.5};
-        case SymbolType::Method:
-            return {"method", 0.5};
-        case SymbolType::Interface:
-            return {"interface", 0.5};
-        default:
-            return {"unknown", 0.3};
-    }
-}
-
 }  // namespace
 
 // Populates ctx.semantic_context. Mirrors Go's fillSemanticContext dispatch,
@@ -593,10 +496,6 @@ void fill_semantic_context(CodeObjectContext& ctx, const Snapshot& snap,
     // trap 8: pass the labels just computed in rather than recomputing them.
     sc.criticality_analysis =
         analyze_criticality(snap, tracker, oid, sc.propagation_labels);
-
-    auto [purpose, confidence] = determine_purpose(snap, oid);
-    sc.purpose = purpose;
-    sc.confidence = confidence;
 }
 
 }  // namespace lci

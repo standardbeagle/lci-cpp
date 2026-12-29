@@ -23,8 +23,5 @@
     "timed_max_ms": 60000
   },
   "expect_exit": 1,
-  "text_normalize": {
-    "strip_emoji_prefix": true
-  },
-  "_rationale": "S9: no server-side consistency check exists (/status never emits an error field on a 200, so the old 'All consistency checks passed!' verdict was unconditional and fabricated). debug validate is a fail-fast stub: it prints the unavailability message and exits 1, whether or not a server is running."
+  "_rationale": "The check is the running server's; with no server debug validate says \"server not running\" and exits non-zero. CliDebugValidateTest covers the run against a server."
 }

@@ -1,6 +1,7 @@
 #pragma once
 
 #include <atomic>
+#include <chrono>
 #include <cstdint>
 #include <functional>
 #include <memory>
@@ -26,6 +27,8 @@
 #include <lci/types.h>
 
 namespace lci {
+
+struct IndexConsistencyReport;
 
 /// Immutable snapshot of file path <-> FileID mappings.
 ///
@@ -65,6 +68,21 @@ struct MasterIndexStats {
     bool is_indexing{};
     int64_t processed_files{};
     int64_t total_files_to_process{};
+};
+
+/// Estimated bytes per index component -- a content census, not container
+/// overhead (same convention as `lci debug memprofile`).
+struct IndexMemoryBreakdown {
+    size_t postings_bytes{};       // interned tokens + postings + reverse keys
+    size_t references_bytes{};     // stored refs + interned ref-name pool
+    size_t symbols_bytes{};        // EnhancedSymbol table
+    size_t trigram_bloom_bytes{};  // per-file trigram blooms
+    size_t content_store_bytes{};  // file contents (mapped size when mmapped)
+
+    size_t total() const {
+        return postings_bytes + references_bytes + symbols_bytes +
+               trigram_bloom_bytes + content_store_bytes;
+    }
 };
 
 /// Owns all sub-indexes and orchestrates indexing.
@@ -235,9 +253,15 @@ class MasterIndex {
     /// store (mmap-retained content counts at its mapped size). A content
     /// census, not container overhead — same convention as
     /// `lci debug memprofile`. Replaces the /stats field that was
-    /// hardcoded to 0.
+    /// hardcoded to 0. The sum of memory_breakdown().
     size_t index_size_bytes() const;
+    IndexMemoryBreakdown memory_breakdown() const;
     bool is_indexing() const;
+
+    /// Checks that the stores of the published generation agree
+    /// (index_consistency.h). Lock-free, but walks every symbol and reference:
+    /// for diagnosis, not for a query.
+    IndexConsistencyReport check_consistency() const;
 
     /// Phase of the indexing pipeline as observed by external monitors
     /// such as /status. Maps the underlying ProgressTracker state into
@@ -264,8 +288,9 @@ class MasterIndex {
         int64_t elapsed_ms{0};
     };
 
-    /// Returns a snapshot of the current indexing run, or an idle
-    /// snapshot when no run is in flight. Thread-safe — readers may
+    /// Returns a snapshot of the current indexing run (Merging once the
+    /// files are parsed and until the run ends), or an idle snapshot when no
+    /// run is in flight. Thread-safe — readers may
     /// poll while the pipeline is active without racing the writer.
     IndexingProgressSnapshot get_progress() const;
 
@@ -558,6 +583,10 @@ class MasterIndex {
     // `stop_mu_`.
     std::atomic<bool> stop_requested_{false};
     Pipeline* active_pipeline_{nullptr};
+    // What the run's pipeline had reached when it was withdrawn, and when:
+    // integration and publishing still follow. Guarded by stop_mu_.
+    std::optional<IndexingProgressSnapshot> committing_;
+    std::chrono::steady_clock::time_point committing_since_{};
     SideEffectAnalyzer* side_effect_sink_{nullptr};
     bool of_the_disk_{true};  // Set before the first generation.
     bool side_effects_missing_{false};  // Guarded by bulk_mu_.

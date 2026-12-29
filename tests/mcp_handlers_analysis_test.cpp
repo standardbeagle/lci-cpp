@@ -9,6 +9,8 @@
 #include <lci/indexing/master_index.h>
 #include <lci/mcp/handlers_analysis.h>
 #include <lci/mcp/handlers_side_effects.h>
+#include <lci/mcp/insight_model.h>
+#include <lci/mcp/runtime.h>
 #include <lci/mcp/server.h>
 
 #include <nlohmann/json.hpp>
@@ -17,11 +19,13 @@
 #include "test_git.h"
 #include "unique_temp.h"
 
+#include <algorithm>
 #include <chrono>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <limits>
+#include <sstream>
 #include <string>
 
 namespace lci {
@@ -235,6 +239,137 @@ TEST(SemanticAnnotatorIntegration, PopulateFromIndexLoadsAnnotations) {
     ASSERT_FALSE(by_cat.empty());
     EXPECT_EQ(by_cat[0]->name, "handleRequest");
     EXPECT_EQ(by_cat[0]->annotation.category, "mcp-api");
+}
+
+// A label propagated through the call graph lists the symbols that INHERIT
+// it as result rows of their own. Pre-fix the propagated labels were only
+// attached to rows the direct-annotation query had already produced, so a
+// caller that inherits `critical` from its callee never appeared, and
+// include_direct=false always returned nothing.
+class SemanticAnnotationsPropagationTest : public ::testing::Test {
+  protected:
+    void SetUp() override {
+        tmp_ = lci::test::unique_temp_dir("lci_semprop_test_");
+        std::filesystem::create_directories(tmp_);
+        {
+            std::ofstream f(tmp_ / "main.go");
+            f << "package main\n\n"
+              << "// @lci:labels[critical]\n"
+              << "func chargeCard() int { return 1 }\n\n"
+              << "func checkout() int { return chargeCard() }\n\n"
+              << "func unrelated() int { return 2 }\n";
+        }
+        cfg_.project.root = tmp_.string();
+        idx_ = std::make_unique<MasterIndex>(cfg_);
+        ASSERT_TRUE(idx_->index_directory(tmp_.string()));
+        runtime_ = std::make_unique<mcp::McpRuntime>(*idx_);
+        runtime_->warmup(*idx_);
+    }
+    void TearDown() override {
+        runtime_.reset();
+        idx_.reset();
+        std::error_code ec;
+        std::filesystem::remove_all(tmp_, ec);
+    }
+    nlohmann::json query(nlohmann::json params) {
+        auto result = handle_semantic_annotations(
+            params, runtime_->annotator, &runtime_->propagator, idx_.get());
+        EXPECT_FALSE(result.is_error) << result.text;
+        return nlohmann::json::parse(result.text);
+    }
+    static const nlohmann::json* row(const nlohmann::json& j,
+                                     std::string_view name) {
+        for (const auto& a : j["annotations"]) {
+            if (a.value("symbol_name", "") == name) return &a;
+        }
+        return nullptr;
+    }
+
+    std::filesystem::path tmp_;
+    Config cfg_;
+    std::unique_ptr<MasterIndex> idx_;
+    std::unique_ptr<mcp::McpRuntime> runtime_;
+};
+
+TEST_F(SemanticAnnotationsPropagationTest, CallerInheritingLabelIsListed) {
+    auto j = query({{"label", "critical"}});
+    const auto* direct = row(j, "chargeCard");
+    ASSERT_NE(direct, nullptr) << j.dump(2);
+    EXPECT_TRUE(direct->contains("direct_labels")) << j.dump(2);
+
+    const auto* inherited = row(j, "checkout");
+    ASSERT_NE(inherited, nullptr) << j.dump(2);
+    EXPECT_FALSE(inherited->contains("direct_labels")) << j.dump(2);
+    ASSERT_TRUE(inherited->contains("propagated_labels")) << j.dump(2);
+    const auto& pl = (*inherited)["propagated_labels"][0];
+    EXPECT_EQ(pl["label"], "critical");
+    EXPECT_EQ(pl["hops"], 1);
+    EXPECT_EQ(pl["source_name"], "chargeCard");
+    EXPECT_TRUE(inherited->contains("id")) << j.dump(2);
+
+    EXPECT_EQ(row(j, "unrelated"), nullptr) << j.dump(2);
+    EXPECT_EQ(j["total_count"], 2) << j.dump(2);
+}
+
+TEST_F(SemanticAnnotationsPropagationTest, PropagatedOnlyExcludesDirect) {
+    auto j = query({{"label", "critical"}, {"include_direct", false}});
+    EXPECT_EQ(row(j, "chargeCard"), nullptr) << j.dump(2);
+    EXPECT_NE(row(j, "checkout"), nullptr) << j.dump(2);
+    EXPECT_EQ(j["total_count"], 1) << j.dump(2);
+}
+
+TEST_F(SemanticAnnotationsPropagationTest, DirectOnlyExcludesPropagated) {
+    auto j = query({{"label", "critical"}, {"include_propagated", false}});
+    EXPECT_NE(row(j, "chargeCard"), nullptr) << j.dump(2);
+    EXPECT_EQ(row(j, "checkout"), nullptr) << j.dump(2);
+    EXPECT_EQ(j["total_count"], 1) << j.dump(2);
+}
+
+// min_strength filters propagated rows by their propagated strength; it never
+// removes a direct annotation (which has no strength of its own to compare).
+TEST_F(SemanticAnnotationsPropagationTest, MinStrengthFiltersPropagatedRows) {
+    auto j = query({{"label", "critical"}, {"min_strength", 1.5}});
+    EXPECT_NE(row(j, "chargeCard"), nullptr) << j.dump(2);
+    EXPECT_EQ(row(j, "checkout"), nullptr) << j.dump(2);
+}
+
+// side_effects file mode accepts file_id (the id search and browse_file emit)
+// as an exact alternative to file_path. Same real index + warmed runtime.
+class SideEffectsFileIdTest : public SemanticAnnotationsPropagationTest {
+  protected:
+    ToolResult file_mode(nlohmann::json params) {
+        params["mode"] = "file";
+        return handle_side_effects(params, runtime_->side_effects, idx_.get());
+    }
+    int main_go_id() {
+        return static_cast<int>(idx_->path_to_id((tmp_ / "main.go").string()));
+    }
+};
+
+TEST_F(SideEffectsFileIdTest, FileIdSelectsTheFile) {
+    ASSERT_NE(main_go_id(), 0);
+    auto result = file_mode({{"file_id", main_go_id()}});
+    ASSERT_FALSE(result.is_error) << result.text;
+    auto j = nlohmann::json::parse(result.text);
+    ASSERT_GE(j["total_count"].get<int>(), 3) << j.dump(2);
+    for (const auto& r : j["results"]) EXPECT_EQ(r["file_path"], "main.go");
+}
+
+TEST_F(SideEffectsFileIdTest, FileIdWithSameFilePathIsAccepted) {
+    auto result = file_mode({{"file_id", main_go_id()}, {"file_path", "main.go"}});
+    EXPECT_FALSE(result.is_error) << result.text;
+}
+
+TEST_F(SideEffectsFileIdTest, FileIdConflictingWithFilePathIsAnError) {
+    auto result = file_mode({{"file_id", main_go_id()}, {"file_path", "other.go"}});
+    ASSERT_TRUE(result.is_error) << result.text;
+    EXPECT_NE(result.text.find("main.go"), std::string::npos) << result.text;
+}
+
+TEST_F(SideEffectsFileIdTest, UnknownFileIdIsAnError) {
+    auto result = file_mode({{"file_id", 999999}});
+    ASSERT_TRUE(result.is_error) << result.text;
+    EXPECT_NE(result.text.find("999999"), std::string::npos) << result.text;
 }
 
 // =============================================================================
@@ -718,6 +853,98 @@ TEST_F(CodeInsightTest, OutOfRangeMaxResultsIsRejected) {
         EXPECT_FALSE(result.is_error) << mode << "/" << analysis << "\n"
                                       << result.text;
     }
+}
+
+// The index keeps its files in a hash map, so the walk order differed from one
+// process to the next and MODULES and CLUSTERS differed with it.
+TEST_F(CodeInsightTest, CorpusIsGatheredInPathOrder) {
+    for (int i = 0; i < 32; ++i) {
+        const std::string n = std::to_string(i);
+        write_file(temp_dir_ / ("pkg" + n) / ("f" + n + ".go"),
+                   "package pkg\n\nfunc F" + n + "() {}\n");
+    }
+    Config config;
+    config.project.root = temp_dir_.string();
+    MasterIndex indexer(config);
+    indexer.index_directory(temp_dir_.string());
+
+    insight::AttributeScope scope;
+    std::string error;
+    ASSERT_TRUE(insight::parse_attribute_scope(
+        nlohmann::json::object(), indexer.attr_registry(), scope, error));
+    const auto corpus = insight::gather_file_symbol_data(indexer, scope);
+    std::vector<std::string> paths;
+    for (const auto& f : corpus.analyzed) paths.push_back(f.path);
+    ASSERT_EQ(paths.size(), 34u);
+    EXPECT_TRUE(std::is_sorted(paths.begin(), paths.end()));
+}
+
+// max_results reached only some of the lists; the others printed their own
+// fixed length whatever the caller asked for.
+TEST_F(CodeInsightTest, MaxResultsCapsStructureTopDirs) {
+    write_file(temp_dir_ / "alpha" / "a.go", "package alpha\n\nfunc A() {}\n");
+    write_file(temp_dir_ / "beta" / "b.go", "package beta\n\nfunc B() {}\n");
+    indexer_->index_directory(temp_dir_.string());
+
+    auto top_dir_rows = [](const std::string& text) {
+        const auto at = text.find("top_dirs:\n");
+        EXPECT_NE(at, std::string::npos) << text;
+        int rows = 0;
+        std::istringstream in(text.substr(at + 10));
+        for (std::string line; std::getline(in, line);) {
+            if (line.rfind("  ", 0) != 0) break;
+            ++rows;
+        }
+        return rows;
+    };
+    nlohmann::json params;
+    params["mode"] = "structure";
+    auto all = handle_code_insight(params, *engine_, *indexer_);
+    ASSERT_FALSE(all.is_error) << all.text;
+    EXPECT_EQ(top_dir_rows(all.text), 3) << all.text;  // ".", alpha, beta
+
+    params["max_results"] = 1;
+    auto one = handle_code_insight(params, *engine_, *indexer_);
+    ASSERT_FALSE(one.is_error) << one.text;
+    EXPECT_EQ(top_dir_rows(one.text), 1) << one.text;
+}
+
+TEST_F(CodeInsightTest, MaxResultsCapsOverviewEntryPoints) {
+    write_file(temp_dir_ / "api.go",
+               "package main\n\nfunc FirstExport() {}\n"
+               "func SecondExport() {}\nfunc ThirdExport() {}\n");
+    indexer_->index_directory(temp_dir_.string());
+
+    auto api_rows = [](const std::string& text) {
+        int rows = 0;
+        for (auto at = text.find("  api: "); at != std::string::npos;
+             at = text.find("  api: ", at + 1))
+            ++rows;
+        return rows;
+    };
+    nlohmann::json params;
+    auto all = handle_code_insight(params, *engine_, *indexer_);
+    ASSERT_EQ(api_rows(all.text), 3) << all.text;
+
+    params["max_results"] = 1;
+    auto one = handle_code_insight(params, *engine_, *indexer_);
+    EXPECT_EQ(api_rows(one.text), 1) << one.text;
+    EXPECT_NE(one.text.find("... and 2 more exported"), std::string::npos)
+        << one.text;
+}
+
+TEST_F(CodeInsightTest, GitModesRefuseValuesTheyCannotHonour) {
+    nlohmann::json hotspots = {{"mode", "git_hotspots"}, {"time_window", "2w"}};
+    auto window = handle_code_insight(hotspots, *engine_, *indexer_);
+    EXPECT_TRUE(window.is_error) << window.text;
+    EXPECT_NE(window.text.find("invalid time_window '2w'"), std::string::npos)
+        << window.text;
+
+    nlohmann::json staged = {{"mode", "git_analyze"}, {"base_ref", "main"}};
+    auto refs = handle_code_insight(staged, *engine_, *indexer_);
+    EXPECT_TRUE(refs.is_error) << refs.text;
+    EXPECT_NE(refs.text.find("takes no base_ref"), std::string::npos)
+        << refs.text;
 }
 
 TEST_F(CodeInsightTest, OverviewModeProducesResponse) {
@@ -1577,6 +1804,31 @@ TEST(CodeInsightLoadBearing, RanksByTransitiveReach) {
     std::filesystem::remove_all(dir);
 }
 
+// What is annotated already takes no place in the list: with max_results 1 the
+// next one is named, not "none pending".
+TEST_F(CodeInsightTest, AnnotateListsTheNextOneAfterAnAnnotatedOne) {
+    write_file(temp_dir_ / "hot.go",
+               "package main\n\n"
+               "// @lci:call-frequency[hot-path]\n"
+               "func deepest() {\n\tprintln(1)\n\tprintln(2)\n}\n\n"
+               "func middle() {\n\tdeepest()\n\tprintln(3)\n}\n\n"
+               "func upper() {\n\tmiddle()\n\tprintln(4)\n}\n");
+    indexer_->index_directory(temp_dir_.string());
+    SemanticAnnotator annotator;
+    annotator.populate_from_index(*indexer_);
+    nlohmann::json params{{"mode", "detailed"},
+                          {"analysis", "annotate"},
+                          {"target", "hotpath"},
+                          {"max_results", 1}};
+    const auto result = handle_code_insight(params, *engine_, *indexer_,
+                                            nullptr, nullptr, &annotator);
+    ASSERT_FALSE(result.is_error) << result.text;
+    EXPECT_EQ(result.text.find("  deepest ("), std::string::npos)
+        << result.text;
+    EXPECT_NE(result.text.find("  middle ("), std::string::npos)
+        << result.text;
+}
+
 // Real graph clustering + cycle detection surfaced in the overview. Two
 // mutually-recursive groups (each a cycle) wired into one file; overview must
 // emit == CLUSTERS == (Louvain) and == CYCLES == (SCC).
@@ -1613,6 +1865,25 @@ TEST(CodeInsightGraphSignals, SurfacesClustersAndCycles) {
     EXPECT_NE(result.text.find("brokers:"), std::string::npos) << result.text;
 
     std::filesystem::remove_all(dir);
+}
+
+// max_results shortens the list, never the count.
+TEST_F(CodeInsightTest, CycleCountDoesNotDependOnMaxResults) {
+    write_file(temp_dir_ / "loops.go",
+               "package main\n\n"
+               "func a1() { a2() }\nfunc a2() { a1() }\n"
+               "func b1() { b2() }\nfunc b2() { b1() }\n"
+               "func c1() { c2() }\nfunc c2() { c1() }\n");
+    indexer_->index_directory(temp_dir_.string());
+    nlohmann::json params;
+    params["max_results"] = 1;
+    const auto result = handle_code_insight(params, *engine_, *indexer_);
+    const auto at = result.text.find("== CYCLES ==\n");
+    ASSERT_NE(at, std::string::npos) << result.text;
+    const std::string cycles =
+        result.text.substr(at, result.text.find("---", at) - at);
+    EXPECT_NE(cycles.find("count=3\n"), std::string::npos) << cycles;
+    EXPECT_NE(cycles.find("... and 2 more\n"), std::string::npos) << cycles;
 }
 
 // Direct recursion is a property of one function, not an architectural

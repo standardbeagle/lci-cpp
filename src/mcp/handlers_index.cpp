@@ -7,10 +7,13 @@
 #include <vector>
 
 #include <lci/core/file_content_store.h>
+#include <lci/core/portable.h>
+#include <lci/core/trigram.h>
 #include <lci/mcp/time_format.h>
 #include <lci/core/reference_tracker.h>
 #include <lci/git/analyzer.h>
 #include <lci/git/provider.h>
+#include <lci/git/request.h>
 #include <lci/git/types.h>
 #include <lci/indexing/master_index.h>
 #include <lci/language_map.h>
@@ -96,17 +99,76 @@ nlohmann::json get_files_by_language(MasterIndex& indexer) {
     return result;
 }
 
+const char* phase_name(MasterIndex::IndexingPhase phase) {
+    switch (phase) {
+        case MasterIndex::IndexingPhase::Scanning: return "scanning";
+        case MasterIndex::IndexingPhase::Indexing: return "indexing";
+        case MasterIndex::IndexingPhase::Merging:  return "merging";
+        case MasterIndex::IndexingPhase::Idle:     return "idle";
+    }
+    return "idle";
+}
+
+/// The live run, from the source /status reports. The counts get_stats()
+/// stores are the previous run's until this one commits.
+nlohmann::json progress_json(const MasterIndex& indexer, bool indexing) {
+    const auto live = indexer.get_progress();
+    const bool scanning = live.phase == MasterIndex::IndexingPhase::Scanning;
+    nlohmann::json j;
+    j["is_indexing"] = indexing;
+    j["phase"] = phase_name(live.phase);
+    j["total_files"] = live.files_total;
+    j["files_scanned"] = live.files_scanned;
+    j["files_processed"] = scanning ? 0 : live.files_scanned;
+    j["elapsed_ms"] = live.elapsed_ms;
+    if (live.files_total > 0) {
+        j["overall_progress"] = static_cast<double>(live.percent_complete);
+    }
+    return j;
+}
+
+/// Process memory and the index's bytes by component. A figure the platform
+/// cannot report is left out.
+nlohmann::json memory_json(const MasterIndex& indexer) {
+    nlohmann::json j;
+    const auto proc = portable::read_process_memory();
+    if (proc.rss_bytes >= 0) j["rss_bytes"] = proc.rss_bytes;
+    if (proc.rss_anon_bytes >= 0) j["rss_anon_bytes"] = proc.rss_anon_bytes;
+    const auto m = indexer.memory_breakdown();
+    auto& index = j["index"];
+    index["postings_bytes"] = m.postings_bytes;
+    index["references_bytes"] = m.references_bytes;
+    index["symbols_bytes"] = m.symbols_bytes;
+    index["trigram_bloom_bytes"] = m.trigram_bloom_bytes;
+    index["content_store_bytes"] = m.content_store_bytes;
+    index["total_bytes"] = m.total();
+    return j;
+}
+
 }  // namespace
 
 // -- handle_index_stats -------------------------------------------------------
 
 ToolResult handle_index_stats(const nlohmann::json& params,
-                              MasterIndex& indexer) {
+                              MasterIndex& indexer,
+                              const std::optional<WatchStatus>& watch) {
     auto mode = to_lower(params.value("mode", "summary"));
     bool include_memory = params.value("include_memory", false);
     bool include_components = params.value("include_components", false);
 
+    if (mode != "summary" && mode != "detailed" && mode != "progress" &&
+        mode != "health") {
+        return make_error_response(
+            "index_stats",
+            "unknown mode: " + mode +
+                " (use summary, detailed, progress, or health)");
+    }
+
     auto stats = indexer.get_stats();
+    // Every component publishes in one commit, so they are ready together:
+    // once a generation is published, and not while it is half written.
+    const bool ready =
+        indexer.snapshot_publish_count() > 0 && !indexer.incomplete();
 
     auto now = std::chrono::system_clock::now();
 
@@ -115,23 +177,14 @@ ToolResult handle_index_stats(const nlohmann::json& params,
     // `timestamp` key. Previously emitted `timestamp_ms` int — fixed in
     // iter-8 (DART-vJrTKPxyk7RF) to align with Go's time.Time JSON marshal.
     response["timestamp"] = format_rfc3339_nano_local(now);
-    response["server_ready"] = true;
-
-    if (stats.is_indexing) {
-        response["status"] = "indexing";
-        nlohmann::json progress;
-        progress["is_indexing"] = true;
-        progress["total_files"] = static_cast<int>(stats.total_files_to_process);
-        progress["files_processed"] = static_cast<int>(stats.processed_files);
-        if (stats.total_files_to_process > 0) {
-            double pct = static_cast<double>(stats.processed_files) /
-                         static_cast<double>(stats.total_files_to_process) *
-                         100.0;
-            progress["overall_progress"] = pct;
-        }
-        response["progress"] = std::move(progress);
-    } else {
-        response["status"] = "ready";
+    response["server_ready"] = ready;
+    response["status"] = stats.is_indexing ? "indexing" : "ready";
+    if (stats.is_indexing || mode == "progress") {
+        response["progress"] = progress_json(indexer, stats.is_indexing);
+    }
+    if (watch) {
+        response["watcher"] = {{"enabled", true},
+                               {"pending_events", watch->pending_events}};
     }
 
     response["file_count"] = stats.total_files;
@@ -147,11 +200,15 @@ ToolResult handle_index_stats(const nlohmann::json& params,
         auto& tracker = indexer.ref_tracker();
         auto ref_stats = tracker.get_reference_stats();
         nlohmann::json health;
-        health["symbol_index_ready"] = true;
-        health["trigram_index_ready"] = true;
-        health["ref_tracker_ready"] = true;
+        health["symbol_index_ready"] = ready;
+        health["trigram_index_ready"] = ready;
+        health["ref_tracker_ready"] = ready;
         health["call_graph_populated"] = tracker.has_relationships();
-        health["file_content_store_ready"] = true;
+        health["file_content_store_ready"] = ready;
+        health["trigram_filtered_files"] =
+            indexer.trigram_index().bloom_file_count();
+        health["content_store_files"] =
+            indexer.file_content_store().get_file_count();
         health["reference_stats"]["total_symbols"] = ref_stats.total_symbols;
         health["reference_stats"]["total_references"] =
             ref_stats.total_references;
@@ -168,12 +225,8 @@ ToolResult handle_index_stats(const nlohmann::json& params,
         }
     }
 
-    // Memory info (C++ uses process memory, not Go runtime stats)
     if (mode == "detailed" || include_memory) {
-        nlohmann::json mem;
-        mem["note"] =
-            "C++ process memory stats not directly comparable to Go runtime";
-        response["memory_usage"] = std::move(mem);
+        response["memory_usage"] = memory_json(indexer);
     }
 
     return make_json_response(response);
@@ -362,54 +415,30 @@ ToolResult handle_debug_info(const nlohmann::json& params,
 
 ToolResult handle_git_analysis(const nlohmann::json& params,
                                MasterIndex& indexer) {
-    // Validate input before doing any work. Scope (default 'staged') matches
-    // the CLI/HTTP surface; mirrors IndexServer::handle_git_analyze.
-    git::AnalysisParams ga = git::AnalysisParams::defaults();
-    auto scope = params.value("scope", std::string("staged"));
-    if (auto parsed = git::parse_analysis_scope(scope)) {
-        ga.scope = *parsed;
-    } else {
-        return make_error_response("git_analysis", "invalid scope: " + scope);
-    }
+    // Validate input before doing any work.
+    git::AnalysisParams ga;
+    std::string error;
+    if (!git::parse_analysis_request(params, ga, error))
+        return make_error_response("git_analysis", error);
 
     const std::string& root = indexer.config().project.root;
     git::Provider provider;
-    if (!git::Provider::create(root, provider)) {
+    const git::RepositoryCheck repo = git::open_repository(root, provider);
+    if (!repo.available) {
         // Absent precondition, not a tool error: an isError result reads as a
         // code failure to agent callers. Answer with an explicit
         // not-applicable payload instead — and never fake report data.
         nlohmann::json na;
         na["operation"] = "git_analysis";
         na["available"] = false;
-        na["reason"] =
-            "not a git repository: " + (root.empty() ? "<no root>" : root);
-        na["hint"] = "git_analysis needs a git checkout at the project root";
-        return make_json_response(na);
-    }
-    // create() resolves upward: an untracked project root nested in some
-    // OUTER repo (gitignored corpora, playgrounds) would silently analyze
-    // that repo and report a truthful-looking "no changes" about code the
-    // root has no files in. A tracked subdir is a legitimate monorepo
-    // checkout and stays analyzable.
-    if (provider.repo_root() != root && !provider.tracks_any(root)) {
-        nlohmann::json na;
-        na["operation"] = "git_analysis";
-        na["available"] = false;
-        na["reason"] = "project root is untracked in the enclosing git "
-                       "repository at " +
-                       provider.repo_root();
+        na["reason"] = repo.reason;
         na["hint"] =
-            "git_analysis would describe the enclosing repository, not this "
-            "project; init a repository at the project root to analyze it";
+            repo.nested
+                ? "git_analysis would describe the enclosing repository, not "
+                  "this project; init a repository at the project root to "
+                  "analyze it"
+                : "git_analysis needs a git checkout at the project root";
         return make_json_response(na);
-    }
-
-    ga.base_ref = params.value("base_ref", std::string());
-    ga.target_ref = params.value("target_ref", std::string());
-    ga.similarity_threshold = params.value("similarity_threshold", 0.8);
-    ga.max_findings = params.value("max_findings", 20);
-    if (params.contains("focus") && params["focus"].is_array()) {
-        ga.focus = params["focus"].get<std::vector<std::string>>();
     }
 
     git::Analyzer analyzer(provider, indexer);
@@ -426,7 +455,8 @@ ToolResult handle_git_analysis(const nlohmann::json& params,
 
 // -- register_index_handlers --------------------------------------------------
 
-void register_index_handlers(McpServer& server, MasterIndex* indexer) {
+void register_index_handlers(McpServer& server, MasterIndex* indexer,
+                             const WatchStatusSource* watch_status) {
     server.add_tool(
         {"index_stats",
          "📊 Comprehensive index status and health monitoring. Shows "
@@ -445,17 +475,20 @@ void register_index_handlers(McpServer& server, MasterIndex* indexer) {
            "Include per-component health (default: false for summary)",
            ""}},
          {}},
-        [indexer](const nlohmann::json& p) -> ToolResult {
+        [indexer, watch_status](const nlohmann::json& p) -> ToolResult {
             if (!indexer) {
                 return make_unavailable_response(
                     "index_stats", "index not available",
                     "retry shortly; the server is still starting or indexing");
             }
-            return handle_index_stats(p, *indexer);
+            std::optional<WatchStatus> watch;
+            if (watch_status && *watch_status) watch = (*watch_status)();
+            return handle_index_stats(p, *indexer, watch);
         },
         // concurrent_ok proof: reads get_stats() (atomics + snapshot
         // counts), path_to_id / get_file_path (atomic file snapshot),
-        // content store and tracker stats via const snapshot APIs.
+        // content store and tracker stats via const snapshot APIs; progress
+        // and the watch backlog are read under their owners' mutexes.
         /*concurrent_ok=*/true);
 
     server.add_tool(

@@ -1,1 +1,1 @@
-debug validate: unavailable — no server-side consistency check exists in the C++ port; the previous unconditional pass verdict was fabricated (S9)
+server not running

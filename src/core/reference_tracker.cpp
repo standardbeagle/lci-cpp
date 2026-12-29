@@ -1109,6 +1109,19 @@ void ReferenceTracker::remove_file(FileID file_id) {
             s.symbols.remove(sym_id);
         }
 
+        // A reference outside any symbol (a top-level call) is in no outgoing
+        // list, so the walk above has not taken it off its target's.
+        if (auto it = s.refs_by_file.find(file_id);
+            it != s.refs_by_file.end()) {
+            for (uint32_t i = 0; i < it->second.size(); ++i) {
+                const StoredRef& r = it->second[i];
+                if (r.dead || r.source_symbol != 0 || r.target_symbol == 0)
+                    continue;
+                remove_from_incoming_refs(s, r.target_symbol,
+                                          make_global_ref_id(file_id, i + 1));
+            }
+        }
+
         // The file's own reference storage goes wholesale -- this is the
         // payoff of the per-file store: no per-reference hash erases, and
         // any tombstones the symbol walk above left in it die with it.

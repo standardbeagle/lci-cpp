@@ -1,6 +1,8 @@
 #pragma once
 
+#include <cstdint>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include <nlohmann/json.hpp>
@@ -85,14 +87,8 @@ struct ObjectReference {
 
 struct ModuleReference {
     std::string module_path;
-    std::string import_style;  // "direct", "aliased", "wildcard"
-    std::vector<std::string> used_items;
 
-    nlohmann::json to_json() const {
-        return {{"module_path", module_path},
-                {"import_style", import_style},
-                {"used_items", used_items}};
-    }
+    nlohmann::json to_json() const { return {{"module_path", module_path}}; }
 };
 
 struct VariableInfo {
@@ -130,17 +126,17 @@ struct EntryPointRef {
     }
 };
 
+// An outgoing call whose callee name carries a service keyword. The
+// operation_type is the keyword that matched (connect/dial/query/execute).
 struct ServiceRef {
     std::string service_name;
     std::string operation_type;
     std::string dependency_type;
-    double confidence{};
 
     nlohmann::json to_json() const {
         return {{"service_name", service_name},
                 {"operation_type", operation_type},
-                {"dependency_type", dependency_type},
-                {"confidence", confidence}};
+                {"dependency_type", dependency_type}};
     }
 };
 
@@ -192,38 +188,33 @@ struct ChangeImpactInfo {
     std::string breaking_change_risk;
     std::vector<std::string> dependent_components;
     int estimated_impact{};
-    bool requires_tests{};
 
     nlohmann::json to_json() const {
         return {{"breaking_change_risk", breaking_change_risk},
                 {"dependent_components", dependent_components},
-                {"estimated_impact", estimated_impact},
-                {"requires_tests", requires_tests}};
+                {"estimated_impact", estimated_impact}};
     }
 };
 
+// Tests that reference the object: symbols in files the path classifier tags
+// `test` (see find_test_references), and the files they live in.
 struct TestCoverageInfo {
     bool has_tests{};
-    std::vector<std::string> test_file_paths;
+    std::vector<std::string> test_file_paths;  // project-relative, sorted
+    std::vector<ObjectReference> test_functions;
 
     nlohmann::json to_json() const {
         return {{"has_tests", has_tests},
-                {"test_file_paths", test_file_paths}};
+                {"test_file_paths", test_file_paths},
+                {"test_functions", ctx_json_array(test_functions)}};
     }
 };
 
+// A module the object's file imports (from the file's Import references).
 struct ImportInfo {
     std::string module_path;
-    std::string import_name;
-    std::string import_style;
-    bool is_used{};
 
-    nlohmann::json to_json() const {
-        return {{"module_path", module_path},
-                {"import_name", import_name},
-                {"import_style", import_style},
-                {"is_used", is_used}};
-    }
+    nlohmann::json to_json() const { return {{"module_path", module_path}}; }
 };
 
 struct ExportInfo {
@@ -240,15 +231,24 @@ struct ExportInfo {
     }
 };
 
+// An interface the class names in an implements clause. When the interface
+// resolves to an indexed symbol, `methods` lists its members and
+// `missing_methods` those the class does not define by name;
+// is_fully_implemented is emitted only then (an unresolved interface has
+// no member list to check against).
 struct InterfaceInfo {
     CodeObjectID interface_id;
+    bool resolved{};
     std::vector<std::string> methods;
-    bool is_fully_implemented{};
+    std::vector<std::string> missing_methods;
 
     nlohmann::json to_json() const {
-        return {{"interface_id", interface_id.to_json()},
-                {"methods", methods},
-                {"is_fully_implemented", is_fully_implemented}};
+        nlohmann::json out = {{"interface_id", interface_id.to_json()},
+                              {"resolved", resolved},
+                              {"methods", methods},
+                              {"missing_methods", missing_methods}};
+        if (resolved) out["is_fully_implemented"] = missing_methods.empty();
+        return out;
     }
 };
 
@@ -263,6 +263,74 @@ struct CodeSmell {
                 {"description", description},
                 {"severity", severity},
                 {"location", location.to_json()}};
+    }
+};
+
+// -- Section selection -------------------------------------------------------
+
+// The six optional sections of a CodeObjectContext. basic_info (identity,
+// signature, location, documentation) is always filled.
+enum class ContextSection : uint8_t {
+    Relationships = 0,
+    Variables,
+    Semantic,
+    Structure,
+    Usage,
+    Ai,
+};
+inline constexpr int kContextSectionCount = 6;
+
+// Wire names, indexed by ContextSection.
+inline constexpr std::string_view kContextSectionNames[kContextSectionCount] = {
+    "relationships", "variables", "semantic", "structure", "usage", "ai"};
+
+// A set of ContextSection values (bitmask).
+class ContextSections {
+  public:
+    static constexpr ContextSections all() {
+        return ContextSections((1u << kContextSectionCount) - 1);
+    }
+    static constexpr ContextSections none() { return ContextSections(0); }
+
+    constexpr bool has(ContextSection s) const {
+        return (bits_ & bit(s)) != 0;
+    }
+    constexpr void add(ContextSection s) {
+        bits_ = static_cast<uint8_t>(bits_ | bit(s));
+    }
+    constexpr void remove(ContextSection s) {
+        bits_ = static_cast<uint8_t>(bits_ & ~bit(s));
+    }
+    constexpr bool operator==(const ContextSections&) const = default;
+
+  private:
+    constexpr explicit ContextSections(uint8_t bits) : bits_(bits) {}
+    static constexpr uint8_t bit(ContextSection s) {
+        return static_cast<uint8_t>(1u << static_cast<uint8_t>(s));
+    }
+    uint8_t bits_;
+};
+
+// Wall-clock microseconds spent filling each section, measured with
+// steady_clock around each fill. to_json reports them in milliseconds (the
+// unit of total_time_ms) with fractions. A section that was not filled is
+// absent, never reported as 0.
+struct SectionTimings {
+    int64_t basic_info_us{};
+    int64_t section_us[kContextSectionCount]{};
+    ContextSections filled = ContextSections::none();
+
+    nlohmann::json to_json() const {
+        const auto ms = [](int64_t us) {
+            return static_cast<double>(us) / 1000.0;
+        };
+        nlohmann::json out = {{"basic_info_time", ms(basic_info_us)}};
+        for (int i = 0; i < kContextSectionCount; ++i) {
+            if (!filled.has(static_cast<ContextSection>(i))) continue;
+            out[std::string(kContextSectionNames[i]) + "_time"] =
+                ms(section_us[i]);
+        }
+        return out;
     }
 };
 
@@ -300,15 +368,13 @@ struct VariableContext {
     std::vector<VariableInfo> class_variables;
     std::vector<VariableInfo> local_variables;
     std::vector<VariableInfo> parameters;
-    std::vector<VariableInfo> return_values;
 
     nlohmann::json to_json() const {
         return {{"global_variables", ctx_json_array(global_variables)},
                 {"used_globals", ctx_json_array(used_globals)},
                 {"class_variables", ctx_json_array(class_variables)},
                 {"local_variables", ctx_json_array(local_variables)},
-                {"parameters", ctx_json_array(parameters)},
-                {"return_values", ctx_json_array(return_values)}};
+                {"parameters", ctx_json_array(parameters)}};
     }
 };
 
@@ -317,17 +383,13 @@ struct SemanticContext {
     std::vector<ServiceRef> service_dependencies;
     std::vector<PropagationInfo> propagation_labels;
     CriticalityInfo criticality_analysis;
-    std::string purpose;
-    double confidence{};
 
     nlohmann::json to_json() const {
         return {{"entry_point_dependencies",
                  ctx_json_array(entry_point_dependencies)},
                 {"service_dependencies", ctx_json_array(service_dependencies)},
                 {"propagation_labels", ctx_json_array(propagation_labels)},
-                {"criticality_analysis", criticality_analysis.to_json()},
-                {"purpose", purpose},
-                {"confidence", confidence}};
+                {"criticality_analysis", criticality_analysis.to_json()}};
     }
 };
 
@@ -374,17 +436,13 @@ struct UsageAnalysis {
 
 struct AIContext {
     std::string natural_language_summary;
-    std::vector<ObjectReference> similar_objects;
     std::vector<std::string> refactoring_suggestions;
     std::vector<CodeSmell> code_smells;
-    std::vector<std::string> best_practices;
 
     nlohmann::json to_json() const {
         return {{"natural_language_summary", natural_language_summary},
-                {"similar_objects", ctx_json_array(similar_objects)},
                 {"refactoring_suggestions", refactoring_suggestions},
-                {"code_smells", ctx_json_array(code_smells)},
-                {"best_practices", best_practices}};
+                {"code_smells", ctx_json_array(code_smells)}};
     }
 };
 
@@ -459,20 +517,33 @@ struct CodeObjectContext {
     std::string context_version;
     LookupDiagnostics diagnostics;
 
+    // The sections the caller asked for; to_json emits only these. A section
+    // filled only because a requested one reads it (ai reads relationships,
+    // semantic, structure and usage) stays out of the output.
+    ContextSections sections = ContextSections::all();
+    SectionTimings timings;
+
     nlohmann::json to_json() const {
-        return {{"object_id", object_id.to_json()},
-                {"signature", signature},
-                {"documentation", documentation},
-                {"location", location.to_json()},
-                {"direct_relationships", direct_relationships.to_json()},
-                {"variable_context", variable_context.to_json()},
-                {"semantic_context", semantic_context.to_json()},
-                {"structure_context", structure_context.to_json()},
-                {"usage_analysis", usage_analysis.to_json()},
-                {"ai_context", ai_context.to_json()},
-                {"generated_at", generated_at},
-                {"context_version", context_version},
-                {"diagnostics", diagnostics.to_json()}};
+        nlohmann::json out = {{"object_id", object_id.to_json()},
+                              {"signature", signature},
+                              {"documentation", documentation},
+                              {"location", location.to_json()},
+                              {"generated_at", generated_at},
+                              {"context_version", context_version},
+                              {"diagnostics", diagnostics.to_json()}};
+        if (sections.has(ContextSection::Relationships))
+            out["direct_relationships"] = direct_relationships.to_json();
+        if (sections.has(ContextSection::Variables))
+            out["variable_context"] = variable_context.to_json();
+        if (sections.has(ContextSection::Semantic))
+            out["semantic_context"] = semantic_context.to_json();
+        if (sections.has(ContextSection::Structure))
+            out["structure_context"] = structure_context.to_json();
+        if (sections.has(ContextSection::Usage))
+            out["usage_analysis"] = usage_analysis.to_json();
+        if (sections.has(ContextSection::Ai))
+            out["ai_context"] = ai_context.to_json();
+        return out;
     }
 };
 

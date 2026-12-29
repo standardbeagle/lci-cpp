@@ -4,6 +4,7 @@
 #include <array>
 #include <cctype>
 #include <optional>
+#include <span>
 #include <string>
 #include <vector>
 
@@ -56,10 +57,11 @@ void emit_lcf_header(std::ostringstream& out, std::string_view mode, int tier,
 // == REPOSITORY MAP == — one line per module, capped to 15 (Go truncates to
 // 15 during budget enforcement). Emitted only when non-empty (Go: nil skip).
 void emit_repository_map(std::ostringstream& out,
-                         const std::vector<ModuleBoundary>& mods) {
+                         const std::vector<ModuleBoundary>& mods,
+                         ListCap cap) {
     if (mods.empty()) return;
     out << "== REPOSITORY MAP ==\n";
-    size_t lim = std::min(mods.size(), size_t{15});
+    size_t lim = std::min(mods.size(), cap(15));
     for (size_t i = 0; i < lim; ++i) {
         out << "module=" << mods[i].name << " files=" << mods[i].file_count
             << "\n";
@@ -71,7 +73,7 @@ void emit_repository_map(std::ostringstream& out,
 // symbols, purity. Object IDs ([o=XX]) come from analyzer-populated fields.
 void emit_health(std::ostringstream& out, const HealthDashboard& hd,
                  const PuritySummary* purity, bool fixpoint_truncated,
-                 int fixpoint_max_iterations) {
+                 int fixpoint_max_iterations, ListCap cap) {
     // Unit-labeled: HEALTH is 0-10 while STATISTICS maintainability is
     // 0-100; unlabeled they read as one inconsistent scale.
     out << "== HEALTH ==\n"
@@ -85,7 +87,7 @@ void emit_health(std::ostringstream& out, const HealthDashboard& hd,
             << " lines, unreadable-whole for an agent): "
             << hd.massive_files.size() << "\n";
         size_t lim = std::min(hd.massive_files.size(),
-                              size_t{ci_thresholds::kMaxMassiveFiles});
+                              cap(ci_thresholds::kMaxMassiveFiles));
         for (size_t i = 0; i < lim; ++i) {
             out << "  " << hd.massive_files[i].path << ": "
                 << hd.massive_files[i].lines << " lines\n";
@@ -109,14 +111,20 @@ void emit_health(std::ostringstream& out, const HealthDashboard& hd,
     }
     if (!hd.detailed_smells.empty()) {
         out << "detailed_smells:\n";
-        for (const auto& s : hd.detailed_smells) {
+        const size_t lim = std::min(hd.detailed_smells.size(),
+                                    cap(hd.detailed_smells.size()));
+        for (size_t n = 0; n < lim; ++n) {
+            const auto& s = hd.detailed_smells[n];
             out << "  [" << s.severity << "] " << s.type << ": " << s.symbol
                 << " (" << s.location << ") [o=" << s.object_id << "]\n";
         }
     }
     if (!hd.problematic_symbols.empty()) {
         out << "problematic_symbols:\n";
-        for (const auto& ps : hd.problematic_symbols) {
+        const size_t lim = std::min(hd.problematic_symbols.size(),
+                                    cap(hd.problematic_symbols.size()));
+        for (size_t n = 0; n < lim; ++n) {
+            const auto& ps = hd.problematic_symbols[n];
             out << "  " << ps.name << " (" << ps.location << ")"
                 << " risk=" << ps.risk_score;
             if (!ps.tags.empty()) {
@@ -169,7 +177,8 @@ void emit_health(std::ostringstream& out, const HealthDashboard& hd,
 // different metric from the reference-graph cohesion STATISTICS reports
 // (guzzle measured 0.12 vs 0.34 under the same label). Emit it as
 // name_cohesion so the two aggregations are never read as one number.
-void emit_modules(std::ostringstream& out, const ModuleAnalysis& ma) {
+void emit_modules(std::ostringstream& out, const ModuleAnalysis& ma,
+                  ListCap cap) {
     if (ma.modules.empty()) return;
     const bool graph = ma.detection_strategy == "call_graph_louvain";
     out << "== MODULES ==\n"
@@ -191,7 +200,7 @@ void emit_modules(std::ostringstream& out, const ModuleAnalysis& ma) {
                     : fmt2(ma.metrics.average_coupling))
             << " basis=symbol_files\n";
     }
-    size_t lim = std::min(ma.modules.size(), size_t{10});
+    size_t lim = std::min(ma.modules.size(), cap(10));
     for (size_t i = 0; i < lim; ++i) {
         const auto& m = ma.modules[i];
         out << "  " << m.name << ": type=" << m.type
@@ -207,13 +216,13 @@ void emit_modules(std::ostringstream& out, const ModuleAnalysis& ma) {
         }
         out << "\n";
     }
-    if (ma.modules.size() > 10) {
-        out << "  ... and " << (ma.modules.size() - 10) << " more modules\n";
+    if (ma.modules.size() > lim) {
+        out << "  ... and " << (ma.modules.size() - lim) << " more modules\n";
     }
     if (graph) {
         if (!ma.split_dirs.empty()) {
             out << "split (maps to several communities):";
-            size_t sl = std::min(ma.split_dirs.size(), size_t{8});
+            size_t sl = std::min(ma.split_dirs.size(), cap(8));
             for (size_t i = 0; i < sl; ++i) out << " " << ma.split_dirs[i];
             if (ma.split_dirs.size() > sl)
                 out << " +" << (ma.split_dirs.size() - sl);
@@ -221,7 +230,7 @@ void emit_modules(std::ostringstream& out, const ModuleAnalysis& ma) {
         }
         // Findings. Files joining shared/utility communities are exempt by
         // construction — a utility spanning modules is good structure.
-        size_t ml = std::min(ma.misplaced_files.size(), size_t{8});
+        size_t ml = std::min(ma.misplaced_files.size(), cap(8));
         if (ml > 0) {
             out << "misplaced (joins another module's community):\n";
             for (size_t i = 0; i < ml; ++i) {
@@ -246,12 +255,12 @@ void emit_modules(std::ostringstream& out, const ModuleAnalysis& ma) {
         // The measured communities — the refactoring guide (what modules
         // WOULD be if layout followed call structure). Scores above judge
         // the current organization; these rows are the target shape.
-        size_t cl = std::min(ma.communities.size(), size_t{6});
+        size_t cl = std::min(ma.communities.size(), cap(6));
         if (cl > 0) {
             out << "actual (call-graph communities; refactoring guide):\n";
             for (size_t i = 0; i < cl; ++i) {
                 const auto& c = ma.communities[i];
-                out << "  " << c.label << ": syms=" << c.size
+                out << "  " << c.label << ": hub=" << c.hub << " syms=" << c.size
                     << " files=" << c.files;
                 if (c.dirs.size() > 1) {
                     out << " dirs=";
@@ -268,7 +277,7 @@ void emit_modules(std::ostringstream& out, const ModuleAnalysis& ma) {
                 out << "  ... and " << (ma.communities.size() - cl)
                     << " more communities\n";
         }
-        size_t tl = std::min(ma.tight_couplings.size(), size_t{8});
+        size_t tl = std::min(ma.tight_couplings.size(), cap(8));
         if (tl > 0) {
             out << "tight coupling (calls many internals; consider an "
                    "interface):\n";
@@ -288,9 +297,13 @@ void emit_modules(std::ostringstream& out, const ModuleAnalysis& ma) {
 
 // == STATISTICS == — complexity, coupling, cohesion, quality, plus the top-3
 // high-complexity functions and low-cohesion modules.
-void emit_statistics(std::ostringstream& out, const ComplexityMetrics& cm,
-                     const CouplingMetrics& cp, const CohesionMetrics& ch,
-                     const QualityMetrics& q, double purity_ratio) {
+void emit_statistics(std::ostringstream& out, const StatisticsReport& sr,
+                     ListCap cap) {
+    const ComplexityMetrics& cm = sr.complexity;
+    const CouplingMetrics& cp = sr.coupling;
+    const CohesionMetrics& ch = sr.cohesion;
+    const QualityMetrics& q = sr.quality;
+    const double purity_ratio = sr.purity_ratio;
     out << "== STATISTICS ==\n";
     out << "complexity: avg=" << fmt2(cm.average_cc)
         << " median=" << fmt2(cm.median_cc) << "\n";
@@ -318,7 +331,7 @@ void emit_statistics(std::ostringstream& out, const ComplexityMetrics& cm,
         << " purity=" << fmt2(purity_ratio) << "\n";
     if (!cm.high_complexity_funcs.empty()) {
         out << "  high_complexity:\n";
-        size_t lim = std::min(cm.high_complexity_funcs.size(), size_t{3});
+        size_t lim = std::min(cm.high_complexity_funcs.size(), cap(3));
         for (size_t i = 0; i < lim; ++i) {
             const auto& fn = cm.high_complexity_funcs[i];
             out << "    " << fn.name << " (" << fn.location << ") cc="
@@ -326,7 +339,7 @@ void emit_statistics(std::ostringstream& out, const ComplexityMetrics& cm,
         }
     }
     if (!ch.low_cohesion_modules.empty()) {
-        size_t lim = std::min(ch.low_cohesion_modules.size(), size_t{3});
+        size_t lim = std::min(ch.low_cohesion_modules.size(), cap(3));
         out << "  low_cohesion: ";
         for (size_t i = 0; i < lim; ++i) {
             if (i) out << ", ";
@@ -354,7 +367,7 @@ std::string git_rel(std::string_view path, std::string_view root) {
 // git::Analyzer (the same engine behind the git_analysis tool + HTTP
 // /git-analyze).
 void emit_git_changes(std::ostringstream& out, const git::AnalysisReport& r,
-                      std::string_view root) {
+                      std::string_view root, ListCap cap) {
     const auto& s = r.summary;
     out << "== GIT CHANGES ==\n";
     // added/modified/deleted count SYMBOLS, files_changed counts files
@@ -378,7 +391,7 @@ void emit_git_changes(std::ostringstream& out, const git::AnalysisReport& r,
     // act on is a claim, not a finding.
     if (!r.duplicates.empty()) {
         out << "duplicates:\n";
-        size_t lim = std::min(r.duplicates.size(), size_t{5});
+        size_t lim = std::min(r.duplicates.size(), cap(5));
         for (size_t i = 0; i < lim; ++i) {
             const auto& d = r.duplicates[i];
             out << "  [" << to_string(d.severity) << "] " << d.new_code.symbol_name << " ("
@@ -393,7 +406,7 @@ void emit_git_changes(std::ostringstream& out, const git::AnalysisReport& r,
     }
     if (!r.naming_issues.empty()) {
         out << "naming_issues:\n";
-        size_t lim = std::min(r.naming_issues.size(), size_t{5});
+        size_t lim = std::min(r.naming_issues.size(), cap(5));
         for (size_t i = 0; i < lim; ++i) {
             const auto& n = r.naming_issues[i];
             out << "  [" << to_string(n.severity) << "] "
@@ -418,7 +431,7 @@ void emit_git_changes(std::ostringstream& out, const git::AnalysisReport& r,
             return a->symbol.line < b->symbol.line;
         });
         out << "metrics_issues:\n";
-        size_t lim = std::min(mi.size(), size_t{5});
+        size_t lim = std::min(mi.size(), cap(5));
         for (size_t i = 0; i < lim; ++i) {
             const auto& m = *mi[i];
             out << "  " << m.symbol.name << " ("
@@ -442,7 +455,8 @@ void emit_git_changes(std::ostringstream& out, const git::AnalysisReport& r,
 // envelope-only by design.
 void emit_git_hotspots(std::ostringstream& out,
                        const git::ChangeFrequencyReport& r,
-                       git::TimeWindow window, std::string_view root) {
+                       git::TimeWindow window, std::string_view root,
+                       ListCap cap) {
     const auto& s = r.summary;
     out << "== GIT HOTSPOTS ==\n";
     out << "window=" << to_string(window)
@@ -452,7 +466,7 @@ void emit_git_hotspots(std::ostringstream& out,
 
     if (!r.hotspots.empty()) {
         out << "hotspots:\n";
-        size_t lim = std::min(r.hotspots.size(), size_t{8});
+        size_t lim = std::min(r.hotspots.size(), cap(8));
         for (size_t i = 0; i < lim; ++i) {
             const auto& h = r.hotspots[i];
             const auto it = h.metrics.find(window);
@@ -466,7 +480,7 @@ void emit_git_hotspots(std::ostringstream& out,
     }
     if (!r.collisions.empty()) {
         out << "collisions:\n";
-        size_t lim = std::min(r.collisions.size(), size_t{5});
+        size_t lim = std::min(r.collisions.size(), cap(5));
         for (size_t i = 0; i < lim; ++i) {
             const auto& c = r.collisions[i];
             out << "  " << git_rel(c.path, root)
@@ -477,7 +491,7 @@ void emit_git_hotspots(std::ostringstream& out,
     }
     if (!r.ownership.empty()) {
         out << "ownership:\n";
-        size_t lim = std::min(r.ownership.size(), size_t{5});
+        size_t lim = std::min(r.ownership.size(), cap(5));
         for (size_t i = 0; i < lim; ++i) {
             const auto& m = r.ownership[i];
             out << "  " << git_rel(m.module_path, root)
@@ -513,7 +527,8 @@ void emit_eh_finding_lines(std::ostringstream& out,
 // findings (spec: docs/plans/2026-08-17-error-handling-score-design.md).
 // Production-only, deterministically sorted; locations always file:line.
 void emit_error_handling(std::ostringstream& out,
-                         const ErrorHandlingSummary& s, size_t max_findings) {
+                         const ErrorHandlingSummary& s, size_t max_findings,
+                         ListCap cap) {
     out << "== ERROR HANDLING ==\n";
     if (s.no_signal) {
         // A 10.00 over zero observed error flow reads as "nothing to do";
@@ -563,7 +578,10 @@ void emit_error_handling(std::ostringstream& out,
     }
     if (!s.exposure.empty()) {
         out << "exposure:\n";
-        for (const auto& e : s.exposure) {
+        const size_t lim =
+            std::min(s.exposure.size(), cap(s.exposure.size()));
+        for (size_t n = 0; n < lim; ++n) {
+            const auto& e = s.exposure[n];
             if (e.kind == "cause-loss") {
                 // The funnel: the error surfaces from this API, but renamed
                 // and chainless — the sink threw a new error without the
@@ -611,7 +629,13 @@ void emit_resource_management(std::ostringstream& out,
 }
 
 // A symbol ranked by how much of the codebase transitively depends on it.
-void emit_vocabulary(std::ostringstream& out, const NamingReport& nr) {
+void emit_vocabulary(std::ostringstream& out, const NamingReport& nr,
+                     ListCap cap) {
+    // The first max_results entries of a vocabulary list; all of them without.
+    auto head = [&](const auto& list) {
+        return std::span(list).first(
+            std::min(list.size(), cap(list.size())));
+    };
     if (nr.outliers.empty() && nr.aliases_in_use.empty() &&
         nr.ambiguous_names.empty() && nr.synonym_splits.empty())
         return;
@@ -622,7 +646,7 @@ void emit_vocabulary(std::ostringstream& out, const NamingReport& nr) {
         if (!nr.information.vague_names.empty()) {
             out << "vague_names (all tokens together still match ~N"
                    " symbols):\n ";
-            for (const auto& v : nr.information.vague_names) {
+            for (const auto& v : head(nr.information.vague_names)) {
                 out << " " << v.name << "(~"
                     << static_cast<int>(v.expected_matches + 0.5);
                 if (v.definitions > 1) out << ", defs=" << v.definitions;
@@ -632,7 +656,7 @@ void emit_vocabulary(std::ostringstream& out, const NamingReport& nr) {
         }
         if (!nr.information.top_nonwords.empty()) {
             out << "obscure_tokens (unguessable, not repo vocabulary):";
-            for (const auto& [t, n] : nr.information.top_nonwords)
+            for (const auto& [t, n] : head(nr.information.top_nonwords))
                 out << " " << t << "(" << n << ")";
             out << "\n";
         }
@@ -641,7 +665,7 @@ void emit_vocabulary(std::ostringstream& out, const NamingReport& nr) {
         out << "name_fidelity: checked=" << nr.fidelity.checked
             << " mismatched=" << nr.fidelity.mismatched
             << " (name shares no vocabulary with its initializer):\n";
-        for (const auto& m : nr.fidelity.mismatches) {
+        for (const auto& m : head(nr.fidelity.mismatches)) {
             out << "  " << m.var_name << " <- " << m.source_name << " ("
                 << m.location << ")";
             if (m.use_count > 0) out << " uses=" << m.use_count;
@@ -651,7 +675,7 @@ void emit_vocabulary(std::ostringstream& out, const NamingReport& nr) {
     if (!nr.synonym_splits.empty()) {
         out << "synonym_splits (same concept, different words — searching one"
                " spelling misses the rest):\n";
-        for (const auto& sp : nr.synonym_splits) {
+        for (const auto& sp : head(nr.synonym_splits)) {
             out << "  " << sp.canonical << ":";
             for (const auto& m : sp.members) {
                 out << " " << m.name << "(" << m.location;
@@ -664,13 +688,13 @@ void emit_vocabulary(std::ostringstream& out, const NamingReport& nr) {
     if (!nr.ambiguous_names.empty()) {
         out << "ambiguous_names (same name, many definitions — a search"
                " returns them all):\n ";
-        for (const auto& a : nr.ambiguous_names) {
+        for (const auto& a : head(nr.ambiguous_names)) {
             out << " " << a.name << "(" << a.definition_count << ")";
         }
         out << "\n";
     }
     out << "outliers=" << nr.outliers.size() << "\n";
-    for (const auto& o : nr.outliers) {
+    for (const auto& o : head(nr.outliers)) {
         out << "  " << o.name << " (" << o.location << ") fan-in=" << o.fan_in
             << " " << o.reason << "=" << o.odd_term;
         if (!o.suggested.empty()) {
@@ -684,7 +708,7 @@ void emit_vocabulary(std::ostringstream& out, const NamingReport& nr) {
     }
     if (!nr.aliases_in_use.empty()) {
         out << "aliases_in_use:\n";
-        for (const auto& a : nr.aliases_in_use) {
+        for (const auto& a : head(nr.aliases_in_use)) {
             out << "  " << a.canonical << ":";
             for (const auto& [member, n] : a.terms) {
                 out << " " << member << "(" << n << ")";
@@ -777,7 +801,7 @@ void emit_summary(std::ostringstream& out,
 // first, then top exported API by importance. C++-only session-startup
 // section (Go computes entry points but never emits them).
 void emit_entry_points(std::ostringstream& out, const EntryPointsList* ep,
-                       std::string_view project_root) {
+                       std::string_view project_root, ListCap cap) {
     if (!ep || ep->main_functions.empty()) return;
     out << "== ENTRY POINTS ==\n";
     // Where the ranking's authority comes from: author annotations, a
@@ -801,7 +825,7 @@ void emit_entry_points(std::ostringstream& out, const EntryPointsList* ep,
     const RankedEntryPoints ranked = rank_entry_points(*ep);
     const auto& apis = ranked.apis;
     const auto& mains = ranked.mains;
-    size_t lim = std::min(apis.size(), kShownApiEntryPoints);
+    size_t lim = std::min(apis.size(), cap(kShownApiEntryPoints));
     for (size_t i = 0; i < lim; ++i) {
         out << "  api: " << apis[i]->name << " (" << rel(apis[i]->location)
             << ")\n";
@@ -811,7 +835,7 @@ void emit_entry_points(std::ostringstream& out, const EntryPointsList* ep,
     }
     if (!mains.empty()) {
         out << "binaries:";
-        size_t blim = std::min(mains.size(), kShownBinaryEntryPoints);
+        size_t blim = std::min(mains.size(), cap(kShownBinaryEntryPoints));
         for (size_t i = 0; i < blim; ++i) {
             out << (i ? ", " : " ") << mains[i]->name << " ("
                 << rel(mains[i]->location) << ")";

@@ -2,6 +2,7 @@
 
 #include <lci/indexing/pipeline.h>
 
+#include <algorithm>
 #include <vector>
 
 namespace lci {
@@ -139,6 +140,10 @@ void FileIntegrator::merge_symbols(ProcessedFile& file) {
                 if (it == meta_by_position.end()) continue;
                 const auto& meta = *it->second;
                 if (meta.complexity > 0) es.complexity = meta.complexity;
+                es.cognitive_complexity = static_cast<uint16_t>(
+                    std::min(meta.cognitive_complexity, 0xFFFF));
+                es.max_nesting =
+                    static_cast<uint8_t>(std::min(meta.max_nesting, 0xFF));
                 if (!meta.signature.empty()) es.signature = meta.signature;
                 if (!meta.doc_comment.empty()) {
                     es.doc_comment = meta.doc_comment;

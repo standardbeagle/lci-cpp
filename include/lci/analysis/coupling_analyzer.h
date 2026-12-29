@@ -10,6 +10,10 @@
 
 namespace lci {
 
+/// Prefix-based cohesion for a set of symbols: the share of them that have the
+/// most frequent name prefix (the text before the first '_').
+double prefix_cohesion(const std::vector<const EnhancedSymbol*>& syms);
+
 /// Computes coupling and cohesion metrics at the package level.
 ///
 /// Groups files by directory, counts inter-package references, and
