@@ -1,12 +1,23 @@
 # lci-cpp agent notes
 
 lci (Lightning Code Index): C++ code-intelligence engine. CLI + HTTP-over-Unix-socket + MCP server over
-one in-memory trigram and symbol index, with an index server for each root. Rules live in `.claude/rules/`.
+one in-memory trigram and symbol index, with an index server for each root.
 
 ## Words
 
 `GLOSSARY.md` says what lci's own words mean and which to avoid. Use its term in code, answers and docs, also when a
 request says another word, and add a term in the change that brings a new concept.
+
+## Rules
+
+A rule file loads by itself with the files it is about (its `paths:`). Where that does not happen, read it before you:
+
+- `.claude/rules/karpathy-principles.md`: change code. Speed, locks, determinism, failing loudly.
+- `.claude/rules/test-iteration-discipline.md`: build, run tests, or change a test, an output or a classification rule.
+- `.claude/rules/worktree-isolation-and-goldens.md`: make a worktree, prove a failing test, force a gate, or plan a slice.
+- `.claude/rules/bench-harness-oracle-independence.md`: write or change a benchmark, a grader, or any check of what other
+  code produces, and before you claim that something is absent.
+- `.claude/rules/reference-port-discipline.md`: port behaviour from the Go version, or take over another session's task.
 
 ## Exposure
 

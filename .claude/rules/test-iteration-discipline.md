@@ -1,3 +1,13 @@
+---
+paths:
+  - "src/**"
+  - "include/**"
+  - "tests/**"
+  - "CMakeLists.txt"
+  - "CMakePresets.json"
+  - ".github/workflows/**"
+---
+
 # Test + build iteration discipline (Karpathy rule 7)
 
 Audit 2026-07-13: 77% of ctest invocations ran the full suite (~420s each, ~2.9h
@@ -171,7 +181,7 @@ cannot diverge silently.
 ## 8. Any test that touches process environment or libc time/locale state uses `tests/helpers/portable_env.h` and skips on `_WIN32` — the Linux gate cannot see a Windows compile error
 
 `ctest --test-dir build/release` proves nothing about MSVC. The Windows CI leg builds and
-runs the FULL `lci_tests` binary (`.github/workflows/ci.yml:210-228`), so one unguarded
+runs the FULL `lci_tests` binary (`.github/workflows/suite.yml`, job `windows`), so one unguarded
 POSIX call in any test file reddens it long after the slice has closed — and the vendor
 implementer, which builds Linux-only, cannot observe it at all.
 

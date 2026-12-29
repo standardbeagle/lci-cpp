@@ -1,3 +1,11 @@
+---
+paths:
+  - "benchmarks/**"
+  - "scripts/**"
+  - "tests/benchmarks/**"
+  - "docs/benchmarks/**"
+---
+
 # Bench-Harness Oracle Independence
 
 Lesson from the S1 exploration-corpus-forge review rewind (task

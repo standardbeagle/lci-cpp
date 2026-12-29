@@ -1,3 +1,10 @@
+---
+paths:
+  - "src/**"
+  - "include/**"
+  - "tests/**"
+---
+
 # Karpathy Principles — LCI C++ Port
 
 Performance discipline for the LCI C++ port. Speed is a feature. The Go binary is the bar; C++ must match or beat it on every hot path. Slow code is a defect.

@@ -32,6 +32,7 @@ real_projects/zig/
 .worktrack/*
 !.worktrack/templates.json
 !.worktrack/mcp.json
+!.worktrack/slice-lint.json
 
 # worktrack MCP local database (per-clone, 7MB+)
 worktrack-mcp.db
