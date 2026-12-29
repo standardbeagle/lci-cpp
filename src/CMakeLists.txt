@@ -145,6 +145,7 @@ add_library(lci_lib STATIC
     git/analyzer.cpp
     git/name_check.cpp
     git/serialize.cpp
+    git/request.cpp
     git/frequency_analyzer.cpp
 )
 

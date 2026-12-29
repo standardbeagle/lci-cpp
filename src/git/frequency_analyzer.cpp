@@ -141,12 +141,16 @@ std::string file_base_name(std::string_view path) {
 // TimeWindow parsing
 // ============================================================================
 
-TimeWindow parse_time_window(std::string_view s) {
+std::optional<TimeWindow> try_parse_time_window(std::string_view s) {
     if (s == "7d" || s == "7days" || s == "week") return TimeWindow::Days7;
     if (s == "30d" || s == "30days" || s == "month") return TimeWindow::Days30;
     if (s == "90d" || s == "90days" || s == "quarter") return TimeWindow::Days90;
     if (s == "1y" || s == "1year" || s == "year" || s == "365d") return TimeWindow::Year1;
-    return TimeWindow::Days30;
+    return std::nullopt;
+}
+
+TimeWindow parse_time_window(std::string_view s) {
+    return try_parse_time_window(s).value_or(TimeWindow::Days30);
 }
 
 // ============================================================================
