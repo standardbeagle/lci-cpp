@@ -162,7 +162,9 @@ void UnifiedExtractor::extract_cpp_prototypes(TSNode node) {
         if (inside_function_definition(node)) return;
         // `friend void f();` declares a function outside of the class.
         const bool member =
-            !typed || get_node_type(node) == "field_declaration";
+            !typed || get_node_type(node) == "field_declaration" ||
+            (!enclosing_class_name().empty() &&
+             get_node_type(ts_node_parent(node)) != "friend_declaration");
         add_prototype(node, name,
                       constructor ? SymbolType::Constructor
                       : member    ? SymbolType::Method
