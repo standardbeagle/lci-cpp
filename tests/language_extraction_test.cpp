@@ -2094,6 +2094,51 @@ TEST(LanguageExtractionTest, CppOtherBranchesKeepTheirSymbols) {
               1);
 }
 
+// After jemalloc's background_thread.c: without the `#else` the macro bodies run
+// on into the next function.
+TEST(LanguageExtractionTest, CppFunctionNextToAnErrorThatStaysIsKept) {
+    constexpr std::string_view src =
+        "#ifndef THREADS\n"                       // 1
+        "bool create(int a) NOT_REACHED\n"        // 2
+        "bool enable(int a) NOT_REACHED\n"        // 3
+        "#undef NOT_REACHED\n"                    // 4
+        "#else\n"                                 // 5
+        "static bool enabled;\n"                  // 6
+        "static void info_init(int a) {\n"        // 7
+        "#ifdef A\n"                              // 8
+        "  if (a) {\n"                            // 9
+        "#else\n"                                 // 10
+        "  if (!a) {\n"                           // 11
+        "#endif\n"                                // 12
+        "  }\n"                                   // 13
+        "}\n"                                     // 14
+        "#endif\n"                                // 15
+        "bool\n"                                  // 16
+        "boot(void) {\n"                          // 17
+        "  return false;\n"                       // 18
+        "}\n";
+    auto r = extract(Language::C, ".c", src, "thread.c");
+    const Symbol* boot = find_symbol(r, "boot");
+    ASSERT_NE(boot, nullptr);
+    EXPECT_EQ(boot->line, 16);
+    EXPECT_EQ(count_named(r, "boot"), 1);
+}
+
+TEST(LanguageExtractionTest, CSharpAttributeUnderIfDoesNotMoveTheClass) {
+    constexpr std::string_view src =
+        "namespace N\n"                         // 1
+        "{\n"                                   // 2
+        "#if SERIALIZATION\n"                   // 3
+        "    [Serializable]\n"                  // 4
+        "#endif\n"                              // 5
+        "    public class Failure { }\n"        // 6
+        "}\n";
+    auto r = extract(Language::CSharp, ".cs", src, "Failure.cs");
+    const Symbol* failure = find_symbol(r, "Failure");
+    ASSERT_NE(failure, nullptr);
+    EXPECT_EQ(failure->line, 6);
+}
+
 TEST(LanguageExtractionTest, CSharpTypesWithoutABody) {
     constexpr std::string_view src =
         "namespace N;\n"                         // 1

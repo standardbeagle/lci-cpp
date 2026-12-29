@@ -14,6 +14,7 @@
 #include <algorithm>
 #include <cstring>
 #include <filesystem>
+#include <iterator>
 #include <string>
 #include <utility>
 #include <vector>
@@ -33,6 +34,8 @@ struct FirstBranches {
     std::string text;
     /// By line, from 0: true in a branch after the first.
     std::vector<bool> other_branch;
+    /// The lines of the conditional directives, from 0, in order.
+    std::vector<uint32_t> directives;
 };
 
 /// The word after the `#` that starts the line; empty when none does.
@@ -48,7 +51,7 @@ std::string_view directive_word(std::string_view line) {
 }
 
 FirstBranches first_branches(std::string_view content) {
-    FirstBranches out{std::string(content), {}};
+    FirstBranches out{std::string(content), {}, {}};
     std::vector<bool> past_first;  // for each open `#if`
     int hidden = 0;                // how many of them are past the first
     bool continued = false;        // the directive goes on in this line
@@ -79,6 +82,10 @@ FirstBranches first_branches(std::string_view content) {
         }
         continued = conditional && line.ends_with('\\');
 
+        if (conditional) {
+            out.directives.push_back(
+                static_cast<uint32_t>(out.other_branch.size()));
+        }
         out.other_branch.push_back(hidden > 0 && !conditional);
         if (hidden > 0 || conditional) {
             std::fill_n(out.text.begin() + static_cast<std::ptrdiff_t>(start),
@@ -89,37 +96,73 @@ FirstBranches first_branches(std::string_view content) {
     return out;
 }
 
-int count_errors(TSNode root) {
-    int errors = 0;
-    std::vector<TSNode> open = {root};
-    while (!open.empty()) {
-        const TSNode node = open.back();
-        open.pop_back();
-        if (!ts_node_has_error(node)) continue;
-        if (ts_node_is_error(node) || ts_node_is_missing(node)) ++errors;
-        const uint32_t count = ts_node_child_count(node);
-        for (uint32_t i = 0; i < count; ++i) {
-            open.push_back(ts_node_child(node, i));
+/// The first and the last line, from 0, of each error below `root`.
+std::vector<std::pair<uint32_t, uint32_t>> error_lines(TSNode root) {
+    std::vector<std::pair<uint32_t, uint32_t>> errors;
+    // A cursor: the children by index would cost the square of their number.
+    TSTreeCursor cursor = ts_tree_cursor_new(root);
+    for (bool more = true; more;) {
+        const TSNode node = ts_tree_cursor_current_node(&cursor);
+        const bool inside = ts_node_has_error(node);
+        if (inside && (ts_node_is_error(node) || ts_node_is_missing(node))) {
+            errors.emplace_back(ts_node_start_point(node).row,
+                                ts_node_end_point(node).row);
+        }
+        if (inside && ts_tree_cursor_goto_first_child(&cursor)) continue;
+        while (!ts_tree_cursor_goto_next_sibling(&cursor)) {
+            if (!ts_tree_cursor_goto_parent(&cursor)) {
+                more = false;
+                break;
+            }
         }
     }
+    ts_tree_cursor_delete(&cursor);
     return errors;
 }
 
-/// The tree of `text`, if it has fewer errors than `root`; else null.
-UniqueTree parse_with_fewer_errors(std::string_view text, std::string_view ext,
-                                   TSNode root) {
+/// The tree of the first branches, if it has fewer errors than `root`; else
+/// null. It is only tried for an error that touches a conditional directive.
+UniqueTree parse_with_fewer_errors(const FirstBranches& first,
+                                   std::string_view ext, TSNode root) {
+    const auto errors = error_lines(root);
+    const auto& directives = first.directives;
+    const bool at_directive = std::any_of(
+        errors.begin(), errors.end(), [&](const auto& error) {
+            const uint32_t from = error.first == 0 ? 0 : error.first - 1;
+            const auto next = std::lower_bound(directives.begin(),
+                                               directives.end(), from);
+            return next != directives.end() && *next <= error.second + 1;
+        });
+    if (!at_directive) return nullptr;
+
     Language language{};
     if (!language_from_extension(ext, language)) return nullptr;
     PooledParser parser(language);
     if (!parser) return nullptr;
-    UniqueTree tree(
-        ts_parser_parse_string(parser.get(), nullptr, text.data(),
-                               static_cast<uint32_t>(text.size())));
-    if (!tree || count_errors(ts_tree_root_node(tree.get())) >=
-                     count_errors(root)) {
+    UniqueTree tree(ts_parser_parse_string(
+        parser.get(), nullptr, first.text.data(),
+        static_cast<uint32_t>(first.text.size())));
+    if (!tree ||
+        error_lines(ts_tree_root_node(tree.get())).size() >= errors.size()) {
         return nullptr;
     }
     return tree;
+}
+
+bool is_function_or_type(const Symbol& symbol) {
+    switch (symbol.type) {
+        case SymbolType::Function:
+        case SymbolType::Method:
+        case SymbolType::Constructor:
+        case SymbolType::Class:
+        case SymbolType::Interface:
+        case SymbolType::Struct:
+        case SymbolType::Enum:
+        case SymbolType::Type:
+            return true;
+        default:
+            return false;
+    }
 }
 
 }  // namespace
@@ -244,19 +287,39 @@ void UnifiedExtractor::extract(TSTree* tree) {
     UniqueTree first_tree;
     if ((is_c_family() || lang_ == LangId::CSharp) && ts_node_has_error(root)) {
         first = first_branches(content_);
-        if (first.text != content_) {
-            first_tree = parse_with_fewer_errors(first.text, ext_, root);
-        }
+        first_tree = parse_with_fewer_errors(first, ext_, root);
     }
     visit_node(root);
     if (first_tree) {
-        // The tree of the whole text tells about the other branches only.
+        // The tree of the whole text tells about the other branches only. But
+        // an error that is left can hide a function that this tree has.
+        std::vector<Symbol> named;
+        const bool errors_left =
+            ts_node_has_error(ts_tree_root_node(first_tree.get()));
+        if (errors_left) {
+            std::copy_if(symbols_.begin(), symbols_.end(),
+                         std::back_inserter(named), is_function_or_type);
+        }
+        auto declarations = errors_left ? declarations_ : decltype(declarations_){};
+        auto complexity = errors_left ? complexity_ : decltype(complexity_){};
         keep_only(first.other_branch);
         const std::string_view whole = std::exchange(content_, first.text);
         visit_node(ts_tree_root_node(first_tree.get()));
         content_ = whole;
         lines_.clear();  // views into the text of the first branches
         lines_initialized_ = false;
+        if (errors_left) {
+            absl::flat_hash_set<std::pair<int, std::string>> listed;
+            for (const Symbol& s : symbols_) listed.emplace(s.line, s.name);
+            for (Symbol& s : named) {
+                if (listed.emplace(s.line, s.name).second)
+                    symbols_.push_back(std::move(s));
+            }
+            // What stands first for a place counts.
+            declarations_.insert(declarations.begin(), declarations.end());
+            complexity_.insert(complexity_.end(), complexity.begin(),
+                               complexity.end());
+        }
         const auto by_line = [](const auto& a, const auto& b) {
             return a.line < b.line;
         };
@@ -778,6 +841,7 @@ TSNode UnifiedExtractor::first_declaring_child(TSNode node) {
         TSNode child = ts_node_child(node, i);
         const std::string_view type = get_node_type(child);
         if (type == "attribute_list" || type == "attribute_declaration" ||
+            type == "preproc_if_in_attribute_list" ||
             type == "annotation" || type == "marker_annotation" ||
             type == "decorator") {
             after_attribute = true;
