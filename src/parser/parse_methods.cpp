@@ -41,65 +41,15 @@ std::string_view UnifiedExtractor::enclosing_type_name(TSNode node) {
     return {};
 }
 
-void UnifiedExtractor::extract_java_constructor(TSNode node) {
-    TSPoint start = declaration_start(node);
-    TSPoint end = ts_node_end_point(node);
-
-    TSNode name_node = ts_node_child_by_field_name(
-        node, "name", static_cast<uint32_t>(std::strlen("name")));
-    if (ts_node_is_null(name_node)) return;
-    std::string_view name = node_text(name_node);
-    if (name.empty()) return;
+void UnifiedExtractor::extract_constructor_declaration(TSNode node) {
+    TSNode name = field(node, "name");
     // The C# grammar takes a call under `#if` for a constructor.
-    if (lang_ == LangId::CSharp) {
+    if (lang_ == LangId::CSharp && !ts_node_is_null(name)) {
         const std::string_view owner = enclosing_type_name(node);
-        if (!owner.empty() && name != owner) return;
+        if (!owner.empty() && node_text(name) != owner) return;
     }
-
-    BlockBoundary block;
-    block.start = static_cast<int>(start.row);
-    block.end = static_cast<int>(end.row);
-    block.type = BlockType::Constructor;
-    block.name = std::string(name);
-    blocks_.push_back(std::move(block));
-
-    Symbol sym;
-    sym.name = std::string(name);
-    sym.type = SymbolType::Constructor;
-    sym.file_id = file_id_;
-    sym.line = static_cast<int>(start.row) + 1;
-    sym.column = static_cast<int>(start.column) + 1;
-    sym.end_line = static_cast<int>(end.row) + 1;
-    sym.end_column = static_cast<int>(end.column) + 1;
-    symbols_.push_back(std::move(sym));
-}
-
-void UnifiedExtractor::extract_annotation_type(TSNode node) {
-    TSPoint start = declaration_start(node);
-    TSPoint end = ts_node_end_point(node);
-
-    TSNode name_node = ts_node_child_by_field_name(
-        node, "name", static_cast<uint32_t>(std::strlen("name")));
-    if (ts_node_is_null(name_node)) return;
-    std::string_view name = node_text(name_node);
-    if (name.empty()) return;
-
-    BlockBoundary block;
-    block.start = static_cast<int>(start.row);
-    block.end = static_cast<int>(end.row);
-    block.type = BlockType::Interface;
-    block.name = std::string(name);
-    blocks_.push_back(std::move(block));
-
-    Symbol sym;
-    sym.name = std::string(name);
-    sym.type = SymbolType::Annotation;
-    sym.file_id = file_id_;
-    sym.line = static_cast<int>(start.row) + 1;
-    sym.column = static_cast<int>(start.column) + 1;
-    sym.end_line = static_cast<int>(end.row) + 1;
-    sym.end_column = static_cast<int>(end.column) + 1;
-    symbols_.push_back(std::move(sym));
+    add_declaration(node, name, SymbolType::Constructor,
+                    BlockType::Constructor);
 }
 
 void UnifiedExtractor::extract_java_import(TSNode node) {
@@ -122,55 +72,6 @@ void UnifiedExtractor::extract_package_declaration(TSNode node) {
 // C# extraction
 // ---------------------------------------------------------------------------
 
-void UnifiedExtractor::extract_record(TSNode node) {
-    TSPoint start = declaration_start(node);
-    TSPoint end = ts_node_end_point(node);
-
-    TSNode name_node = ts_node_child_by_field_name(
-        node, "name", static_cast<uint32_t>(std::strlen("name")));
-    if (ts_node_is_null(name_node)) return;
-    std::string_view name = node_text(name_node);
-    if (name.empty()) return;
-
-    BlockBoundary block;
-    block.start = static_cast<int>(start.row);
-    block.end = static_cast<int>(end.row);
-    block.type = BlockType::Class;
-    block.name = std::string(name);
-    blocks_.push_back(std::move(block));
-
-    Symbol sym;
-    sym.name = std::string(name);
-    sym.type = SymbolType::Record;
-    sym.file_id = file_id_;
-    sym.line = static_cast<int>(start.row) + 1;
-    sym.column = static_cast<int>(start.column) + 1;
-    sym.end_line = static_cast<int>(end.row) + 1;
-    sym.end_column = static_cast<int>(end.column) + 1;
-    symbols_.push_back(std::move(sym));
-}
-
-void UnifiedExtractor::extract_csharp_property(TSNode node) {
-    TSPoint start = declaration_start(node);
-    TSPoint end = ts_node_end_point(node);
-
-    TSNode name_node = ts_node_child_by_field_name(
-        node, "name", static_cast<uint32_t>(std::strlen("name")));
-    if (ts_node_is_null(name_node)) return;
-    std::string_view name = node_text(name_node);
-    if (name.empty()) return;
-
-    Symbol sym;
-    sym.name = std::string(name);
-    sym.type = SymbolType::Property;
-    sym.file_id = file_id_;
-    sym.line = static_cast<int>(start.row) + 1;
-    sym.column = static_cast<int>(start.column) + 1;
-    sym.end_line = static_cast<int>(end.row) + 1;
-    sym.end_column = static_cast<int>(end.column) + 1;
-    symbols_.push_back(std::move(sym));
-}
-
 void UnifiedExtractor::extract_using_directive(TSNode node) {
     // C# using directive: extract the qualified name
     uint32_t count = ts_node_child_count(node);
@@ -188,27 +89,6 @@ void UnifiedExtractor::extract_using_directive(TSNode node) {
     }
 }
 
-void UnifiedExtractor::extract_delegate(TSNode node) {
-    TSPoint start = declaration_start(node);
-    TSPoint end = ts_node_end_point(node);
-
-    TSNode name_node = ts_node_child_by_field_name(
-        node, "name", static_cast<uint32_t>(std::strlen("name")));
-    if (ts_node_is_null(name_node)) return;
-    std::string_view name = node_text(name_node);
-    if (name.empty()) return;
-
-    Symbol sym;
-    sym.name = std::string(name);
-    sym.type = SymbolType::Delegate;
-    sym.file_id = file_id_;
-    sym.line = static_cast<int>(start.row) + 1;
-    sym.column = static_cast<int>(start.column) + 1;
-    sym.end_line = static_cast<int>(end.row) + 1;
-    sym.end_column = static_cast<int>(end.column) + 1;
-    symbols_.push_back(std::move(sym));
-}
-
 // One symbol per declarator of a C# field or event declaration:
 // `int a, b;` declares two. Each symbol keeps the declaration's span.
 void UnifiedExtractor::extract_csharp_declarators(TSNode node,
@@ -223,16 +103,7 @@ void UnifiedExtractor::extract_csharp_declarators(TSNode node,
         if (get_node_type(declarator) != "variable_declarator") continue;
         TSNode name = first_named_child_typed(declarator, "identifier");
         if (ts_node_is_null(name)) continue;
-
-        Symbol sym;
-        sym.name = std::string(node_text(name));
-        sym.type = type;
-        sym.file_id = file_id_;
-        sym.line = static_cast<int>(start.row) + 1;
-        sym.column = static_cast<int>(start.column) + 1;
-        sym.end_line = static_cast<int>(end.row) + 1;
-        sym.end_column = static_cast<int>(end.column) + 1;
-        symbols_.push_back(std::move(sym));
+        add_symbol(node_text(name), type, start, end);
     }
 }
 
@@ -261,73 +132,8 @@ void UnifiedExtractor::extract_php_property(TSNode node) {
         std::string_view name = node_text(name_node);
         if (!name.empty() && name.front() == '$') name.remove_prefix(1);
         if (name.empty()) continue;
-
-        Symbol sym;
-        sym.name = std::string(name);
-        sym.type = SymbolType::Property;
-        sym.file_id = file_id_;
-        sym.line = static_cast<int>(start.row) + 1;
-        sym.column = static_cast<int>(start.column) + 1;
-        sym.end_line = static_cast<int>(end.row) + 1;
-        sym.end_column = static_cast<int>(end.column) + 1;
-        symbols_.push_back(std::move(sym));
+        add_symbol(name, SymbolType::Property, start, end);
     }
-}
-
-void UnifiedExtractor::extract_php_trait(TSNode node) {
-    TSPoint start = declaration_start(node);
-    TSPoint end = ts_node_end_point(node);
-
-    TSNode name_node = ts_node_child_by_field_name(
-        node, "name", static_cast<uint32_t>(std::strlen("name")));
-    if (ts_node_is_null(name_node)) return;
-    std::string_view name = node_text(name_node);
-    if (name.empty()) return;
-
-    BlockBoundary block;
-    block.start = static_cast<int>(start.row);
-    block.end = static_cast<int>(end.row);
-    block.type = BlockType::Trait;
-    block.name = std::string(name);
-    blocks_.push_back(std::move(block));
-
-    Symbol sym;
-    sym.name = std::string(name);
-    sym.type = SymbolType::Trait;
-    sym.file_id = file_id_;
-    sym.line = static_cast<int>(start.row) + 1;
-    sym.column = static_cast<int>(start.column) + 1;
-    sym.end_line = static_cast<int>(end.row) + 1;
-    sym.end_column = static_cast<int>(end.column) + 1;
-    symbols_.push_back(std::move(sym));
-}
-
-void UnifiedExtractor::extract_php_namespace(TSNode node) {
-    TSNode name_node = ts_node_child_by_field_name(
-        node, "name", static_cast<uint32_t>(std::strlen("name")));
-    if (ts_node_is_null(name_node)) return;
-    std::string_view name = node_text(name_node);
-    if (name.empty()) return;
-
-    TSPoint start = declaration_start(node);
-    TSPoint end = ts_node_end_point(node);
-
-    BlockBoundary block;
-    block.start = static_cast<int>(start.row);
-    block.end = static_cast<int>(end.row);
-    block.type = BlockType::Namespace;
-    block.name = std::string(name);
-    blocks_.push_back(std::move(block));
-
-    Symbol sym;
-    sym.name = std::string(name);
-    sym.type = SymbolType::Namespace;
-    sym.file_id = file_id_;
-    sym.line = static_cast<int>(start.row) + 1;
-    sym.column = static_cast<int>(start.column) + 1;
-    sym.end_line = static_cast<int>(end.row) + 1;
-    sym.end_column = static_cast<int>(end.column) + 1;
-    symbols_.push_back(std::move(sym));
 }
 
 void UnifiedExtractor::extract_php_use(TSNode node) {
@@ -339,23 +145,12 @@ void UnifiedExtractor::extract_php_use(TSNode node) {
 }
 
 void UnifiedExtractor::extract_php_const(TSNode node) {
+    const TSPoint start = declaration_start(node);
+    const TSPoint end = ts_node_end_point(node);
     // const_declaration may have name field or contain const_element children
-    TSNode name_node = ts_node_child_by_field_name(
-        node, "name", static_cast<uint32_t>(std::strlen("name")));
-
+    TSNode name_node = field(node, "name");
     if (!ts_node_is_null(name_node)) {
-        TSPoint start = declaration_start(node);
-        TSPoint end = ts_node_end_point(node);
-
-        Symbol sym;
-        sym.name = std::string(node_text(name_node));
-        sym.type = SymbolType::Constant;
-        sym.file_id = file_id_;
-        sym.line = static_cast<int>(start.row) + 1;
-        sym.column = static_cast<int>(start.column) + 1;
-        sym.end_line = static_cast<int>(end.row) + 1;
-        sym.end_column = static_cast<int>(end.column) + 1;
-        symbols_.push_back(std::move(sym));
+        add_symbol(node_text(name_node), SymbolType::Constant, start, end);
         return;
     }
 
@@ -363,27 +158,12 @@ void UnifiedExtractor::extract_php_const(TSNode node) {
     uint32_t count = ts_node_child_count(node);
     for (uint32_t i = 0; i < count; ++i) {
         TSNode child = ts_node_child(node, i);
-        std::string_view ct = get_node_type(child);
-        if (ct == "const_element") {
-            TSNode cname = ts_node_child_by_field_name(
-                child, "name", static_cast<uint32_t>(std::strlen("name")));
-            if (ts_node_is_null(cname))
-                cname = first_named_child_typed(child, "name");
-            if (ts_node_is_null(cname)) continue;
-
-            TSPoint start = declaration_start(node);
-            TSPoint end = ts_node_end_point(node);
-
-            Symbol sym;
-            sym.name = std::string(node_text(cname));
-            sym.type = SymbolType::Constant;
-            sym.file_id = file_id_;
-            sym.line = static_cast<int>(start.row) + 1;
-            sym.column = static_cast<int>(start.column) + 1;
-            sym.end_line = static_cast<int>(end.row) + 1;
-            sym.end_column = static_cast<int>(end.column) + 1;
-            symbols_.push_back(std::move(sym));
-        }
+        if (get_node_type(child) != "const_element") continue;
+        TSNode cname = field(child, "name");
+        if (ts_node_is_null(cname))
+            cname = first_named_child_typed(child, "name");
+        if (ts_node_is_null(cname)) continue;
+        add_symbol(node_text(cname), SymbolType::Constant, start, end);
     }
 }
 
@@ -448,116 +228,18 @@ void UnifiedExtractor::extract_zig_struct(TSNode node) {
 
     if (name.empty() || symbol_type == SymbolType::Variable) return;
 
-    TSPoint start = declaration_start(node);
-    TSPoint end = ts_node_end_point(node);
-
-    BlockBoundary block;
-    block.start = static_cast<int>(start.row);
-    block.end = static_cast<int>(end.row);
-    block.type = symbol_type == SymbolType::Enum ? BlockType::Enum
-                                                 : BlockType::Struct;
-    block.name = std::string(name);
-    blocks_.push_back(std::move(block));
-
-    Symbol sym;
-    sym.name = std::string(name);
-    sym.type = symbol_type;
-    sym.file_id = file_id_;
-    sym.line = static_cast<int>(start.row) + 1;
-    sym.column = static_cast<int>(start.column) + 1;
-    sym.end_line = static_cast<int>(end.row) + 1;
-    sym.end_column = static_cast<int>(end.column) + 1;
-    symbols_.push_back(std::move(sym));
+    const TSPoint start = declaration_start(node);
+    const TSPoint end = ts_node_end_point(node);
+    add_block(name,
+              symbol_type == SymbolType::Enum ? BlockType::Enum
+                                              : BlockType::Struct,
+              start, end);
+    add_symbol(name, symbol_type, start, end);
 }
 
 // ---------------------------------------------------------------------------
 // C/C++ additional extraction
 // ---------------------------------------------------------------------------
-
-void UnifiedExtractor::extract_struct_specifier(TSNode node) {
-    TSPoint start = declaration_start(node);
-    TSPoint end = ts_node_end_point(node);
-
-    TSNode name_node = ts_node_child_by_field_name(
-        node, "name", static_cast<uint32_t>(std::strlen("name")));
-    if (ts_node_is_null(name_node)) return;
-    std::string_view name = node_text(name_node);
-    if (name.empty()) return;
-
-    BlockBoundary block;
-    block.start = static_cast<int>(start.row);
-    block.end = static_cast<int>(end.row);
-    block.type = BlockType::Struct;
-    block.name = std::string(name);
-    blocks_.push_back(std::move(block));
-
-    Symbol sym;
-    sym.name = std::string(name);
-    sym.type = SymbolType::Struct;
-    sym.file_id = file_id_;
-    sym.line = static_cast<int>(start.row) + 1;
-    sym.column = static_cast<int>(start.column) + 1;
-    sym.end_line = static_cast<int>(end.row) + 1;
-    sym.end_column = static_cast<int>(end.column) + 1;
-    symbols_.push_back(std::move(sym));
-}
-
-void UnifiedExtractor::extract_enum_specifier(TSNode node) {
-    TSPoint start = declaration_start(node);
-    TSPoint end = ts_node_end_point(node);
-
-    TSNode name_node = ts_node_child_by_field_name(
-        node, "name", static_cast<uint32_t>(std::strlen("name")));
-    if (ts_node_is_null(name_node)) return;
-    std::string_view name = node_text(name_node);
-    if (name.empty()) return;
-
-    BlockBoundary block;
-    block.start = static_cast<int>(start.row);
-    block.end = static_cast<int>(end.row);
-    block.type = BlockType::Enum;
-    block.name = std::string(name);
-    blocks_.push_back(std::move(block));
-
-    Symbol sym;
-    sym.name = std::string(name);
-    sym.type = SymbolType::Enum;
-    sym.file_id = file_id_;
-    sym.line = static_cast<int>(start.row) + 1;
-    sym.column = static_cast<int>(start.column) + 1;
-    sym.end_line = static_cast<int>(end.row) + 1;
-    sym.end_column = static_cast<int>(end.column) + 1;
-    symbols_.push_back(std::move(sym));
-}
-
-void UnifiedExtractor::extract_cpp_namespace(TSNode node) {
-    // namespace_definition may have a name child or be anonymous
-    TSNode name_node = ts_node_child_by_field_name(
-        node, "name", static_cast<uint32_t>(std::strlen("name")));
-    if (ts_node_is_null(name_node)) return;
-    std::string_view name = node_text(name_node);
-    if (name.empty()) return;
-
-    TSPoint start = declaration_start(node);
-    TSPoint end = ts_node_end_point(node);
-
-    BlockBoundary block;
-    block.start = static_cast<int>(start.row);
-    block.end = static_cast<int>(end.row);
-    block.type = BlockType::Namespace;
-    block.name = std::string(name);
-    blocks_.push_back(std::move(block));
-
-    Symbol sym;
-    sym.name = std::string(name);
-    sym.type = SymbolType::Namespace;
-    sym.file_id = file_id_;
-    sym.line = static_cast<int>(start.row) + 1;
-    sym.column = static_cast<int>(start.column) + 1;
-    sym.end_line = static_cast<int>(end.row) + 1;
-    sym.end_column = static_cast<int>(end.column) + 1;
-    symbols_.push_back(std::move(sym));
-}
 
 void UnifiedExtractor::extract_preproc_include(TSNode node) {
     TSNode path_node = ts_node_child_by_field_name(
@@ -603,36 +285,6 @@ void UnifiedExtractor::extract_rust_use(TSNode node) {
 // ---------------------------------------------------------------------------
 // Kotlin extraction
 // ---------------------------------------------------------------------------
-
-void UnifiedExtractor::extract_kotlin_object(TSNode node) {
-    TSPoint start = declaration_start(node);
-    TSPoint end = ts_node_end_point(node);
-
-    // tree-sitter-kotlin is fieldless: no `name` field exists — the object
-    // name is the type_identifier child (same recovery class_declaration
-    // uses for its scope name).
-    TSNode name_node = first_named_child_typed(node, "type_identifier");
-    if (ts_node_is_null(name_node)) return;
-    std::string_view name = node_text(name_node);
-    if (name.empty()) return;
-
-    BlockBoundary block;
-    block.start = static_cast<int>(start.row);
-    block.end = static_cast<int>(end.row);
-    block.type = BlockType::Class;
-    block.name = std::string(name);
-    blocks_.push_back(std::move(block));
-
-    Symbol sym;
-    sym.name = std::string(name);
-    sym.type = SymbolType::Object;
-    sym.file_id = file_id_;
-    sym.line = static_cast<int>(start.row) + 1;
-    sym.column = static_cast<int>(start.column) + 1;
-    sym.end_line = static_cast<int>(end.row) + 1;
-    sym.end_column = static_cast<int>(end.column) + 1;
-    symbols_.push_back(std::move(sym));
-}
 
 void UnifiedExtractor::extract_kotlin_import(TSNode node) {
     Import imp;

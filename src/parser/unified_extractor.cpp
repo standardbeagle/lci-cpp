@@ -1088,7 +1088,8 @@ void UnifiedExtractor::process_symbol_node(TSNode node,
 
     } else if (node_type == "struct_specifier") {
         if (!cpp_specifier_has_body(node)) return;  // fwd decl / usage
-        extract_struct_specifier(node);
+        add_declaration(node, field(node, "name"), SymbolType::Struct,
+                        BlockType::Struct);
 
     // === ENUMS ===
     } else if (node_type == "enum_declaration" ||
@@ -1098,7 +1099,8 @@ void UnifiedExtractor::process_symbol_node(TSNode node,
 
     } else if (node_type == "enum_specifier") {
         if (!cpp_specifier_has_body(node)) return;  // fwd decl / usage
-        extract_enum_specifier(node);
+        add_declaration(node, field(node, "name"), SymbolType::Enum,
+                        BlockType::Enum);
 
     } else if (node_type == "enum_member_declaration" ||  // C#
                node_type == "enum_constant" ||            // Java
@@ -1134,7 +1136,8 @@ void UnifiedExtractor::process_symbol_node(TSNode node,
 
     // === RECORDS (C#, Java) ===
     } else if (node_type == "record_declaration") {
-        extract_record(node);
+        add_declaration(node, field(node, "name"), SymbolType::Record,
+                        BlockType::Class);
 
     // === TRAITS/IMPLS (Rust) ===
     } else if (node_type == "trait_item") {
@@ -1143,7 +1146,8 @@ void UnifiedExtractor::process_symbol_node(TSNode node,
 
     // === TRAITS (PHP) ===
     } else if (node_type == "trait_declaration") {
-        extract_php_trait(node);
+        add_declaration(node, field(node, "name"), SymbolType::Trait,
+                        BlockType::Trait);
 
     } else if (node_type == "impl_item") {
         extract_impl(node);
@@ -1154,31 +1158,28 @@ void UnifiedExtractor::process_symbol_node(TSNode node,
                         BlockType::Module);
 
     } else if (node_type == "namespace_declaration" ||
-               node_type == "file_scoped_namespace_declaration") {
+               node_type == "file_scoped_namespace_declaration" ||
+               node_type == "namespace_definition") {
         add_declaration(node, field(node, "name"), SymbolType::Namespace,
                         BlockType::Namespace);
 
-    } else if (node_type == "namespace_definition") {
-        if (lang_ == LangId::PHP) {
-            extract_php_namespace(node);
-        } else {
-            extract_cpp_namespace(node);
-        }
-
     // === OBJECTS (Kotlin) ===
     } else if (node_type == "object_declaration") {
-        extract_kotlin_object(node);
+        // tree-sitter-kotlin is fieldless: the name is a type_identifier child.
+        add_declaration(node, first_named_child_typed(node, "type_identifier"),
+                        SymbolType::Object, BlockType::Class);
 
     } else if (node_type == "companion_object" && lang_ == LangId::Kotlin) {
         extract_kotlin_companion(node);
 
     // === ANNOTATION TYPES (Java) ===
     } else if (node_type == "annotation_type_declaration") {
-        extract_annotation_type(node);
+        add_declaration(node, field(node, "name"), SymbolType::Annotation,
+                        BlockType::Interface);
 
     // === DELEGATES (C#) ===
     } else if (node_type == "delegate_declaration") {
-        extract_delegate(node);
+        add_declaration(node, field(node, "name"), SymbolType::Delegate);
 
     // === EVENTS (C#) ===
     } else if (node_type == "event_field_declaration") {
@@ -1309,7 +1310,7 @@ void UnifiedExtractor::process_symbol_node(TSNode node,
         extract_constructor(node);
 
     } else if (node_type == "constructor_declaration") {
-        extract_java_constructor(node);
+        extract_constructor_declaration(node);
 
     // === PROPERTIES/FIELDS ===
     } else if (node_type == "property_definition" ||
@@ -1319,7 +1320,7 @@ void UnifiedExtractor::process_symbol_node(TSNode node,
 
     } else if (node_type == "property_declaration") {
         if (lang_ == LangId::CSharp) {
-            extract_csharp_property(node);
+            add_declaration(node, field(node, "name"), SymbolType::Property);
         } else if (lang_ == LangId::PHP) {
             extract_php_property(node);
         } else if (lang_ == LangId::Kotlin) {
