@@ -9,6 +9,7 @@
 #include <lci/indexing/master_index.h>
 #include <lci/mcp/handlers_analysis.h>
 #include <lci/mcp/handlers_side_effects.h>
+#include <lci/mcp/runtime.h>
 #include <lci/mcp/server.h>
 
 #include <nlohmann/json.hpp>
@@ -235,6 +236,98 @@ TEST(SemanticAnnotatorIntegration, PopulateFromIndexLoadsAnnotations) {
     ASSERT_FALSE(by_cat.empty());
     EXPECT_EQ(by_cat[0]->name, "handleRequest");
     EXPECT_EQ(by_cat[0]->annotation.category, "mcp-api");
+}
+
+// A label propagated through the call graph lists the symbols that INHERIT
+// it as result rows of their own. Pre-fix the propagated labels were only
+// attached to rows the direct-annotation query had already produced, so a
+// caller that inherits `critical` from its callee never appeared, and
+// include_direct=false always returned nothing.
+class SemanticAnnotationsPropagationTest : public ::testing::Test {
+  protected:
+    void SetUp() override {
+        tmp_ = lci::test::unique_temp_dir("lci_semprop_test_");
+        std::filesystem::create_directories(tmp_);
+        {
+            std::ofstream f(tmp_ / "main.go");
+            f << "package main\n\n"
+              << "// @lci:labels[critical]\n"
+              << "func chargeCard() int { return 1 }\n\n"
+              << "func checkout() int { return chargeCard() }\n\n"
+              << "func unrelated() int { return 2 }\n";
+        }
+        cfg_.project.root = tmp_.string();
+        idx_ = std::make_unique<MasterIndex>(cfg_);
+        ASSERT_TRUE(idx_->index_directory(tmp_.string()));
+        runtime_ = std::make_unique<mcp::McpRuntime>(*idx_);
+        runtime_->warmup(*idx_);
+    }
+    void TearDown() override {
+        runtime_.reset();
+        idx_.reset();
+        std::error_code ec;
+        std::filesystem::remove_all(tmp_, ec);
+    }
+    nlohmann::json query(nlohmann::json params) {
+        auto result = handle_semantic_annotations(
+            params, runtime_->annotator, &runtime_->propagator, idx_.get());
+        EXPECT_FALSE(result.is_error) << result.text;
+        return nlohmann::json::parse(result.text);
+    }
+    static const nlohmann::json* row(const nlohmann::json& j,
+                                     std::string_view name) {
+        for (const auto& a : j["annotations"]) {
+            if (a.value("symbol_name", "") == name) return &a;
+        }
+        return nullptr;
+    }
+
+    std::filesystem::path tmp_;
+    Config cfg_;
+    std::unique_ptr<MasterIndex> idx_;
+    std::unique_ptr<mcp::McpRuntime> runtime_;
+};
+
+TEST_F(SemanticAnnotationsPropagationTest, CallerInheritingLabelIsListed) {
+    auto j = query({{"label", "critical"}});
+    const auto* direct = row(j, "chargeCard");
+    ASSERT_NE(direct, nullptr) << j.dump(2);
+    EXPECT_TRUE(direct->contains("direct_labels")) << j.dump(2);
+
+    const auto* inherited = row(j, "checkout");
+    ASSERT_NE(inherited, nullptr) << j.dump(2);
+    EXPECT_FALSE(inherited->contains("direct_labels")) << j.dump(2);
+    ASSERT_TRUE(inherited->contains("propagated_labels")) << j.dump(2);
+    const auto& pl = (*inherited)["propagated_labels"][0];
+    EXPECT_EQ(pl["label"], "critical");
+    EXPECT_EQ(pl["hops"], 1);
+    EXPECT_EQ(pl["source_name"], "chargeCard");
+    EXPECT_TRUE(inherited->contains("id")) << j.dump(2);
+
+    EXPECT_EQ(row(j, "unrelated"), nullptr) << j.dump(2);
+    EXPECT_EQ(j["total_count"], 2) << j.dump(2);
+}
+
+TEST_F(SemanticAnnotationsPropagationTest, PropagatedOnlyExcludesDirect) {
+    auto j = query({{"label", "critical"}, {"include_direct", false}});
+    EXPECT_EQ(row(j, "chargeCard"), nullptr) << j.dump(2);
+    EXPECT_NE(row(j, "checkout"), nullptr) << j.dump(2);
+    EXPECT_EQ(j["total_count"], 1) << j.dump(2);
+}
+
+TEST_F(SemanticAnnotationsPropagationTest, DirectOnlyExcludesPropagated) {
+    auto j = query({{"label", "critical"}, {"include_propagated", false}});
+    EXPECT_NE(row(j, "chargeCard"), nullptr) << j.dump(2);
+    EXPECT_EQ(row(j, "checkout"), nullptr) << j.dump(2);
+    EXPECT_EQ(j["total_count"], 1) << j.dump(2);
+}
+
+// min_strength filters propagated rows by their propagated strength; it never
+// removes a direct annotation (which has no strength of its own to compare).
+TEST_F(SemanticAnnotationsPropagationTest, MinStrengthFiltersPropagatedRows) {
+    auto j = query({{"label", "critical"}, {"min_strength", 1.5}});
+    EXPECT_NE(row(j, "chargeCard"), nullptr) << j.dump(2);
+    EXPECT_EQ(row(j, "checkout"), nullptr) << j.dump(2);
 }
 
 // =============================================================================
