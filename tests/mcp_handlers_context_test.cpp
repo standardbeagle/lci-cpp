@@ -3359,7 +3359,9 @@ class ContextTraceTestsFixture : public ::testing::Test {
         write_file(temp_dir_ / "subject_test.go",
                    "package p\n\nfunc TestCompute() { Compute() }\n");
         write_file(temp_dir_ / "calc.py",
-                   "def compute_total(xs):\n    return sum(xs)\n");
+                   "def compute_total(xs):\n"
+                   "    \"\"\"Sum the values.\"\"\"\n"
+                   "    return sum(xs)\n");
         write_file(temp_dir_ / "tests" / "test_calc.py",
                    "from calc import compute_total\n\n"
                    "def test_compute_total():\n"
@@ -3411,6 +3413,26 @@ TEST_F(ContextTraceTestsFixture, TestsExpansionFindsPythonTestByReference) {
     EXPECT_TRUE(find_ref(j, "tests/test_calc.py", "test_compute_total") !=
                 nullptr)
         << "a test-file caller must be found by reference: " << j.dump();
+}
+
+// `doc` returns the documentation in the language's own form: a Python
+// docstring, which a scan for comment lines cannot see.
+TEST_F(ContextTraceTestsFixture, DocExpansionReturnsPythonDocstring) {
+    auto j = load({{"r", {ref_of("calc.py", "compute_total", {"doc"})}}});
+    ASSERT_FALSE(j.contains("__error__")) << j.dump();
+    const nlohmann::json* r = find_ref(j, "calc.py", "compute_total");
+    ASSERT_TRUE(r != nullptr) << j.dump();
+    EXPECT_EQ((*r)["source"].get<std::string>(), "\"\"\"Sum the values.\"\"\"")
+        << r->dump();
+}
+
+// A symbol without documentation yields an empty doc, not its whole body.
+TEST_F(ContextTraceTestsFixture, DocExpansionWithoutDocumentationIsEmpty) {
+    auto j = load({{"r", {ref_of("subject.go", "Solitary", {"doc"})}}});
+    ASSERT_FALSE(j.contains("__error__")) << j.dump();
+    const nlohmann::json* r = find_ref(j, "subject.go", "Solitary");
+    ASSERT_TRUE(r != nullptr) << j.dump();
+    EXPECT_EQ(r->value("source", "<absent>"), "") << r->dump();
 }
 
 TEST_F(ContextTraceTestsFixture, TestsExpansionNoMatchIsEmptyNotFabricated) {

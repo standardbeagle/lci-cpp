@@ -616,7 +616,7 @@ ExpansionEngine::ExpansionResult ExpansionEngine::apply_expansions(
         } else if (dtype == "tests") {
             expanded = expand_tests(ref, project_root, format, tally);
         } else if (dtype == "doc") {
-            extract_documentation(hydrated);
+            extract_documentation(ref, hydrated, project_root);
             continue;
         } else if (dtype == "signature") {
             extract_signature_only(hydrated);
@@ -1046,10 +1046,30 @@ std::vector<HydratedRef> ExpansionEngine::expand_tests(
                               tally);
 }
 
-void ExpansionEngine::extract_documentation(HydratedRef& ref) {
+void ExpansionEngine::extract_documentation(const ContextRef& ref,
+                                            HydratedRef& hydrated,
+                                            const std::string& project_root) {
+    // A symbol's documentation is what the parser attached to it, in the
+    // language's own form (comment block, docstring). Without any, the source
+    // is cleared: the whole body is no documentation.
+    if (!ref.symbol.empty()) {
+        std::string doc;
+        const auto rs =
+            resolve_start(resolve_path(ref.file, project_root), ref.symbol);
+        if (rs.status == RefResolution::Resolved) {
+            auto snap = index_.ref_tracker().pin();
+            if (auto sym = snap->get_enhanced_symbol(rs.id)) {
+                doc = sym->doc_comment;
+            }
+        }
+        hydrated.source = std::move(doc);
+        return;
+    }
+
+    // A line range names no symbol: take the comment lines it starts with.
     std::string result;
     size_t pos = 0;
-    auto& src = ref.source;
+    auto& src = hydrated.source;
 
     while (pos < src.size()) {
         auto nl = src.find('\n', pos);
@@ -1074,7 +1094,7 @@ void ExpansionEngine::extract_documentation(HydratedRef& ref) {
     }
 
     if (!result.empty()) {
-        ref.source = std::move(result);
+        hydrated.source = std::move(result);
     }
 }
 
