@@ -39,6 +39,13 @@ void UnifiedExtractor::add_block(std::string_view name, BlockType type,
     block.name = std::string(name);
 }
 
+void UnifiedExtractor::add_import(std::string_view path, TSNode node) {
+    Import& imp = imports_.emplace_back();
+    imp.path = std::string(path);
+    imp.file_id = file_id_;
+    imp.line = line_of(node);
+}
+
 Symbol* UnifiedExtractor::add_declaration(TSNode node, TSNode name_node,
                                           SymbolType type,
                                           std::optional<BlockType> block) {
@@ -932,47 +939,26 @@ void UnifiedExtractor::extract_js_import(TSNode node) {
         node, "source", static_cast<uint32_t>(std::strlen("source")));
     if (ts_node_is_null(source)) return;
 
-    std::string path(node_text(source));
+    std::string_view path = node_text(source);
     // Remove surrounding quotes
     if (path.size() >= 2 &&
         (path.front() == '"' || path.front() == '\'')) {
         path = path.substr(1, path.size() - 2);
     }
-
-    Import imp;
-    imp.path = std::move(path);
-    imp.file_id = file_id_;
-    imp.line = static_cast<int>(ts_node_start_point(node).row) + 1;
-    imports_.push_back(std::move(imp));
+    add_import(path, node);
 }
 
-void UnifiedExtractor::extract_python_import(TSNode node) {
-    Import imp;
-    imp.path = std::string(node_text(node));
-    imp.file_id = file_id_;
-    imp.line = static_cast<int>(ts_node_start_point(node).row) + 1;
-    imports_.push_back(std::move(imp));
-}
-
-void UnifiedExtractor::extract_go_import(TSNode node,
-                                         std::string_view node_type) {
-    if (node_type != "import_spec") return;
-
+void UnifiedExtractor::extract_go_import(TSNode node) {
     TSNode path_node = ts_node_child_by_field_name(
         node, "path", static_cast<uint32_t>(std::strlen("path")));
     if (ts_node_is_null(path_node)) return;
 
-    std::string path(node_text(path_node));
+    std::string_view path = node_text(path_node);
     // Remove surrounding quotes
     if (path.size() >= 2 && path.front() == '"') {
         path = path.substr(1, path.size() - 2);
     }
-
-    Import imp;
-    imp.path = std::move(path);
-    imp.file_id = file_id_;
-    imp.line = static_cast<int>(ts_node_start_point(node).row) + 1;
-    imports_.push_back(std::move(imp));
+    add_import(path, node);
 }
 
 // ---------------------------------------------------------------------------

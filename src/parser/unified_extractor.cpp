@@ -1260,50 +1260,35 @@ void UnifiedExtractor::process_symbol_node(TSNode node,
     // === IMPORTS ===
     } else if (node_type == "import_statement") {
         if (lang_ == LangId::Python) {
-            extract_python_import(node);
+            add_import(node_text(node), node);
         } else {
             extract_js_import(node);
         }
 
-    } else if (node_type == "import_from_statement") {
-        extract_python_import(node);
+    } else if (node_type == "import_from_statement" ||      // Python
+               node_type == "package_declaration" ||        // Java
+               node_type == "using_declaration" ||          // C++
+               node_type == "use_declaration" ||            // Rust
+               node_type == "namespace_use_declaration") {  // PHP
+        add_import(node_text(node), node);
 
     } else if (node_type == "import_spec") {
-        extract_go_import(node, node_type);
+        extract_go_import(node);
 
     } else if (node_type == "import_declaration") {
-        if (lang_ == LangId::Java) {
-            extract_java_import(node);
-        } else if (lang_ == LangId::Go) {
-            extract_go_import(node, node_type);
-        } else if (lang_ == LangId::Kotlin) {
-            extract_kotlin_import(node);
-        }
+        if (lang_ == LangId::Java || lang_ == LangId::Kotlin)
+            add_import(node_text(node), node);
 
     } else if (node_type == "import_header" && lang_ == LangId::Kotlin) {
-        extract_kotlin_import(node);
-
-    } else if (node_type == "package_declaration") {
-        extract_package_declaration(node);
+        add_import(node_text(node), node);
 
     // === C/C++ IMPORTS ===
     } else if (node_type == "preproc_include") {
         extract_preproc_include(node);
 
-    } else if (node_type == "using_declaration") {
-        extract_using_declaration(node);
-
     // === C# IMPORTS ===
     } else if (node_type == "using_directive") {
         extract_using_directive(node);
-
-    // === RUST IMPORTS ===
-    } else if (node_type == "use_declaration") {
-        extract_rust_use(node);
-
-    // === PHP IMPORTS ===
-    } else if (node_type == "namespace_use_declaration") {
-        extract_php_use(node);
 
     // === CONSTRUCTORS ===
     } else if (node_type == "constructor_definition") {

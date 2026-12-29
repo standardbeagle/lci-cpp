@@ -52,22 +52,6 @@ void UnifiedExtractor::extract_constructor_declaration(TSNode node) {
                     BlockType::Constructor);
 }
 
-void UnifiedExtractor::extract_java_import(TSNode node) {
-    Import imp;
-    imp.path = std::string(node_text(node));
-    imp.file_id = file_id_;
-    imp.line = static_cast<int>(ts_node_start_point(node).row) + 1;
-    imports_.push_back(std::move(imp));
-}
-
-void UnifiedExtractor::extract_package_declaration(TSNode node) {
-    Import imp;
-    imp.path = std::string(node_text(node));
-    imp.file_id = file_id_;
-    imp.line = static_cast<int>(ts_node_start_point(node).row) + 1;
-    imports_.push_back(std::move(imp));
-}
-
 // ---------------------------------------------------------------------------
 // C# extraction
 // ---------------------------------------------------------------------------
@@ -79,11 +63,7 @@ void UnifiedExtractor::extract_using_directive(TSNode node) {
         TSNode child = ts_node_child(node, i);
         std::string_view ct = get_node_type(child);
         if (ct == "qualified_name" || ct == "identifier") {
-            Import imp;
-            imp.path = std::string(node_text(child));
-            imp.file_id = file_id_;
-            imp.line = static_cast<int>(ts_node_start_point(node).row) + 1;
-            imports_.push_back(std::move(imp));
+            add_import(node_text(child), node);
             return;
         }
     }
@@ -134,14 +114,6 @@ void UnifiedExtractor::extract_php_property(TSNode node) {
         if (name.empty()) continue;
         add_symbol(name, SymbolType::Property, start, end);
     }
-}
-
-void UnifiedExtractor::extract_php_use(TSNode node) {
-    Import imp;
-    imp.path = std::string(node_text(node));
-    imp.file_id = file_id_;
-    imp.line = static_cast<int>(ts_node_start_point(node).row) + 1;
-    imports_.push_back(std::move(imp));
 }
 
 void UnifiedExtractor::extract_php_const(TSNode node) {
@@ -196,11 +168,7 @@ void UnifiedExtractor::extract_zig_import(TSNode node) {
             literal.back() != '"')
             continue;
 
-        Import import;
-        import.path = std::string(literal.substr(1, literal.size() - 2));
-        import.file_id = file_id_;
-        import.line = static_cast<int>(ts_node_start_point(node).row) + 1;
-        imports_.push_back(std::move(import));
+        add_import(literal.substr(1, literal.size() - 2), node);
         return;
     }
 }
@@ -246,7 +214,7 @@ void UnifiedExtractor::extract_preproc_include(TSNode node) {
         node, "path", static_cast<uint32_t>(std::strlen("path")));
     if (ts_node_is_null(path_node)) return;
 
-    std::string path(node_text(path_node));
+    std::string_view path = node_text(path_node);
     // Remove surrounding quotes and angle brackets
     if (path.size() >= 2) {
         char first = path.front();
@@ -254,44 +222,15 @@ void UnifiedExtractor::extract_preproc_include(TSNode node) {
             path = path.substr(1, path.size() - 2);
         }
     }
-
-    Import imp;
-    imp.path = std::move(path);
-    imp.file_id = file_id_;
-    imp.line = static_cast<int>(ts_node_start_point(node).row) + 1;
-    imports_.push_back(std::move(imp));
-}
-
-void UnifiedExtractor::extract_using_declaration(TSNode node) {
-    Import imp;
-    imp.path = std::string(node_text(node));
-    imp.file_id = file_id_;
-    imp.line = static_cast<int>(ts_node_start_point(node).row) + 1;
-    imports_.push_back(std::move(imp));
+    add_import(path, node);
 }
 
 // ---------------------------------------------------------------------------
 // Rust import extraction
 // ---------------------------------------------------------------------------
 
-void UnifiedExtractor::extract_rust_use(TSNode node) {
-    Import imp;
-    imp.path = std::string(node_text(node));
-    imp.file_id = file_id_;
-    imp.line = static_cast<int>(ts_node_start_point(node).row) + 1;
-    imports_.push_back(std::move(imp));
-}
-
 // ---------------------------------------------------------------------------
 // Kotlin extraction
 // ---------------------------------------------------------------------------
-
-void UnifiedExtractor::extract_kotlin_import(TSNode node) {
-    Import imp;
-    imp.path = std::string(node_text(node));
-    imp.file_id = file_id_;
-    imp.line = static_cast<int>(ts_node_start_point(node).row) + 1;
-    imports_.push_back(std::move(imp));
-}
 
 }  // namespace lci::parser

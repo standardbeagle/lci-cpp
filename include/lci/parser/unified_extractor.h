@@ -215,6 +215,7 @@ class UnifiedExtractor {
     /// added, when there is no name.
     Symbol* add_declaration(TSNode node, TSNode name_node, SymbolType type,
                             std::optional<BlockType> block = std::nullopt);
+    void add_import(std::string_view path, TSNode node);
     /// What every function and method says about itself in its declaration.
     void describe_callable(Symbol& sym, TSNode node);
 
@@ -281,24 +282,17 @@ class UnifiedExtractor {
     void extract_constructor_declaration(TSNode node);
     /// Name of the C# type that `node` is declared in; empty outside one.
     std::string_view enclosing_type_name(TSNode node);
-    void extract_java_import(TSNode node);
-    void extract_package_declaration(TSNode node);
     // C#
     void extract_using_directive(TSNode node);
     void extract_csharp_declarators(TSNode node, SymbolType type);
     void extract_event(TSNode node);
     void extract_csharp_field(TSNode node);
     // PHP
-    void extract_php_use(TSNode node);
     void extract_php_const(TSNode node);
     void extract_php_property(TSNode node);
     // C/C++
     void extract_preproc_include(TSNode node);
-    void extract_using_declaration(TSNode node);
-    // Rust
-    void extract_rust_use(TSNode node);
     // Kotlin
-    void extract_kotlin_import(TSNode node);
     /// Kotlin `val`/`var` property: Class body -> Property, file level ->
     /// Variable, `const val` -> Constant. Function-local declarations are
     /// skipped (they are not top-level symbols).
@@ -310,8 +304,7 @@ class UnifiedExtractor {
 
     // Import extraction
     void extract_js_import(TSNode node);
-    void extract_python_import(TSNode node);
-    void extract_go_import(TSNode node, std::string_view node_type);
+    void extract_go_import(TSNode node);
 
     bool is_arrow_function_declarator(TSNode node);
 
