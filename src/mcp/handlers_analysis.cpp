@@ -335,10 +335,8 @@ ToolResult handle_code_insight(const nlohmann::json& raw_params,
     std::vector<PathAttrId> file_attrs;
     {
         auto snap = indexer.load_snapshot();
-        for (auto fid : indexer.get_all_file_ids()) {
-            auto p = indexer.get_file_path(fid);
-            if (p.empty()) continue;
-            file_paths.emplace_back(std::move(p));
+        for (auto& [path, fid] : indexed_files_by_path(indexer)) {
+            file_paths.emplace_back(std::move(path));
             file_attrs.push_back(snap->attr_of(fid));
         }
     }

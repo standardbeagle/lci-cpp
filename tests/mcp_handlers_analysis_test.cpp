@@ -9,6 +9,7 @@
 #include <lci/indexing/master_index.h>
 #include <lci/mcp/handlers_analysis.h>
 #include <lci/mcp/handlers_side_effects.h>
+#include <lci/mcp/insight_model.h>
 #include <lci/mcp/server.h>
 
 #include <nlohmann/json.hpp>
@@ -17,6 +18,7 @@
 #include "test_git.h"
 #include "unique_temp.h"
 
+#include <algorithm>
 #include <chrono>
 #include <cstdlib>
 #include <filesystem>
@@ -718,6 +720,30 @@ TEST_F(CodeInsightTest, OutOfRangeMaxResultsIsRejected) {
         EXPECT_FALSE(result.is_error) << mode << "/" << analysis << "\n"
                                       << result.text;
     }
+}
+
+// The index keeps its files in a hash map, so the walk order differed from one
+// process to the next and MODULES and CLUSTERS differed with it.
+TEST_F(CodeInsightTest, CorpusIsGatheredInPathOrder) {
+    for (int i = 0; i < 32; ++i) {
+        const std::string n = std::to_string(i);
+        write_file(temp_dir_ / ("pkg" + n) / ("f" + n + ".go"),
+                   "package pkg\n\nfunc F" + n + "() {}\n");
+    }
+    Config config;
+    config.project.root = temp_dir_.string();
+    MasterIndex indexer(config);
+    indexer.index_directory(temp_dir_.string());
+
+    insight::AttributeScope scope;
+    std::string error;
+    ASSERT_TRUE(insight::parse_attribute_scope(
+        nlohmann::json::object(), indexer.attr_registry(), scope, error));
+    const auto corpus = insight::gather_file_symbol_data(indexer, scope);
+    std::vector<std::string> paths;
+    for (const auto& f : corpus.analyzed) paths.push_back(f.path);
+    ASSERT_EQ(paths.size(), 34u);
+    EXPECT_TRUE(std::is_sorted(paths.begin(), paths.end()));
 }
 
 TEST_F(CodeInsightTest, OverviewModeProducesResponse) {
