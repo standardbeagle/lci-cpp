@@ -150,29 +150,24 @@ std::string apply_context_lookup_mode(nlohmann::json& params) {
     return {};
 }
 
-/// Returns true if `section` is allowed by include/exclude_sections (if set).
 namespace {
 
-bool section_allowed(const nlohmann::json& params, const std::string& section) {
-    if (params.contains("include_sections") &&
-        params["include_sections"].is_array() &&
-        !params["include_sections"].empty()) {
-        bool found = false;
-        for (const auto& v : params["include_sections"]) {
-            if (v.is_string() && v.get<std::string>() == section) {
-                found = true;
-                break;
-            }
-        }
-        if (!found) return false;
-    }
-    if (params.contains("exclude_sections") &&
-        params["exclude_sections"].is_array()) {
-        for (const auto& v : params["exclude_sections"]) {
-            if (v.is_string() && v.get<std::string>() == section) return false;
-        }
-    }
-    return true;
+/// Whether include/exclude_sections let the call hierarchy through. The
+/// relationships section holds it, and "callers" and "callees" name it too.
+bool wants_call_hierarchy(const nlohmann::json& params) {
+    const auto names_it = [&](const char* list) {
+        const auto it = params.find(list);
+        return it != params.end() && it->is_array() &&
+               std::any_of(it->begin(), it->end(), [](const auto& v) {
+                   return v == "relationships" || v == "callers" ||
+                          v == "callees";
+               });
+    };
+    const auto include = params.find("include_sections");
+    const bool all_included = include == params.end() ||
+                              !include->is_array() || include->empty();
+    return (all_included || names_it("include_sections")) &&
+           !names_it("exclude_sections");
 }
 
 /// Returns the response shape for the auto-search workflow (symbol + path
@@ -560,8 +555,7 @@ ToolResult handle_get_context(const nlohmann::json& params,
         p.value("include_call_hierarchy", false);
     const int max_depth = std::clamp(p.value("max_depth", 1), 1, 10);
     int call_tree_nodes = kMaxCallTreeNodes;
-    const bool want_relationships =
-        section_allowed(p, "relationships") || section_allowed(p, "callers");
+    const bool want_hierarchy = include_call_hierarchy && wants_call_hierarchy(p);
 
     // A name resolves to every symbol that has it, with or without `mode`.
     if (has_name) {
@@ -578,7 +572,7 @@ ToolResult handle_get_context(const nlohmann::json& params,
             nlohmann::json ctx =
                 build_object_context(*sym, indexer, *rt_snap, analyzer);
 
-            if (include_call_hierarchy && want_relationships) {
+            if (want_hierarchy) {
                 attach_call_hierarchy(ctx, *sym, levels, *rt_snap, max_depth,
                                       call_tree_nodes);
             }
@@ -634,7 +628,7 @@ ToolResult handle_get_context(const nlohmann::json& params,
         resolve_object_id(id, indexer, *rt_snap, contexts, errors, targets,
                           analyzer);
     }
-    if (include_call_hierarchy && want_relationships) {
+    if (want_hierarchy) {
         if (targets.size() > kMaxHierarchyIds) {
             return make_error_response(
                 "get_context",
