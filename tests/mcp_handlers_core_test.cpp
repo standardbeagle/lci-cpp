@@ -1109,6 +1109,31 @@ TEST_F(HandlersFixture, GetContextModeWithIdFallsThroughToIdPath) {
     EXPECT_TRUE(json.contains("count"));
 }
 
+// The id path takes the same options as the name path: a mode or a section
+// list adds the rich context, include_call_hierarchy the hierarchy.
+TEST_F(HandlersFixture, GetContextByIdHonoursModeSectionsAndHierarchy) {
+    auto oid = first_object_id(*indexer_, "main");
+    ASSERT_FALSE(oid.empty());
+    nlohmann::json params;
+    params["id"] = oid;
+    params["include_sections"] = {"structure"};
+    params["include_call_hierarchy"] = true;
+    auto result = handle_get_context(params, *indexer_);
+    ASSERT_FALSE(result.is_error) << result.text;
+    auto json = nlohmann::json::parse(result.text);
+    ASSERT_TRUE(json.contains("context")) << result.text;
+    EXPECT_TRUE(json["context"].contains("structure_context"));
+    EXPECT_FALSE(json["context"].contains("usage_analysis"));
+    EXPECT_TRUE(json.contains("performance"));
+    EXPECT_TRUE(json["contexts"][0].contains("call_tree")) << result.text;
+
+    // Without options the answer stays the compact one.
+    auto bare = nlohmann::json::parse(
+        handle_get_context({{"id", oid}}, *indexer_).text);
+    EXPECT_FALSE(bare.contains("context"));
+    EXPECT_FALSE(bare["contexts"][0].contains("call_tree"));
+}
+
 // Valid object ID resolves to a full compact context payload.
 TEST_F(HandlersFixture, GetContextByIdFindsSymbol) {
     auto oid = first_object_id(*indexer_, "main");

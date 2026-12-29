@@ -229,24 +229,26 @@ hierarchy and purity. `id` and `name` are mutually exclusive.
 | `id` | string | (empty) | Comma-separated object IDs. Aliases: `symbol_id`, `object_id`, `object_ids`, `oid`. Accepts `oid=VE,tG` form. |
 | `name` | string | (empty) | Symbol name (enables name path + call hierarchy). Works with or without `mode`; `mode` only tunes depth/sections. |
 | `mode` | string | (empty) | `full` (depth 5, ai text), `quick` (depth 2, sections relationships+structure), `relationships`, `semantic`, `usage`, `variables`. |
-| `include_call_hierarchy` | boolean | false | Adds `caller_names[]`/`callees[]`/`call_tree` (name path only); integer `callers` is unaffected. |
+| `include_call_hierarchy` | boolean | false | Adds `caller_names[]`/`callees[]`/`call_tree`; integer `callers` is unaffected. |
 | `max_depth` | int | 1 (or mode preset) | Call-tree depth, clamped [1, 10]. |
 | `include_sections` / `exclude_sections` | array | — | Whitelist/blacklist of `relationships`, `variables`, `semantic`, `structure`, `usage`, `ai`; `callers`/`callees` also name the call hierarchy (relationships). The rich `context` holds only the requested sections. |
 | `include_ai_text` | boolean | true (`quick`: false) | Fill the `ai` section's prose fields. |
 | `confidence_threshold` | number | 0.3 | Drop relationship references scored below it. A value outside [0, 1] is an error. |
 | `symbol` + `path` | string | (empty) | Auto-search path: if both set with no `id`, returns a workflow hint, not context. |
 
-**Output** (id path): `{count, contexts[], errors[]}`. Each context:
+**Output**: `{count, contexts[], errors[]}` (`errors[]` on the id path only). Each context:
 `file_path`, `line`, `object_id`, `symbol_name`, `symbol_type`, `is_exported`,
 `signature` (if any), `definition`, `context[]`, `callers` (integer
 incoming-reference count excluding the definition's own self-reference,
 omitted at zero; always an integer, never an array), and `purity`
 {`is_pure`, `purity_score`, `unknown_calls[]`, `confidence`, `local_effects[]`,
-`transitive_effects[]`, `reasons[]`} for functions/methods. Name+mode path
-adds `caller_names[]`, `callees[]`, `call_tree` (cycle-marked) and
-`lines_with_name` (indexed lines holding the name, also those of a call whose
-receiver type is unknown and that has no entry in `caller_names`); the
-hierarchy lists are separate keys so `callers` keeps one type in every mode.
+`transitive_effects[]`, `reasons[]`} for functions/methods.
+`include_call_hierarchy` adds `caller_names[]`, `callees[]`, `call_tree`
+(cycle-marked) and `lines_with_name` (indexed lines holding the name, also
+those of a call whose receiver type is unknown and that has no entry in
+`caller_names`); the hierarchy lists are separate keys so `callers` keeps one
+type in every mode. `id` and `name` take the same options; the rich `context`
+is of the first symbol they resolve to.
 
 A rich (mode/section) request adds `context`, `metadata` and `performance`
 {`total_time_ms`, `component_breakdown`: measured milliseconds for each section
