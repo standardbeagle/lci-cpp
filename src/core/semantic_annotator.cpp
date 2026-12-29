@@ -333,6 +333,20 @@ void SemanticAnnotator::add_annotation(FileID file_id, SymbolID symbol_id,
     if (annotation.start_line == 0) annotation.start_line = line;
     if (annotation.end_line == 0) annotation.end_line = line;
 
+    // The new one takes the place of the one held, in the indexes too.
+    if (const auto* held = get_annotation(file_id, symbol_id)) {
+        const auto drop = [&](auto& by_word, const std::string& word) {
+            const auto it = by_word.find(word);
+            if (it == by_word.end()) return;
+            std::erase_if(it->second, [&](const AnnotatedSymbol& s) {
+                return s.file_id == file_id && s.symbol_id == symbol_id;
+            });
+            if (it->second.empty()) by_word.erase(it);
+        };
+        for (const auto& label : held->labels) drop(label_index_, label);
+        drop(category_index_, held->category);
+    }
+
     AnnotatedSymbol entry{
         file_id, symbol_id, symbol_name, line, annotation, file_path};
 
@@ -568,6 +582,17 @@ int SemanticAnnotator::load_manifest(const MasterIndex& index,
             if (ann.labels.empty()) ann.labels = held->labels;
             if (ann.category.empty()) ann.category = held->category;
             if (ann.excludes.empty()) ann.excludes = held->excludes;
+            if (ann.tags.empty()) ann.tags = held->tags;
+            if (ann.provides.empty()) ann.provides = held->provides;
+            if (ann.metrics.empty()) ann.metrics = held->metrics;
+            if (ann.attributes.empty()) ann.attributes = held->attributes;
+            if (!ann.has_memory_hints) {
+                ann.loop_weight = held->loop_weight;
+                ann.loop_bounded = held->loop_bounded;
+                ann.call_frequency = held->call_frequency;
+                ann.propagation_weight = held->propagation_weight;
+                ann.has_memory_hints = held->has_memory_hints;
+            }
         }
         add_annotation(match->symbol.file_id, key, match->symbol.name,
                        match->symbol.line, match_path, std::move(ann));

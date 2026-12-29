@@ -3,6 +3,7 @@
 #include <lci/config.h>
 #include <lci/core/element_levels.h>
 #include <lci/core/project_dictionary.h>
+#include <lci/core/semantic_annotator.h>
 #include <lci/indexing/master_index.h>
 #include <lci/mcp/handlers_explore.h>
 
@@ -253,6 +254,26 @@ TEST_F(ElementLevelsTest, ManifestSpeaksForTheAuthor) {
     const json element = one("Find", "name,summary");
     EXPECT_EQ(element["author_name"], "choose an order");
     EXPECT_EQ(element["summary"]["text"], "Picks by age.");
+}
+
+TEST_F(ElementLevelsTest, ManifestAddsToWhatTheCodeSays) {
+    std::filesystem::create_directories(root_ / ".lci");
+    write("orders/Stock.cs",
+          "public class Shelf {\n  // @lci:labels[stock]\n"
+          "  // @lci:tags[team=core]\n  public int Refill() { return 1; }\n}\n");
+    write(".lci/annotations.json",
+          R"({"annotations":[{"file":"orders/Stock.cs","symbol":"Refill",)"
+          R"("desc":"From the manifest."}]})");
+    index();
+    SemanticAnnotator annotator;
+    annotator.populate_from_index(*index_);
+    annotator.load_project_manifest(*index_, nullptr);
+    const auto labelled = annotator.get_symbols_by_label("stock");
+    ASSERT_EQ(labelled.size(), 1u);
+    EXPECT_EQ(labelled[0]->annotation.desc, "From the manifest.");
+    EXPECT_EQ(labelled[0]->annotation.tags.at("team"), "core");
+    EXPECT_EQ(one("Refill", "summary")["summary"]["text"],
+              "From the manifest.");
 }
 
 TEST_F(ElementLevelsTest, AChangeOfTheIndexChangesTheWords) {
