@@ -28,6 +28,7 @@
 #include <lci/mcp/validation.h>
 #include <lci/scope.h>
 #include <lci/search/element_search.h>
+#include <lci/search/file_scope.h>
 #include <lci/search/search_engine.h>
 #include <lci/search/search_options.h>
 #include <lci/version.h>  // generated: lci::kVersion
@@ -504,23 +505,12 @@ ToolResult handle_search(const nlohmann::json& params,
     // showed agents passing path/file params that used to fail validation —
     // scoping a search to a subtree is a natural ask; support it directly.
     if (params.contains("path") && params["path"].is_string()) {
-        options.path_scope = params["path"].get<std::string>();
-        // One generic spelling at the boundary: indexed paths and every
-        // comparison below use '/', so a Windows caller's "internal\\api"
-        // or "C:\\repo\\internal" has to be folded here.
-        std::replace(options.path_scope.begin(), options.path_scope.end(),
-                     '\\', '/');
-        // Normalize: strip leading ./ and any trailing slash so both
-        // "src/http/" and "./src/http" scope to src/http/**. "." and "./"
-        // mean the whole root — no scoping.
-        if (options.path_scope.rfind("./", 0) == 0) {
-            options.path_scope.erase(0, 2);
-        }
-        while (!options.path_scope.empty() &&
-               options.path_scope.back() == '/') {
-            options.path_scope.pop_back();
-        }
-        if (options.path_scope == ".") options.path_scope.clear();
+        // One spelling at the boundary, for the checks below: "src\\http",
+        // "src/http/" and "./src/http" are src/http. ".", "./" and "/" mean
+        // the whole root, so no scoping.
+        options.path_scope =
+            plain_scope(params["path"].get<std::string>(), {});
+        if (options.path_scope == "/") options.path_scope.clear();
         // An absolute path is accepted when it points inside the project
         // root (agents paste absolute paths back from other tools) and is
         // relativized; anything else can never match — fail fast.
