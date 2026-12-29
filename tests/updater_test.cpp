@@ -68,6 +68,18 @@ TEST(UpdaterAssetSelect, WindowsMatchesWindowsNamedTarball) {
     EXPECT_EQ(a->name, "lci-0.5.0-Windows.tar.gz");
 }
 
+// A release holds a setup program beside the Windows tarball. `lci update` takes the
+// tarball, also when the setup program comes first in the list.
+TEST(UpdaterAssetSelect, WindowsPassesOverTheSetupProgram) {
+    std::vector<Asset> assets = {
+        {"lci-0.5.0-win64-setup.exe", "https://example/setup.exe"},
+        {"lci-0.5.0-win64.tar.gz", "https://example/win.tgz"},
+    };
+    auto a = select_asset(assets, Platform{Os::Windows, Arch::X86_64});
+    ASSERT_TRUE(a.has_value());
+    EXPECT_EQ(a->name, "lci-0.5.0-win64.tar.gz");
+}
+
 TEST(UpdaterAssetSelect, UnsupportedOsReturnsNullopt) {
     auto a = select_asset(sample_assets(),
                           Platform{Os::Unsupported, Arch::X86_64});

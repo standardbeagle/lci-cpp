@@ -74,10 +74,20 @@ jobs:
             -G Ninja \
             -DFETCHCONTENT_BASE_DIR=$PWD/.deps-release-gcc-13 \
             -DLCI_VERSION="${RELEASE_TAG#v}" \
+            -DLCI_STATIC_GCC_RUNTIME=ON \
             -DCMAKE_TOOLCHAIN_FILE=$VCPKG_ROOT/scripts/buildsystems/vcpkg.cmake
 
       - name: Build
         run: cmake --build build/release --parallel
+
+      - name: The binary needs no GCC runtime
+        run: |
+          needed="$(readelf -d build/release/src/lci | grep NEEDED)"
+          echo "$needed"
+          if grep -E 'libstdc\+\+|libgcc_s|tcmalloc' <<<"$needed"; then
+            echo "::error::lci links a library that the release links statically."
+            exit 1
+          fi
 
       # Same gate as suite.yml's Linux leg: the full ctest preset (unit,
       # integration goldens, soak), so a tag cannot ship a binary that only
@@ -97,6 +107,35 @@ jobs:
           cpack -G TGZ
           cpack -G DEB
           cpack -G RPM
+
+      # The binary users get: out of the tarball, not out of the build tree. The bad
+      # line makes the JSON parser throw, so the answer to the request after it shows
+      # that an exception is caught in this linkage.
+      # --exclude makes this process read the input itself: without it, it passes each
+      # line to a shared index server, which drops the bad one without a message here.
+      - name: The packaged binary is stripped, starts and handles an exception
+        run: |
+          unpacked="$(mktemp -d)"
+          tar -xzf build/release/lci-*-Linux.tar.gz -C "$unpacked"
+          bin="$(find "$unpacked" -type f -name lci)"
+          "$bin" --version
+          if readelf -S "$bin" | grep -F '.symtab'; then
+            echo "::error::The packaged binary still has its symbol table."
+            exit 1
+          fi
+          if readelf -d "$bin" | grep -E 'libstdc\+\+|libgcc_s|tcmalloc'; then
+            echo "::error::The packaged binary links a library that the release links statically."
+            exit 1
+          fi
+          project="$(mktemp -d)"
+          cd "$project"
+          git init -q
+          printf '%s\n' '{not json' \
+            '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"release","version":"0"}}}' |
+            timeout 60 "$bin" --exclude "none/**" mcp >stdout 2>stderr
+          cat stderr
+          grep -F 'dropping unparseable input line' stderr
+          grep -F '"serverInfo"' stdout
 
       - name: Upload artifacts
         uses: actions/upload-artifact@v4
@@ -130,21 +169,13 @@ jobs:
         with:
           vcpkgGitCommitId: "f3e10653cc27d62a37a3763cd84b38bca07c6075"
 
-      # x64-windows-static-md links the vcpkg deps (abseil, re2, xxhash, ...)
-      # statically INTO lci.exe while keeping the dynamic CRT (/MD) that the
-      # project and its FetchContent deps already use. Without this the default
-      # x64-windows triplet builds those deps as DLLs that the CPack TGZ does
-      # not bundle, so the shipped binary fails to load on any machine without
-      # them (the libprofiler.so.0 failure's Windows analogue). Keep this in
-      # lockstep with the suite.yml windows leg so the unit gate exercises the same
-      # linkage that ships.
+      # The windows preset holds the linkage that ships (see CMakePresets.json);
+      # suite.yml's windows leg uses it too.
       - name: Configure
         run: |
-          cmake --preset release `
+          cmake --preset windows -B build/release `
             "-DFETCHCONTENT_BASE_DIR=$PWD/.deps-msvc" `
-            -DVCPKG_TARGET_TRIPLET=x64-windows-static-md `
-            "-DLCI_VERSION=$($env:RELEASE_TAG -replace '^v','')" `
-            -DCMAKE_TOOLCHAIN_FILE="$env:VCPKG_ROOT/scripts/buildsystems/vcpkg.cmake"
+            "-DLCI_VERSION=$($env:RELEASE_TAG -replace '^v','')"
 
       - name: Build
         run: cmake --build build/release --parallel --config Release
@@ -181,11 +212,44 @@ jobs:
           & $cpack -G TGZ -C Release
           if ($LASTEXITCODE -ne 0) { throw "cpack failed ($LASTEXITCODE)" }
 
+      # The setup program holds the lci.exe out of the tarball above. NSIS is part
+      # of the windows-2022 image.
+      - name: Setup program
+        run: |
+          $version = $env:RELEASE_TAG -replace '^v',''
+          $tarball = @(Get-ChildItem build/release/lci-*-win64.tar.gz)
+          if ($tarball.Count -ne 1) { throw "expected one win64 tarball, found $($tarball.Count)" }
+          $unpacked = New-Item -ItemType Directory -Force build/setup-input
+          tar -xzf $tarball[0].FullName -C $unpacked.FullName
+          if ($LASTEXITCODE -ne 0) { throw "tar failed ($LASTEXITCODE)" }
+          $exe = Get-ChildItem $unpacked -Recurse -Filter lci.exe | Select-Object -First 1
+          if (-not $exe) { throw "the tarball holds no lci.exe" }
+          $makensis = Join-Path ${env:ProgramFiles(x86)} 'NSIS\makensis.exe'
+          & $makensis /V3 /WX `
+            "/DVERSION=$version" `
+            "/DVERSION_CORE=$($version -replace '-.*$','')" `
+            "/DEXE=$($exe.FullName)" `
+            "/DLICENSE_FILE=$PWD\LICENSE" `
+            "/DUNINSTALL_PS1=$PWD\uninstall.ps1" `
+            "/DUSERPATH_PS1=$PWD\packaging\windows\add-user-path.ps1" `
+            "/DOUTFILE=$PWD\build\release\lci-$version-win64-setup.exe" `
+            packaging\windows\lci.nsi
+          if ($LASTEXITCODE -ne 0) { throw "makensis failed ($LASTEXITCODE)" }
+
+      - name: Install and uninstall
+        timeout-minutes: 10
+        run: |
+          $setup = (Get-ChildItem build/release/lci-*-win64-setup.exe).FullName
+          $exe = (Get-ChildItem build/setup-input -Recurse -Filter lci.exe | Select-Object -First 1).FullName
+          ./scripts/test-windows-installer.ps1 -Setup $setup -Exe $exe
+
       - name: Upload artifacts
         uses: actions/upload-artifact@v4
         with:
           name: lci-windows-amd64
-          path: build/release/lci-*.tar.gz
+          path: |
+            build/release/lci-*.tar.gz
+            build/release/lci-*-win64-setup.exe
           retention-days: 2
 
   # macOS. Native arm64 (macos-latest is Apple Silicon); ships lci-<ver>-Darwin.tar.gz, which install.sh's Darwin
@@ -222,10 +286,17 @@ jobs:
             -G Ninja \
             -DFETCHCONTENT_BASE_DIR=$PWD/.deps-ninja \
             -DLCI_VERSION="${RELEASE_TAG#v}" \
+            -DVCPKG_OVERLAY_TRIPLETS=$PWD/packaging/vcpkg-triplets \
             -DCMAKE_TOOLCHAIN_FILE=$VCPKG_ROOT/scripts/buildsystems/vcpkg.cmake
 
       - name: Build
         run: cmake --build build/release --parallel
+
+      - name: The binary runs on macOS 12
+        run: |
+          minos="$(vtool -show-build build/release/src/lci | awk '/minos/ {print $2}')"
+          echo "minos: $minos"
+          [ "$minos" = "12.0" ]
 
       # efsw 1.4.1 aborted here when a watcher stopped (FSEvents teardown).
       - name: Test (unit suite)

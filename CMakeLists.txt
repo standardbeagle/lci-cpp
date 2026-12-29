@@ -58,6 +58,13 @@ if(NOT DEFINED LCI_VERSION)
     message(STATUS "lci version ${LCI_VERSION} (from git tags; -DLCI_VERSION overrides)")
 endif()
 
+# The oldest macOS a build runs on. Without it the binary takes the build machine's
+# version and refuses to start on anything older. It has to be set before project().
+# -DCMAKE_OSX_DEPLOYMENT_TARGET or MACOSX_DEPLOYMENT_TARGET overrides it.
+if(NOT DEFINED ENV{MACOSX_DEPLOYMENT_TARGET})
+    set(CMAKE_OSX_DEPLOYMENT_TARGET "12.0" CACHE STRING "Minimum macOS version")
+endif()
+
 project(lci
     VERSION ${LCI_VERSION}
     DESCRIPTION "Lightning Code Index - fast semantic code search"
@@ -587,6 +594,12 @@ set(CPACK_COMPONENTS_GROUPING ALL_COMPONENTS_IN_ONE)
 set(CPACK_ARCHIVE_COMPONENT_INSTALL ON)
 set(CPACK_DEB_COMPONENT_INSTALL ON)
 set(CPACK_RPM_COMPONENT_INSTALL ON)
+
+# Packages carry no symbol table. Linux only: MSVC keeps symbols in the PDB, and on
+# macOS a strip after linking touches the code signature.
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    set(CPACK_STRIP_FILES TRUE)
+endif()
 
 set(CPACK_GENERATOR "TGZ")
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")

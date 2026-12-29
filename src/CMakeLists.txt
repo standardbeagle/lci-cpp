@@ -286,6 +286,19 @@ endif()
 # test what runs in production, allocator included).
 set(LCI_TCMALLOC_LIB "${LCI_TCMALLOC_LIB}" PARENT_SCOPE)
 
+# The Linux release links libstdc++ and libgcc into lci, so that it starts on a
+# system whose GCC runtime is older than the build machine's. It does not lower the
+# glibc version the binary needs. OFF elsewhere: some distributions ship the static
+# libstdc++ as a package of its own.
+option(LCI_STATIC_GCC_RUNTIME "Link libstdc++ and libgcc statically into lci" OFF)
+if(LCI_STATIC_GCC_RUNTIME)
+    if(LCI_ENABLE_GPERFTOOLS)
+        # The shared gperftools libraries would bring in a second libstdc++.
+        message(FATAL_ERROR "LCI_STATIC_GCC_RUNTIME and LCI_ENABLE_GPERFTOOLS exclude each other")
+    endif()
+    target_link_options(lci PRIVATE -static-libstdc++ -static-libgcc)
+endif()
+
 target_include_directories(lci PRIVATE
     "${CMAKE_SOURCE_DIR}/include"
     "${CMAKE_BINARY_DIR}/generated"
