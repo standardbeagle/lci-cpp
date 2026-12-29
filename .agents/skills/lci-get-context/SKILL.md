@@ -35,9 +35,12 @@ Entry -> engine -> storage, in call order.
 - `src/core/context_lookup_ai.cpp` — `fill_ai_context`: natural_language_summary, code_smells (long function, cyclomatic, long parameter list, god class, shotgun surgery), then refactoring_suggestions (which name high/critical smells).
 - `src/core/graph_propagator.cpp` (`GraphPropagator`, `include/lci/core/graph_propagator.h:109`) and `src/core/semantic_annotator.cpp` (`SemanticAnnotator`, `include/lci/core/semantic_annotator.h:66`) — label propagation and `@lci:` annotations; seeded in `src/mcp/runtime.cpp:16` `McpRuntime::warmup` for the semantic_annotations tool.
 - `include/lci/idcodec.h` — base-63 alphabet (A-Z a-z 0-9 _), `encode_symbol_id`/`decode_symbol_id` (:150/:155), `encode_composite` (:190). Object IDs in `search` output (`o=XX`) are these.
-- `src/mcp/handlers_context.cpp` — `manifest_to_json` (:63, compact Go keys t/c/v/p/r/s; ref keys f/s/l{s,e}/role/n/x; stats rc/tl/fc/rb), `manifest_from_json` (verbose keys accepted with stderr warning), `validate_manifest` (:183), `hydrated_context_to_json` (:215), `save_manifest_to_file` (:285, temp+rename), `filter_refs_by_role` (:351), `parse_format` (:375), load loop with token budget (:585-640).
+- `src/mcp/handlers_context.cpp` — the `context` tool: `handle_context_save`, `handle_context_load`, `save_manifest_to_file` (temp+rename), `filter_refs_by_role`, `parse_format`.
+- `src/mcp/context_manifest_json.cpp` — the JSON form: `manifest_to_json` (compact Go keys t/c/v/p/r/s; ref keys f/s/l{s,e}/role/n/x; stats rc/tl/fc/rb), `manifest_from_json` (verbose keys accepted with stderr warning), `validate_manifest`, `hydrated_context_to_json`.
+- `src/mcp/context_manifest_loader.cpp` — `hydrate_manifest`: primaries, then expansions, deduplicated, admitted under one token budget.
 - `include/lci/context_manifest.h` — `ContextRef`, `ContextManifest`, `HydratedRef` (source, signature, purity), `HydrationStats` (tokens_approx, truncated), `FormatType`.
-- `src/mcp/context_manifest_expander.cpp` / `include/lci/mcp/context_manifest_expander.h` — `parse_expansion_directive` (:20, `type[:depth]`), `ExpansionEngine::hydrate_reference` (:197, tokens = bytes/4), `apply_expansions` (:241; directives callers, callees, implementations, interface, siblings, tests, doc, signature), `expand_callers` (:339), `expand_callees` (:373).
+- `src/mcp/context_manifest_expander.cpp` / `include/lci/mcp/context_manifest_expander.h` — `parse_expansion_directive` (`type[:depth]`), `ExpansionEngine::hydrate_reference` (tokens = bytes/4).
+- `src/mcp/context_manifest_expansions.cpp` — `apply_expansions` (directives callers, callees, references, dependencies, implementations, interface, siblings, tests, doc, signature, side_effects) and one `expand_*` each.
 - `src/mcp/response.cpp` — `dump_json_lossy` (U+FFFD on bad UTF-8, found by fuzz_get_context), `make_json_response`, `make_error_response`, `make_unavailable_response`.
 - `src/mcp/formatter_compact.cpp` / `include/lci/mcp/formatter_compact.h` — `CompactFormatter::format_context_response` (:70) renders `LCF/1.0` `c=N` then `path:line` / `o= t= n= e= s= d=` lines. See traps: no production caller.
 - Tests: `tests/mcp_handlers_core_test.cpp` (GetContext* on HandlersFixture :885-2006, `ParseContextSections`, `DirectRelationshipsFixture` :2182, `VariableContextFixture` :2465, `StructureContextFixture` :2591, `SemanticContextFixture` :2774, `AiContextFixture` :3069, `GetContextPurityTest` :464); `tests/mcp_handlers_context_test.cpp` (ContextManifestJson, ValidateManifest, ParseExpansionDirective, HydratedContextJson, ContextHandlerFixture :265-576); `tests/integration/real_project_context_test.cpp` (RealProjectGetContextTest, RealProjectContextManifestTest; skip without corpora); `tests/benchmarks/real_project_advanced_benchmarks.cpp:97` (get_context latency).
@@ -52,7 +55,7 @@ No `.lci.kdl` key or env var is read by get_context, the engine, or the manifest
 - `mode` presets (`apply_context_lookup_mode`): full -> max_depth 5 + include_ai_text; quick -> depth 2, no ai, sections relationships+structure; relationships / semantic (semantic+ai) / usage / variables. Unknown mode or section name is an error.
 - `max_depth` (default 1, clamped [1,10]) is the callee depth of `call_tree`.
 - `confidence_threshold` default 0.3; `include_ai_text` default true.
-- `context.max_tokens` (0 = unlimited; `handlers_context.cpp:585`), `format` full|signatures|outline, `filter`/`exclude` by role.
+- `context.max_tokens` (0 = unlimited; `context_manifest_loader.cpp`), `format` full|signatures|outline, `filter`/`exclude` by role.
 - Engine defaults `include/lci/core/context_lookup.h`: `include_ai_text_{true}`, `confidence_threshold_{0.3}`.
 - `SearchConfig.default_context_lines` is shown by `config show` only; no request reads it.
 
@@ -76,7 +79,7 @@ Handler contracts:
 - `docs/reviews/2026-09-03-review.md:206`: nine advertised get_context params have no reader; `append=true` swallows load errors (partly fixed: `AppendToCorruptManifestErrorsAndLeavesFile`); token budget checked only on the next iteration.
 
 Manifest contracts:
-- Compact Go keys are the contract; verbose keys load with a one-line stderr warning (`handlers_context.cpp:22`). `l` is `{s,e}` on the wire while the tool schema advertises `{start,end}` (`:748-760`) and `note` while the wire key is `n` (`:87`).
+- Compact Go keys are the contract; verbose keys load with a one-line stderr warning (`context_manifest_json.cpp`). `l` is `{s,e}` on the wire while the tool schema advertises `{start,end}` (`:748-760`) and `note` while the wire key is `n` (`:87`).
 - Token accounting is bytes/4 (`context_manifest_expander.cpp:235,282`); `tokens_approx` is an estimate, not a tokenizer count.
 - `format` is parsed (`:375`) but `extract_symbol_source` ignores it (`context_manifest_expander.cpp:122`, parameter commented out): `signatures` and `outline` return the full body (probed live).
 - Save/load paths must stay inside the project root (`SaveRejectsPathEscapingProjectRoot`).
