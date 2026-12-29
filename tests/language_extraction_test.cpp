@@ -2124,6 +2124,41 @@ TEST(LanguageExtractionTest, CppFunctionNextToAnErrorThatStaysIsKept) {
     EXPECT_EQ(count_named(r, "boot"), 1);
 }
 
+// After serilog's ILogger. The text of line 10 alone reads as a constructor
+// named Write; an error in another place must not bring that back. The misreading
+// depends on the length of the names.
+TEST(LanguageExtractionTest, CSharpMisreadNamesStayOutBesideAnotherError) {
+    constexpr std::string_view src =
+        "public interface ILogger\n"
+        "{\n"
+        "    void Write<T>(LogEventLevel level, string messageTemplate, T propertyValue)\n"
+        "    {\n"
+        "    }\n"
+        "    void Verbose(string messageTemplate)\n"
+        "    ;\n"
+        "    void Error<T>(string messageTemplate, T propertyValue)\n"
+        "#if FEATURE_DEFAULT_INTERFACE\n"
+        "        => Write(LogEventLevel.Error, messageTemplate, propertyValue)\n"
+        "#endif\n"
+        "    ;\n"
+        "    void Flush();\n"
+        "}\n"
+        "class Other {\n"
+        "    void N() { int x = = 1; }\n"
+        "}\n";
+    auto r = extract(Language::CSharp, ".cs", src, "ILogger.cs");
+    std::vector<std::string> named;
+    for (const Symbol& symbol : r.symbols) {
+        if (symbol.type == SymbolType::Method ||
+            symbol.type == SymbolType::Constructor ||
+            symbol.type == SymbolType::Function) {
+            named.push_back(symbol.name + ":" + std::to_string(symbol.line));
+        }
+    }
+    EXPECT_EQ(named, (std::vector<std::string>{"Write:3", "Verbose:6",
+                                               "Error:8", "Flush:13", "N:16"}));
+}
+
 TEST(LanguageExtractionTest, CSharpAttributeUnderIfDoesNotMoveTheClass) {
     constexpr std::string_view src =
         "namespace N\n"                         // 1
