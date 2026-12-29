@@ -20,10 +20,6 @@
 //             TypeAnnotation=7, Implements=8, Extends=9, Usage=10), so
 //             static_cast<int>(ref.type) IS the Go ordinal already — no
 //             remapping table needed, just stringify the underlying value.
-//   trap 9  — imported_modules (this section) hardcodes import_style=
-//             "direct", vs the structure section's imports which hardcode
-//             "default" (context_lookup_structure.cpp) — an intentional Go
-//             inconsistency, preserved rather than unified.
 //   dispatch-gate bug (same shape as trap 6c in S4/S5) — getChildObjects
 //             (context_lookup_relationships.go:465) gates methods/fields on
 //             SymbolType::Class ONLY, excluding Struct: Go structs never
@@ -560,9 +556,8 @@ std::vector<ObjectReference> get_used_types(const Snapshot& snap,
 }
 
 // -- getImportedModules (context_lookup_relationships.go:1115) -------------
-// trap 9: import_style hardcoded "direct" (vs the structure section's
-// "default"). File-wide scan: every enhanced symbol in the file is checked
-// for Import-type outgoing refs, dedup'd by module path.
+// File-wide scan: every enhanced symbol in the file is checked for
+// Import-type outgoing refs, dedup'd by module path.
 std::vector<ModuleReference> get_imported_modules(const Snapshot& snap,
                                                    const CodeObjectID& oid) {
     std::vector<ModuleReference> modules;
@@ -575,7 +570,6 @@ std::vector<ModuleReference> get_imported_modules(const Snapshot& snap,
 
             ModuleReference mod;
             mod.module_path = ref.referenced_name;
-            mod.import_style = "direct";  // trap 9
             modules.push_back(std::move(mod));
         }
     }

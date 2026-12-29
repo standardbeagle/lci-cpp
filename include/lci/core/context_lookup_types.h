@@ -87,14 +87,8 @@ struct ObjectReference {
 
 struct ModuleReference {
     std::string module_path;
-    std::string import_style;  // "direct", "aliased", "wildcard"
-    std::vector<std::string> used_items;
 
-    nlohmann::json to_json() const {
-        return {{"module_path", module_path},
-                {"import_style", import_style},
-                {"used_items", used_items}};
-    }
+    nlohmann::json to_json() const { return {{"module_path", module_path}}; }
 };
 
 struct VariableInfo {
@@ -216,18 +210,11 @@ struct TestCoverageInfo {
     }
 };
 
+// A module the object's file imports (from the file's Import references).
 struct ImportInfo {
     std::string module_path;
-    std::string import_name;
-    std::string import_style;
-    bool is_used{};
 
-    nlohmann::json to_json() const {
-        return {{"module_path", module_path},
-                {"import_name", import_name},
-                {"import_style", import_style},
-                {"is_used", is_used}};
-    }
+    nlohmann::json to_json() const { return {{"module_path", module_path}}; }
 };
 
 struct ExportInfo {
@@ -244,15 +231,24 @@ struct ExportInfo {
     }
 };
 
+// An interface the class names in an implements clause. When the interface
+// resolves to an indexed symbol, `methods` lists its members and
+// `missing_methods` those the class does not define by name;
+// is_fully_implemented is emitted only then (an unresolved interface has
+// no member list to check against).
 struct InterfaceInfo {
     CodeObjectID interface_id;
+    bool resolved{};
     std::vector<std::string> methods;
-    bool is_fully_implemented{};
+    std::vector<std::string> missing_methods;
 
     nlohmann::json to_json() const {
-        return {{"interface_id", interface_id.to_json()},
-                {"methods", methods},
-                {"is_fully_implemented", is_fully_implemented}};
+        nlohmann::json out = {{"interface_id", interface_id.to_json()},
+                              {"resolved", resolved},
+                              {"methods", methods},
+                              {"missing_methods", missing_methods}};
+        if (resolved) out["is_fully_implemented"] = missing_methods.empty();
+        return out;
     }
 };
 
@@ -372,15 +368,13 @@ struct VariableContext {
     std::vector<VariableInfo> class_variables;
     std::vector<VariableInfo> local_variables;
     std::vector<VariableInfo> parameters;
-    std::vector<VariableInfo> return_values;
 
     nlohmann::json to_json() const {
         return {{"global_variables", ctx_json_array(global_variables)},
                 {"used_globals", ctx_json_array(used_globals)},
                 {"class_variables", ctx_json_array(class_variables)},
                 {"local_variables", ctx_json_array(local_variables)},
-                {"parameters", ctx_json_array(parameters)},
-                {"return_values", ctx_json_array(return_values)}};
+                {"parameters", ctx_json_array(parameters)}};
     }
 };
 

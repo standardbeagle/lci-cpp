@@ -2545,7 +2545,6 @@ TEST_F(DirectRelationshipsJsFixture, ImportedModulesEmptyOrphanedImportRef) {
 // comments below for the traps each assertion pins:
 //   trap 4  — class/global var type = real-type field (type_info); local/param
 //             type = symbol-KIND string.
-//   trap 5  — return_values is ALWAYS [] (never populated).
 //   trap 6d — parameter detection is Go's self-referential scope heuristic
 //             (bug-for-bug); on this index it yields no params.
 //   folder-scope trap — every symbol's scope chain carries a `folder` scope
@@ -2620,7 +2619,6 @@ TEST_F(VariableContextFixture, StructLeavesClassVariablesEmptyForGoParity) {
     // A struct is neither a function nor a global holder.
     EXPECT_TRUE(ctx.variable_context.local_variables.empty());
     EXPECT_TRUE(ctx.variable_context.parameters.empty());
-    EXPECT_TRUE(ctx.variable_context.return_values.empty());
     EXPECT_TRUE(ctx.variable_context.global_variables.empty());
 }
 
@@ -2646,8 +2644,6 @@ TEST_F(VariableContextFixture, FunctionPopulatesLocalsAndPinsParamsReturns) {
     // trap 6d: the self-referential parameter heuristic finds no params on this
     // index (the Go extractor emits no parameter symbols). Pin empty.
     EXPECT_TRUE(ctx.variable_context.parameters.empty());
-    // trap 5: return_values is ALWAYS []. Pin empty.
-    EXPECT_TRUE(ctx.variable_context.return_values.empty());
     // folder-scope trap: package var/const never qualify as global.
     EXPECT_TRUE(ctx.variable_context.global_variables.empty());
     EXPECT_TRUE(ctx.variable_context.used_globals.empty());
@@ -2662,12 +2658,8 @@ TEST_F(VariableContextFixture, FunctionPopulatesLocalsAndPinsParamsReturns) {
 // comments for the traps each assertion pins:
 //   trap 1  — imports sorted deterministically by module_path (Go's getImports
 //             keys an unordered map by module_path).
-//   trap 5  — InterfaceInfo stays a stub (methods=[], is_fully_implemented=
-//             true); ImportInfo.import_name is never set.
-//   trap 6c — interface_implementations/inheritance_chain gate on
-//             SymbolType::Class only, excluding Struct (bug-for-bug parity
-//             with Go's own dispatch gate).
-//   trap 9  — imports (this section) hardcode import_style="default".
+//   imports carry only module_path (see ImportsCarryOnlyModulePath);
+//   interfaces/inheritance are covered by StructureInterfaceTest.
 
 class StructureContextFixture : public ::testing::Test {
   protected:
@@ -2811,38 +2803,77 @@ TEST_F(StructureContextFixture, CompositionPatternSimpleFallback) {
     EXPECT_EQ(ctx.structure_context.composition_pattern, "simple");
 }
 
-// trap 6c: interface_implementations/inheritance_chain gate on Class only.
-// The Go extractor never emits SymbolType::Class for Go source (Go has no
-// classes) and no C++ extractor path currently produces
-// ReferenceType::Inheritance refs at all, so both buckets are empty for
-// every objectID on this corpus — that emptiness is pinned here as the
-// faithfully-ported (if currently unobservable beyond emptiness) behavior.
-// The Struct gate exclusion itself is documented as a TODO at the call site
-// (context_lookup_structure.cpp) rather than silently "fixed".
-TEST_F(StructureContextFixture, StructExcludedFromInterfaceAndInheritanceGates) {
-    ContextLookupEngine engine(*indexer_);
-    bool ok = false;
-    auto ctx = engine.get_context(object_id_for("Widget"), ok);
-    ASSERT_TRUE(ok);
-    EXPECT_TRUE(ctx.structure_context.interface_implementations.empty());
-    EXPECT_TRUE(ctx.structure_context.inheritance_chain.empty());
-}
-
-// trap 5 / trap 9: ImportInfo.import_name is never set; import_style is
-// hardcoded "default" for this section. No Import-type outgoing ref is
-// produced anywhere for Go source in this extractor, so imports is empty on
-// this corpus — pinned rather than fabricated (Karpathy rule 1: no dummy
-// data). Sorting (trap 1) is exercised at the unit level by construction: see
-// get_imports' std::stable_sort by module_path in context_lookup_structure.cpp.
-TEST_F(StructureContextFixture, ImportsEmptyOnGoCorpusNoStubData) {
+// Imports carry only the module path: the old import_name / import_style /
+// is_used fields were constants.
+TEST_F(StructureContextFixture, ImportsCarryOnlyModulePath) {
     ContextLookupEngine engine(*indexer_);
     bool ok = false;
     auto ctx = engine.get_context(object_id_for("Widget"), ok);
     ASSERT_TRUE(ok);
     for (const auto& imp : ctx.structure_context.imports) {
-        EXPECT_TRUE(imp.import_name.empty());
-        EXPECT_EQ(imp.import_style, "default");
+        auto j = imp.to_json();
+        EXPECT_EQ(j.size(), 1u) << j.dump();
+        EXPECT_TRUE(j.contains("module_path")) << j.dump();
     }
+}
+
+// interface_implementations follows the implements clause to the indexed
+// interface, lists its members and the ones the class does not define;
+// inheritance_chain follows the extends clause.
+TEST(StructureInterfaceTest, ImplementsClauseResolvesMembersAndMissing) {
+    auto dir = lci::test::unique_temp_dir("lci_iface_ctx_");
+    std::filesystem::create_directories(dir);
+    // PHP: it emits Implements/Extends refs AND indexes interface method
+    // declarations (TS indexes no interface members; Java emits no
+    // type-relationship refs).
+    std::ofstream(dir / "shapes.php") << R"(<?php
+interface Shape {
+    public function area(): int;
+    public function perimeter(): int;
+}
+
+class Base {
+    public function id(): int { return 1; }
+}
+
+class Square extends Base implements Shape {
+    public function area(): int { return 4; }
+}
+)";
+    Config config;
+    config.project.root = dir.string();
+    MasterIndex indexer(config);
+    indexer.index_directory(dir.string());
+
+    auto snap = indexer.ref_tracker().pin();
+    auto syms = snap->find_symbols_by_name("Square");
+    ASSERT_FALSE(syms.empty());
+    CodeObjectID oid;
+    oid.file_id = syms.front()->symbol.file_id;
+    oid.symbol_id = encode_symbol_id(syms.front()->id);
+    oid.name = "Square";
+    oid.type = syms.front()->symbol.type;
+    ContextLookupEngine engine(indexer);
+    bool ok = false;
+    auto ctx = engine.get_context(oid, ok);
+    ASSERT_TRUE(ok);
+
+    const auto& ifaces = ctx.structure_context.interface_implementations;
+    ASSERT_EQ(ifaces.size(), 1u);
+    EXPECT_EQ(ifaces[0].interface_id.name, "Shape");
+    ASSERT_TRUE(ifaces[0].resolved);
+    EXPECT_EQ(ifaces[0].methods,
+              (std::vector<std::string>{"area", "perimeter"}));
+    EXPECT_EQ(ifaces[0].missing_methods,
+              (std::vector<std::string>{"perimeter"}));
+    EXPECT_FALSE(ifaces[0].to_json()["is_fully_implemented"].get<bool>());
+
+    const auto& chain = ctx.structure_context.inheritance_chain;
+    ASSERT_EQ(chain.size(), 1u);
+    EXPECT_EQ(chain[0].object_id.name, "Base");
+
+    std::error_code ec;
+    std::filesystem::remove_all(dir, ec);
 }
 
 // =============================================================================
