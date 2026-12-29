@@ -257,6 +257,8 @@ class UnifiedExtractor {
     /// Python `name = value` at module or class-body level -> Variable.
     /// Function-local assignments are deliberately not indexed.
     void extract_python_assignment(TSNode node);
+    /// Adds the Cython functions that the Python grammar has no node for.
+    void recover_cython_callables();
     /// Ruby `CONST = value` -> Constant.
     void extract_ruby_constant(TSNode node);
     /// Ruby `attr_accessor :a, :b` -> one Method symbol per symbol argument.
