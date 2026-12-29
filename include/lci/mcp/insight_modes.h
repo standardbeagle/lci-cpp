@@ -8,7 +8,9 @@
 //   insight_modes.cpp     overview, unified, statistics, structure, the git
 //                         modes, and the engine-backed detailed analyses
 //                         (modules, layers, features, terms)
-//   insight_detailed.cpp  the detailed analyses with their own corpus walk
+//   insight_detailed.cpp  clones, annotate, deadcode, errors, resources
+//   insight_impact.cpp    impact
+//   insight_security.cpp  security
 
 #include <string>
 #include <vector>
@@ -77,13 +79,17 @@ ToolResult build_engine_detailed_report(const InsightContext& ctx,
 
 // -- insight_detailed.cpp -----------------------------------------------------
 ToolResult build_clones_report(const InsightContext& ctx);
-ToolResult build_impact_report(const InsightContext& ctx);
-ToolResult build_security_report(const InsightContext& ctx);
 ToolResult build_annotate_report(const InsightContext& ctx);
 ToolResult build_deadcode_report(const InsightContext& ctx);
 /// analysis = errors | resources.
 ToolResult build_error_report(const InsightContext& ctx,
                               const std::string& detailed_mode);
+
+// -- insight_impact.cpp -------------------------------------------------------
+ToolResult build_impact_report(const InsightContext& ctx);
+
+// -- insight_security.cpp -----------------------------------------------------
+ToolResult build_security_report(const InsightContext& ctx);
 
 }  // namespace insight
 }  // namespace mcp

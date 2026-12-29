@@ -114,6 +114,8 @@ add_library(lci_lib STATIC
     mcp/insight_sections.cpp
     mcp/insight_modes.cpp
     mcp/insight_detailed.cpp
+    mcp/insight_impact.cpp
+    mcp/insight_security.cpp
     mcp/insight_dynamic.cpp
     mcp/insight_model.cpp
     mcp/handlers_explore.cpp
