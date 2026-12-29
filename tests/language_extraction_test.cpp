@@ -2182,6 +2182,50 @@ TEST(LanguageExtractionTest, CppFunctionThatStartsElsewhereIsListedOnce) {
     EXPECT_EQ(count_named(r, "boot"), 1);
 }
 
+TEST(LanguageExtractionTest, CSharpIfAfterAByteOrderMark) {
+    constexpr std::string_view src =
+        "\xEF\xBB\xBF"
+        "#if !NETSTANDARD1_0\n"
+        "public class Map\n"
+        "{\n"
+        "    public void Find(\n"
+        "#if SPAN\n"
+        "        ReadOnlySpan<char> name\n"
+        "#else\n"
+        "        string name\n"
+        "#endif\n"
+        "    ) { }\n"
+        "}\n"
+        "#endif\n";
+    auto r = extract(Language::CSharp, ".cs", src, "Map.cs");
+    const Symbol* find = find_symbol(r, "Find");
+    ASSERT_NE(find, nullptr);
+    EXPECT_EQ(find->line, 4);
+}
+
+// `#elem` in a macro is no `#else`.
+TEST(LanguageExtractionTest, CppMacroLinesAreNoDirectives) {
+    constexpr std::string_view src =
+        "#ifndef HEADER_H\n"
+        "#define HEADER_H\n"
+        "#define STR_ELEM(elem) \\\n"
+        "    #elem\n"
+        "#define STR_ELSE(else) \\\n"
+        "    #else\n"
+        "void foo(\n"
+        "#ifdef A\n"
+        "    int x\n"
+        "#else\n"
+        "    long x\n"
+        "#endif\n"
+        ") {}\n"
+        "#endif\n";
+    auto r = extract(Language::Cpp, ".h", src, "header.h");
+    const Symbol* foo = find_symbol(r, "foo");
+    ASSERT_NE(foo, nullptr);
+    EXPECT_EQ(foo->line, 7);
+}
+
 TEST(LanguageExtractionTest, CSharpAttributeUnderIfDoesNotMoveTheClass) {
     constexpr std::string_view src =
         "namespace N\n"                         // 1
