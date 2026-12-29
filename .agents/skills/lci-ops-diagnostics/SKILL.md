@@ -87,6 +87,7 @@ There is no `.lci.kdl` key for update channel, telemetry, or profiling; those ar
 - Fuzz builds must be uniformly ASan-instrumented; a partial build aborts in abseil `AddrIsInMem`. `tests/fuzz/README.md:3-8`.
 - Worktree removal leaves `*-build` Makefiles in the shared dep cache pointing at the dead path; repair with `cmake --preset release` in the primary checkout. `.claude/rules/worktree-isolation-and-goldens.md` rule 6.
 - The Linux gate cannot see MSVC errors; Windows CI runs the full `lci_tests` binary, so tests touching env/time go through `tests/helpers/portable_env.h`. `.claude/rules/test-iteration-discipline.md` rule 8.
+- Windows setup program: `packaging/windows/lci.nsi`; its uninstaller runs `uninstall.ps1`. `release-build.yml` builds it and `scripts/test-windows-installer.ps1` installs and removes it there. NSIS cuts strings at 1024 characters, so the user `PATH` is edited by PowerShell only (`packaging/windows/add-user-path.ps1`).
 - `RealProjectSearchLatencyTest.FastapiSearchUnder5ms` asserts absolute wall-clock inside the gate and fails under host load. `.claude/rules/test-iteration-discipline.md` rule 6.
 - WSL2 hardware PMU counting works on this host (folklore says otherwise); PEBS/perf-mem are bare-metal only. `docs/performance/profiling-wsl2.md`.
 - Findings from the 2026-09-08 mapping (fixed or filed): see `docs/reviews/2026-09-08-skill-mapping-findings.md`.

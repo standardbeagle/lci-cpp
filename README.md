@@ -10,10 +10,11 @@ Versions come from `v*` git tags, and [Releases](https://github.com/standardbeag
 ## Quick start
 
 > **Platform availability:** prebuilt releases ship for **Linux x86_64**
-> (`.tar.gz`, `.deb`, `.rpm`), **Windows x86_64** (`.tar.gz`), and **macOS
-> arm64 / Apple Silicon** (`.tar.gz`). Intel (x86_64) macs are not yet served by
-> a prebuilt binary — build from source on those. The installers fail fast with
-> a clear message on any unsupported platform/arch.
+> (`.tar.gz`, `.deb`, `.rpm`), **Windows x86_64** (`.tar.gz`, and from the next
+> release a `-setup.exe`), and **macOS arm64 / Apple Silicon** (`.tar.gz`). Intel
+> (x86_64) macs are not yet served by a prebuilt binary — build from source on
+> those. The installers fail fast with a clear message on any unsupported
+> platform/arch.
 
 ### One-line install (recommended)
 
@@ -40,6 +41,26 @@ lci update --version <version>   # install a specific release
 ```
 
 `lci update` works regardless of how lci was installed.
+
+### Windows setup program and uninstall
+
+`lci-<version>-win64-setup.exe` on the releases page installs for your user
+only, to `%LOCALAPPDATA%\Programs\lci` (where `install.ps1` installs too), so it
+asks for no administrator rights. It adds that directory to your user `PATH`,
+makes Start Menu entries and lists lci in Settings > Apps, where you also remove
+it. `/S` installs or uninstalls without a window.
+
+To remove an install made by `install.ps1`:
+
+```powershell
+irm https://raw.githubusercontent.com/standardbeagle/lci-cpp/main/uninstall.ps1 | iex
+```
+
+It stops the lci processes of that install and removes `lci.exe`, the directory
+and its `PATH` entry (both only if nothing else is in the directory), and the
+weekly update task and slop-mcp registration if they run that `lci.exe`. Your
+settings and `.lci.kdl` files stay. If you installed with `LCI_PREFIX`, set it
+again.
 
 ### From a release artifact
 
