@@ -252,6 +252,8 @@ class UnifiedExtractor {
     void extract_function_definition_method(TSNode node);
     void extract_rust_method(TSNode node);
     void extract_arrow_function_dual(TSNode func_node, TSNode decl_node);
+    /// `{ close: () => {} }` -> Method.
+    void extract_object_function(TSNode func_node, TSNode pair);
     // Counts declared parameter names of a function/method node (the
     // Symbol::parameter_count writer). 0 when no parameter list resolves.
     uint8_t count_parameter_names(TSNode node);
@@ -271,9 +273,14 @@ class UnifiedExtractor {
     /// `a.b` and `a[0]` in it use `a` and are left out.
     void pattern_names(TSNode pattern, int depth,
                        std::vector<TSNode>& names);
-    /// Python `name = value` at module or class-body level -> Variable.
+    /// Python `name = value` at module or class-body level -> Variable, and
+    /// the first `self.name = value` in the methods of a class -> Field.
     /// Function-local assignments are deliberately not indexed.
     void extract_python_assignment(TSNode node);
+    /// Adds what an assignment to `target` declares on `self`.
+    void extract_python_self_attributes(TSNode target);
+    /// The names that the body of a class declares, its functions included.
+    absl::flat_hash_set<std::string_view> python_class_members(TSNode node);
     /// Adds the Cython functions that the Python grammar has no node for.
     void recover_cython_callables();
     /// Ruby `CONST = value` -> Constant.
@@ -331,6 +338,10 @@ class UnifiedExtractor {
     void extract_go_import(TSNode node);
 
     bool is_arrow_function_declarator(TSNode node);
+    /// What gives a function literal its name, and that name: the declarator
+    /// of `const f = () => 1`, the pair of `{ f: () => 1 }`. Null nodes when
+    /// nothing does.
+    std::pair<TSNode, TSNode> naming_of_function_literal(TSNode func_node);
 
     // --- Declaration metadata extraction ---
     void process_declaration_node(TSNode node, std::string_view node_type);
@@ -468,6 +479,9 @@ class UnifiedExtractor {
 
     // Context tracking during traversal
     std::vector<ScopeStackEntry> scope_stack_;
+    /// For each Python class around the node, the members found so far: a
+    /// later `self.name = ...` sets one of them and declares nothing.
+    std::vector<absl::flat_hash_set<std::string_view>> python_members_;
     uint64_t ref_id_{1};
     int current_level_{};
     bool in_import_context_{};

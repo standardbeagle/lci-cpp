@@ -14,6 +14,32 @@
 
 namespace lci::parser {
 
+bool is_object_literal_function(TSNode func_node) {
+    const TSNode parent = ts_node_parent(func_node);
+    if (ts_node_is_null(parent)) return false;
+    const std::string_view type = ts_node_type(parent);
+    return type == "object" || type == "pair";
+}
+
+std::pair<TSNode, TSNode> UnifiedExtractor::naming_of_function_literal(
+    TSNode func_node) {
+    const TSNode parent = ts_node_parent(func_node);
+    if (ts_node_is_null(parent)) return {};
+    const std::string_view type = get_node_type(parent);
+    if (type == "variable_declarator") return {parent, field(parent, "name")};
+    if (type != "pair") return {};
+    TSNode key = field(parent, "key");
+    if (ts_node_is_null(key)) return {};
+    // `'on-key': ...` is named on-key.
+    if (get_node_type(key) == "string") {
+        key = first_named_child_typed(key, "string_fragment");
+        if (ts_node_is_null(key)) return {};
+    } else if (get_node_type(key) != "property_identifier") {
+        return {};  // computed, or a number
+    }
+    return {parent, key};
+}
+
 bool UnifiedExtractor::is_arrow_function_declarator(TSNode node) {
     TSNode value = ts_node_child_by_field_name(
         node, "value", static_cast<uint32_t>(std::strlen("value")));
@@ -37,6 +63,17 @@ void UnifiedExtractor::extract_arrow_function_dual(TSNode func_node,
         count_parameter_names(func_node);
     // The name is a variable as well.
     add_symbol(name, SymbolType::Variable, start, end);
+}
+
+void UnifiedExtractor::extract_object_function(TSNode func_node, TSNode pair) {
+    const TSNode name_node = naming_of_function_literal(func_node).second;
+    Symbol* sym = add_declaration(pair, name_node, SymbolType::Method,
+                                  BlockType::Method);
+    if (sym == nullptr) return;
+    describe_callable(*sym, func_node);
+    sym->in_object_literal = true;
+    note_declaration(pair, std::string(node_text(field(pair, "key"))) + ": " +
+                               extract_signature(func_node));
 }
 
 void UnifiedExtractor::extract_constructor(TSNode node) {
@@ -80,8 +117,11 @@ void UnifiedExtractor::process_js_reference(TSNode node,
         node_type == "function_expression" || node_type == "arrow_function" ||
         node_type == "generator_function_declaration") {
         local_var_types_.clear();
+        // `this` in `{ open() {} }` is the object, not the class around it.
         std::string cls = enclosing_class_name();
-        if (!cls.empty()) local_var_types_["this"] = cls;
+        if (!cls.empty() && (node_type == "arrow_function" ||
+                             !is_object_literal_function(node)))
+            local_var_types_["this"] = cls;
         TSNode params = ts_node_child_by_field_name(
             node, "parameters", static_cast<uint32_t>(10));
         if (!ts_node_is_null(params)) {
