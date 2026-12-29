@@ -92,31 +92,70 @@ def lines_of(text: str) -> list[str]:
     return [line.rstrip() for line in text.strip("\n").splitlines()]
 
 
+HEADING = re.compile(r"(Positionals|Options|Subcommands):", re.I)
+USAGE = re.compile(r"(Usage: )?([a-z-]+ )*\[OPTIONS\].*")
+COLUMN = 30  # where the meaning of an entry starts
+
+
+def read_help(text: str) -> tuple[str, dict[str, list[list[str]]], str]:
+    """What a help text says, whatever the version of CLI11 that laid it out: description, entries by heading, footer."""
+    about, footer, sections, entries = [], [], {}, None
+    for line in text.splitlines():
+        if heading := HEADING.fullmatch(line):
+            entries = sections.setdefault(heading[1].capitalize(), [])
+        elif not line.strip() or USAGE.fullmatch(line):
+            continue
+        elif not line.startswith(" "):
+            (about if entries is None else footer).append(line)
+        elif entries is None:
+            raise ValueError(f"no heading before {line!r}")
+        elif not line[:COLUMN].strip():
+            entries[-1][1] = f"{entries[-1][1]} {line.strip()}".strip()
+        else:
+            # A name that is too long has its meaning on the next line.
+            alone = line[COLUMN - 1:COLUMN] != " " or line.endswith(" ")
+            name, meaning = (line, "") if alone else (line[:COLUMN], line[COLUMN:])
+            entries.append([re.sub(r",\s+", ",", " ".join(name.split())), meaning])
+    return " ".join(about), sections, " ".join(footer)
+
+
+def table(heading: str, rows: list[tuple[str, ...]]) -> list[str]:
+    cells = [" | ".join(" ".join(cell.split()).replace("|", "\\|") for cell in row) for row in rows]
+    return ["", f"| {heading} |", "|" + "---|" * len(rows[0]), *(f"| {row} |" for row in cells)] if rows else []
+
+
 def commands(program: Program, path: tuple = ()):
-    """Every command with its help, in the order of the program."""
-    help_text = program.command(*path, "--help")
-    yield path, help_text
-    _, _, listed = help_text.partition("\nSubcommands:\n")
-    for name in re.findall(r"^  ([a-z][a-z-]*)", listed, re.M):
-        yield from commands(program, (*path, name))
+    """Every command with what its help says, in the order of the program."""
+    about, sections, footer = read_help(program.command(*path, "--help"))
+    yield path, about, sections, footer
+    for names, _ in sections.get("Subcommands", []):
+        yield from commands(program, (*path, names.split(",")[0]))
 
 
 def reference(program: Program) -> str:
     out = ["# Reference", "",
            "Every command and every MCP tool with its options, as the program itself states them. Written by",
            "`scripts/docs_check.py --lci <lci> --update`; don't edit it. What to use when is in",
-           "[I want to ...](I-WANT-TO.md), what the MCP tools answer in [TOOLS.md](TOOLS.md).", "", "## Commands"]
-    for path, text in commands(program):
-        out += ["", f"### {' '.join(('lci', *path))}", "", "```text", *lines_of(text), "```"]
+           "[I want to ...](I-WANT-TO.md), what the MCP tools answer in [TOOLS.md](TOOLS.md).", "", "## Commands", "",
+           "Every command also takes the options of `lci`; they stand only there."]
+    shared = []
+    for path, about, sections, footer in commands(program):
+        if path:
+            # Some versions of CLI11 repeat them for each command, others don't.
+            sections["Options"] = [entry for entry in sections["Options"] if entry not in shared]
+        else:
+            shared = sections["Options"]
+        out += ["", f"### {' '.join(('lci', *path))}", "", about]
+        for heading, entries in sections.items():
+            out += table(f"{heading} | Meaning", [(f"`{name}`", meaning) for name, meaning in entries])
+        out += ["", footer] if footer else []
     out += ["", "## MCP tools"]
     for tool in program.rpc("tools/list", {})["tools"]:
         schema = tool["inputSchema"]
         out += ["", f"### {tool['name']}", "", tool["description"]]
-        rows = [f"| `{name}`{' (required)' if name in schema.get('required', []) else ''} | {p['type']} | "
-                + " ".join(p.get("description", "").split()).replace("|", "\\|") + " |"
-                for name, p in schema.get("properties", {}).items()]
-        if rows:
-            out += ["", "| Parameter | Type | Meaning |", "|---|---|---|", *rows]
+        out += table("Parameter | Type | Meaning", [
+            (f"`{name}`{' (required)' if name in schema.get('required', []) else ''}", p["type"], p.get("description", ""))
+            for name, p in schema.get("properties", {}).items()])
     return "\n".join(out) + "\n"
 
 

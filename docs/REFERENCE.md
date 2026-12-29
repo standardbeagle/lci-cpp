@@ -6,602 +6,491 @@ Every command and every MCP tool with its options, as the program itself states 
 
 ## Commands
 
+Every command also takes the options of `lci`; they stand only there.
+
 ### lci
 
-```text
 Lightning fast code indexing for AI assistants
-Usage: [OPTIONS] [SUBCOMMAND]
 
-Options:
-  -h,--help                   Print this help message and exit
-  -V,--version                Display program version information and exit
-  -c,--config TEXT [.lci.kdl]
-                              Config file path
-  -d,--daemon                 Run as daemon
-  --include TEXT ...          Include files matching glob patterns
-  --exclude TEXT ...          Exclude files matching glob patterns
-  -r,--root TEXT              Project root directory to index (overrides config)
+| Options | Meaning |
+|---|---|
+| `-h,--help` | Print this help message and exit |
+| `-V,--version` | Display program version information and exit |
+| `-c,--config TEXT [.lci.kdl]` | Config file path |
+| `-d,--daemon` | Run as daemon |
+| `--include TEXT ...` | Include files matching glob patterns |
+| `--exclude TEXT ...` | Exclude files matching glob patterns |
+| `-r,--root TEXT` | Project root directory to index (overrides config) |
 
-
-Subcommands:
-  search, s                   Search for pattern in codebase (literal substring match; whitespace is part of the pattern, not a word separator)
-  grep, g                     Ultra-fast text search
-  status, st                  Show index server status
-  server, srv                 Start persistent index server
-  servers                     List every running index server for this user
-  shutdown, stop              Shutdown the persistent index server
-  mcp                         Start MCP (Model Context Protocol) server with stdio transport
-  update                      Update lci to the latest release (self-update)
-  def, d                      Find symbol definition
-  refs, r                     Find symbol references
-  callers                     List functions that call a symbol (resolved call graph, grouped by caller; dynamic/unresolved sites listed separately)
-  tree, t                     Display function call hierarchy tree
-  list, ls                    List files that would be indexed
-  config                      Configuration management commands
-  debug, dbg                  Debug and diagnostic tools for symbol linking system
-  git-analyze, ga             Analyze git changes for duplicates and naming
-  symbols, sym                List and filter symbols in the index
-  inspect, insp               Deep inspect a symbol by name or ID
-  show                        Print the whole code of functions and types, by name
-  dict                        Say what this project calls something: its term, the words its names use, and the elements meant
-  name-check                  Check a name against the project's own words before you use it; exit code 1 means a finding
-  changed                     List the functions that changed between two commits
-  hook                        Answer a hook event of Claude Code, read from stdin
-  browse, br                  Browse all symbols in a file (outline view)
-  context                     Save and load context manifests via the index server
+| Subcommands | Meaning |
+|---|---|
+| `search,s` | Search for pattern in codebase (literal substring match; whitespace is part of the pattern, not a word separator) |
+| `grep,g` | Ultra-fast text search |
+| `status,st` | Show index server status |
+| `server,srv` | Start persistent index server |
+| `servers` | List every running index server for this user |
+| `shutdown,stop` | Shutdown the persistent index server |
+| `mcp` | Start MCP (Model Context Protocol) server with stdio transport |
+| `update` | Update lci to the latest release (self-update) |
+| `def,d` | Find symbol definition |
+| `refs,r` | Find symbol references |
+| `callers` | List functions that call a symbol (resolved call graph, grouped by caller; dynamic/unresolved sites listed separately) |
+| `tree,t` | Display function call hierarchy tree |
+| `list,ls` | List files that would be indexed |
+| `config` | Configuration management commands |
+| `debug,dbg` | Debug and diagnostic tools for symbol linking system |
+| `git-analyze,ga` | Analyze git changes for duplicates and naming |
+| `symbols,sym` | List and filter symbols in the index |
+| `inspect,insp` | Deep inspect a symbol by name or ID |
+| `show` | Print the whole code of functions and types, by name |
+| `dict` | Say what this project calls something: its term, the words its names use, and the elements meant |
+| `name-check` | Check a name against the project's own words before you use it; exit code 1 means a finding |
+| `changed` | List the functions that changed between two commits |
+| `hook` | Answer a hook event of Claude Code, read from stdin |
+| `browse,br` | Browse all symbols in a file (outline view) |
+| `context` | Save and load context manifests via the index server |
 
 What to run for which question: https://github.com/standardbeagle/lci-cpp/blob/main/docs/I-WANT-TO.md
-```
 
 ### lci search
 
-```text
 Search for pattern in codebase (literal substring match; whitespace is part of the pattern, not a word separator)
-Usage: search [OPTIONS] pattern [paths...]
 
-Positionals:
-  pattern TEXT REQUIRED       Search pattern (literal substring — 'foo bar' matches the exact 6-char string)
-  paths TEXT ...              Optional files or directory prefixes to scope results to (e.g. src/ or src/foo.cpp)
+| Positionals | Meaning |
+|---|---|
+| `pattern TEXT REQUIRED` | Search pattern (literal substring — 'foo bar' matches the exact 6-char string) |
+| `paths TEXT ...` | Optional files or directory prefixes to scope results to (e.g. src/ or src/foo.cpp) |
 
-Options:
-  -h,--help                   Print this help message and exit
-  --at TEXT                   Read the code of this commit, branch or tag instead of the files on the disk
-  --levels TEXT               What to say of each element that plain words mean, comma-separated: tags, name, signature, summary, body, parent, related, meta, or all (every one but body). Default: tags,name,signature
-  -m,--max-lines INT          Max context lines (0=use blocks)
-  -i,--case-insensitive       Case-insensitive search
-  -j,--json                   Output as JSON
-  --light                     Use light search without relational data
-  -e,--exclude TEXT           Exclude files matching regex pattern
-  --inc,--include TEXT        Include only files matching regex pattern
-  --comments-only             Search only in comments
-  --code-only                 Search only in code
-  --strings-only              Search only in string literals
-  --invert-match              Show lines that don't match
-  --patterns TEXT ...         Additional patterns OR'd with the positional pattern (grep -e). Repeat for each extra pattern.
-  --count                     Return match count per file
-  -l,--files-with-matches     Return only filenames with matches
-  -w,--word-regexp            Match whole words only
-  -E,--regex                  Interpret pattern as RE2 regex. Patterns with a >=3-char literal substring use the trigram-seeded fast path (sub-millisecond candidate-set lookup, RE2 verification on rows). Pure-meta patterns like '\d+' or '^[a-z]+$' fall back to a full-corpus RE2 scan (slower but correct).
-  --max-count INT             Max matches per file (0=unlimited)
-  --ids                       Include object IDs in results
-  --no-ids                    Exclude object IDs from results
-  --compact-search,--cs       Show compact output
-  --group                     Group results per file: path once, total count, per-term counts (for OR queries like 'A|B' or --patterns), and line numbers
-  --rank-by TEXT              Rank results by: relevance | recency | file-type. Go-parity aliases accepted: proximity | similarity (both map to relevance — see src/cli/rank_options.h _rationale).
-  --template-strings          When combined with --strings-only, also match template strings (sql``, gql``, etc.)
-  --verbose                   Show debug information on stderr
-  --compare-search            A/B-compare legacy vs consolidated search path (Go-parity flag; C++ port has only one path — emits a stderr notice)
-  --cpu-profile TEXT          Write search-local CPU profile to file (requires gperftools)
-  --mem-profile TEXT          Write search-local memory profile to file (requires gperftools)
-  --context-filter TEXT       Filter results by enclosing context: function | class | top-level
-```
+| Options | Meaning |
+|---|---|
+| `--at TEXT` | Read the code of this commit, branch or tag instead of the files on the disk |
+| `--levels TEXT` | What to say of each element that plain words mean, comma-separated: tags, name, signature, summary, body, parent, related, meta, or all (every one but body). Default: tags,name,signature |
+| `-m,--max-lines INT` | Max context lines (0=use blocks) |
+| `-i,--case-insensitive` | Case-insensitive search |
+| `-j,--json` | Output as JSON |
+| `--light` | Use light search without relational data |
+| `-e,--exclude TEXT` | Exclude files matching regex pattern |
+| `--inc,--include TEXT` | Include only files matching regex pattern |
+| `--comments-only` | Search only in comments |
+| `--code-only` | Search only in code |
+| `--strings-only` | Search only in string literals |
+| `--invert-match` | Show lines that don't match |
+| `--patterns TEXT ...` | Additional patterns OR'd with the positional pattern (grep -e). Repeat for each extra pattern. |
+| `--count` | Return match count per file |
+| `-l,--files-with-matches` | Return only filenames with matches |
+| `-w,--word-regexp` | Match whole words only |
+| `-E,--regex` | Interpret pattern as RE2 regex. Patterns with a >=3-char literal substring use the trigram-seeded fast path (sub-millisecond candidate-set lookup, RE2 verification on rows). Pure-meta patterns like '\d+' or '^[a-z]+$' fall back to a full-corpus RE2 scan (slower but correct). |
+| `--max-count INT` | Max matches per file (0=unlimited) |
+| `--ids` | Include object IDs in results |
+| `--no-ids` | Exclude object IDs from results |
+| `--compact-search,--cs` | Show compact output |
+| `--group` | Group results per file: path once, total count, per-term counts (for OR queries like 'A\|B' or --patterns), and line numbers |
+| `--rank-by TEXT` | Rank results by: relevance \| recency \| file-type. Go-parity aliases accepted: proximity \| similarity (both map to relevance — see src/cli/rank_options.h _rationale). |
+| `--template-strings` | When combined with --strings-only, also match template strings (sql``, gql``, etc.) |
+| `--verbose` | Show debug information on stderr |
+| `--compare-search` | A/B-compare legacy vs consolidated search path (Go-parity flag; C++ port has only one path — emits a stderr notice) |
+| `--cpu-profile TEXT` | Write search-local CPU profile to file (requires gperftools) |
+| `--mem-profile TEXT` | Write search-local memory profile to file (requires gperftools) |
+| `--context-filter TEXT` | Filter results by enclosing context: function \| class \| top-level |
 
 ### lci grep
 
-```text
 Ultra-fast text search
-Usage: grep [OPTIONS] pattern [paths...]
 
-Positionals:
-  pattern TEXT REQUIRED       Search pattern
-  paths TEXT ...              Optional files or directory prefixes to scope results to (e.g. sklearn/utils or foo.py)
+| Positionals | Meaning |
+|---|---|
+| `pattern TEXT REQUIRED` | Search pattern |
+| `paths TEXT ...` | Optional files or directory prefixes to scope results to (e.g. sklearn/utils or foo.py) |
 
-Options:
-  -h,--help                   Print this help message and exit
-  -n,--max-results INT        Max number of matches shown, or of files with -c and -l (0=all)
-  -C,--context INT            Lines of context around matches (grep -C N)
-  -i,--case-insensitive       Case-insensitive search
-  -j,--json                   Output as JSON
-  -e,--exclude TEXT           Exclude files matching regex pattern
-  --inc,--include TEXT        Include only files matching regex pattern
-  --exclude-tests             Exclude test files
-  --exclude-comments          Exclude matches in comments
-  -E,--regex                  Interpret pattern as extended (RE2) regex. Honored: when set, the positional pattern and all --patterns entries are compiled with RE2 and matched line-by-line against the result rows returned by the literal-match engine.
-  --verbose                   Show debug information on stderr
-  -v,--invert-match           Show lines that don't match (grep -v)
-  --patterns TEXT ...         Additional patterns OR'd with the positional pattern (grep -e). Repeat the flag for each extra pattern.
-  -c,--count                  Print match count per file instead of match lines (grep -c)
-  -l,--files-with-matches     Print only filenames containing matches (grep -l)
-  -M,--max-count INT          Stop after N matches per file (grep -m, 0=unlimited)
-```
+| Options | Meaning |
+|---|---|
+| `-n,--max-results INT` | Max number of matches shown, or of files with -c and -l (0=all) |
+| `-C,--context INT` | Lines of context around matches (grep -C N) |
+| `-i,--case-insensitive` | Case-insensitive search |
+| `-j,--json` | Output as JSON |
+| `-e,--exclude TEXT` | Exclude files matching regex pattern |
+| `--inc,--include TEXT` | Include only files matching regex pattern |
+| `--exclude-tests` | Exclude test files |
+| `--exclude-comments` | Exclude matches in comments |
+| `-E,--regex` | Interpret pattern as extended (RE2) regex. Honored: when set, the positional pattern and all --patterns entries are compiled with RE2 and matched line-by-line against the result rows returned by the literal-match engine. |
+| `--verbose` | Show debug information on stderr |
+| `-v,--invert-match` | Show lines that don't match (grep -v) |
+| `--patterns TEXT ...` | Additional patterns OR'd with the positional pattern (grep -e). Repeat the flag for each extra pattern. |
+| `-c,--count` | Print match count per file instead of match lines (grep -c) |
+| `-l,--files-with-matches` | Print only filenames containing matches (grep -l) |
+| `-M,--max-count INT` | Stop after N matches per file (grep -m, 0=unlimited) |
 
 ### lci status
 
-```text
 Show index server status
-Usage: status [OPTIONS]
 
-Options:
-  -h,--help                   Print this help message and exit
-  -j,--json                   Output as JSON
-  -v,--verbose                Show detailed status information
-```
+| Options | Meaning |
+|---|---|
+| `-j,--json` | Output as JSON |
+| `-v,--verbose` | Show detailed status information |
 
 ### lci server
 
-```text
 Start persistent index server
-Usage: server [OPTIONS]
 
-Options:
-  -h,--help                   Print this help message and exit
-  -d,--daemon                 Run as daemon (background, detaches from terminal)
-  --foreground                Force foreground operation (overrides --daemon; for debugging)
-  -j,--json                   With --daemon: wait until the server listens and print its endpoint as JSON
-```
+| Options | Meaning |
+|---|---|
+| `-d,--daemon` | Run as daemon (background, detaches from terminal) |
+| `--foreground` | Force foreground operation (overrides --daemon; for debugging) |
+| `-j,--json` | With --daemon: wait until the server listens and print its endpoint as JSON |
 
 ### lci servers
 
-```text
 List every running index server for this user
-Usage: servers [OPTIONS]
 
-Options:
-  -h,--help                   Print this help message and exit
-  -j,--json                   Output as JSON
-```
+| Options | Meaning |
+|---|---|
+| `-j,--json` | Output as JSON |
 
 ### lci shutdown
 
-```text
 Shutdown the persistent index server
-Usage: shutdown [OPTIONS]
 
-Options:
-  -h,--help                   Print this help message and exit
-  -f,--force                  Force shutdown even if operations are in progress
-  -a,--all                    Shut down every running server for this user, not just the one for the current root
-```
+| Options | Meaning |
+|---|---|
+| `-f,--force` | Force shutdown even if operations are in progress |
+| `-a,--all` | Shut down every running server for this user, not just the one for the current root |
 
 ### lci mcp
 
-```text
 Start MCP (Model Context Protocol) server with stdio transport
-Usage: mcp [OPTIONS]
 
-Options:
-  -h,--help                   Print this help message and exit
-  --tools TEXT                Comma-separated tools to serve (e.g. search,callers,info); the session lists and calls only these. Omit to serve every tool
-```
+| Options | Meaning |
+|---|---|
+| `--tools TEXT` | Comma-separated tools to serve (e.g. search,callers,info); the session lists and calls only these. Omit to serve every tool |
 
 ### lci update
 
-```text
 Update lci to the latest release (self-update)
-Usage: update [OPTIONS]
 
-Options:
-  -h,--help                   Print this help message and exit
-  --check                     Report current vs latest version without installing
-  -f,--force                  Reinstall even when already up to date
-  --version TEXT              Install a specific release version (e.g. 0.6.0) instead of the latest
-```
+| Options | Meaning |
+|---|---|
+| `--check` | Report current vs latest version without installing |
+| `-f,--force` | Reinstall even when already up to date |
+| `--version TEXT` | Install a specific release version (e.g. 0.6.0) instead of the latest |
 
 ### lci def
 
-```text
 Find symbol definition
-Usage: def [OPTIONS] symbol
 
-Positionals:
-  symbol TEXT REQUIRED        Symbol name
+| Positionals | Meaning |
+|---|---|
+| `symbol TEXT REQUIRED` | Symbol name |
 
-Options:
-  -h,--help                   Print this help message and exit
-  -m,--max INT:POSITIVE       Maximum definitions to list (default 100; the output says how many more there are)
-```
+| Options | Meaning |
+|---|---|
+| `-m,--max INT:POSITIVE` | Maximum definitions to list (default 100; the output says how many more there are) |
 
 ### lci refs
 
-```text
 Find symbol references
-Usage: refs [OPTIONS] symbol
 
-Positionals:
-  symbol TEXT REQUIRED        Symbol name
+| Positionals | Meaning |
+|---|---|
+| `symbol TEXT REQUIRED` | Symbol name |
 
-Options:
-  -h,--help                   Print this help message and exit
-  --all                       Include lexical-only matches (strings/comments/docstrings) in a separate section
-  --count                     Print a single total of code references (unlike search/grep --count, which is per-file; with --all: code + lexical)
-  --terse                     One line per reference: path:line
-  -m,--max INT:POSITIVE       Maximum references to return (default 100; output marks when the cap is hit)
-```
+| Options | Meaning |
+|---|---|
+| `--all` | Include lexical-only matches (strings/comments/docstrings) in a separate section |
+| `--count` | Print a single total of code references (unlike search/grep --count, which is per-file; with --all: code + lexical) |
+| `--terse` | One line per reference: path:line |
+| `-m,--max INT:POSITIVE` | Maximum references to return (default 100; output marks when the cap is hit) |
 
 ### lci callers
 
-```text
 List functions that call a symbol (resolved call graph, grouped by caller; dynamic/unresolved sites listed separately)
-Usage: callers [OPTIONS] symbol
 
-Positionals:
-  symbol TEXT REQUIRED        Symbol name
+| Positionals | Meaning |
+|---|---|
+| `symbol TEXT REQUIRED` | Symbol name |
 
-Options:
-  -h,--help                   Print this help message and exit
-  --json                      Output as JSON
-  -m,--max INT:POSITIVE       Maximum callers to show (default 50; output marks when the cap is hit)
-```
+| Options | Meaning |
+|---|---|
+| `--json` | Output as JSON |
+| `-m,--max INT:POSITIVE` | Maximum callers to show (default 50; output marks when the cap is hit) |
 
 ### lci tree
 
-```text
 Display function call hierarchy tree
-Usage: tree [OPTIONS] function
 
-Positionals:
-  function TEXT REQUIRED      Function name
+| Positionals | Meaning |
+|---|---|
+| `function TEXT REQUIRED` | Function name |
 
-Options:
-  -h,--help                   Print this help message and exit
-  -d,--max-depth INT          Maximum recursion depth for call tree
-  -j,--json                   Output as JSON
-  --show-lines                Show line numbers for each call
-  --compact                   Use compact output format
-  -e,--exclude TEXT           Exclude files matching regex pattern
-  --agent                     Output dense dependency data optimized for agents
-  --metrics                   Show complexity metrics for each function
-```
+| Options | Meaning |
+|---|---|
+| `-d,--max-depth INT` | Maximum recursion depth for call tree |
+| `-j,--json` | Output as JSON |
+| `--show-lines` | Show line numbers for each call |
+| `--compact` | Use compact output format |
+| `-e,--exclude TEXT` | Exclude files matching regex pattern |
+| `--agent` | Output dense dependency data optimized for agents |
+| `--metrics` | Show complexity metrics for each function |
 
 ### lci list
 
-```text
 List files that would be indexed
-Usage: list [OPTIONS]
 
-Options:
-  -h,--help                   Print this help message and exit
-  -v,--verbose                Show file details (size, priority)
-  --left-out                  List what a rule keeps out of the index, and which rule
-```
+| Options | Meaning |
+|---|---|
+| `-v,--verbose` | Show file details (size, priority) |
+| `--left-out` | List what a rule keeps out of the index, and which rule |
 
 ### lci config
 
-```text
 Configuration management commands
-Usage: config [OPTIONS] [SUBCOMMAND]
 
-Options:
-  -h,--help                   Print this help message and exit
-
-Subcommands:
-  init, i                     Initialize configuration file (.lci.kdl)
-  show, s                     Show current configuration values
-  validate, v                 Validate configuration file
-```
+| Subcommands | Meaning |
+|---|---|
+| `init,i` | Initialize configuration file (.lci.kdl) |
+| `show,s` | Show current configuration values |
+| `validate,v` | Validate configuration file |
 
 ### lci config init
 
-```text
 Initialize configuration file (.lci.kdl)
-Usage: config init [OPTIONS]
 
-Options:
-  -h,--help                   Print this help message and exit
-  -f,--format TEXT            Output format: kdl
-  -o,--output TEXT            Output file path
-  --force                     Overwrite existing configuration file
-  --minimal                   Generate minimal config
-```
+| Options | Meaning |
+|---|---|
+| `-f,--format TEXT` | Output format: kdl |
+| `-o,--output TEXT` | Output file path |
+| `--force` | Overwrite existing configuration file |
+| `--minimal` | Generate minimal config |
 
 ### lci config show
 
-```text
 Show current configuration values
-Usage: config show [OPTIONS]
 
-Options:
-  -h,--help                   Print this help message and exit
-  -f,--format TEXT            Output format: table, json
-```
+| Options | Meaning |
+|---|---|
+| `-f,--format TEXT` | Output format: table, json |
 
 ### lci config validate
 
-```text
 Validate configuration file
-Usage: config validate [OPTIONS]
-
-Options:
-  -h,--help                   Print this help message and exit
-```
 
 ### lci debug
 
-```text
 Debug and diagnostic tools for symbol linking system
-Usage: debug [OPTIONS] [SUBCOMMAND]
 
-Options:
-  -h,--help                   Print this help message and exit
-
-Subcommands:
-  info, i                     Show comprehensive debug information
-  validate, v                 Check that the running server's index is consistent
-  export, e                   Export debug information to JSON
-  memprofile, mem             Index one file at a time, flag files whose RSS delta balloons past size-relative and absolute thresholds
-```
+| Subcommands | Meaning |
+|---|---|
+| `info,i` | Show comprehensive debug information |
+| `validate,v` | Check that the running server's index is consistent |
+| `export,e` | Export debug information to JSON |
+| `memprofile,mem` | Index one file at a time, flag files whose RSS delta balloons past size-relative and absolute thresholds |
 
 ### lci debug info
 
-```text
 Show comprehensive debug information
-Usage: debug info [OPTIONS]
 
-Options:
-  -h,--help                   Print this help message and exit
-  -v,--verbose                Enable verbose debug output
-  --incremental,--inc         Show incremental-index introspection (falls back to full scan with notice when no snapshot is available)
-```
+| Options | Meaning |
+|---|---|
+| `-v,--verbose` | Enable verbose debug output |
+| `--incremental,--inc` | Show incremental-index introspection (falls back to full scan with notice when no snapshot is available) |
 
 ### lci debug validate
 
-```text
 Check that the running server's index is consistent
-Usage: debug validate [OPTIONS]
 
-Options:
-  -h,--help                   Print this help message and exit
-  --incremental,--inc         Not supported: the whole index is checked
-```
+| Options | Meaning |
+|---|---|
+| `--incremental,--inc` | Not supported: the whole index is checked |
 
 ### lci debug export
 
-```text
 Export debug information to JSON
-Usage: debug export [OPTIONS]
 
-Options:
-  -h,--help                   Print this help message and exit
-  -o,--output TEXT            Output file for exported debug information
-  -v,--verbose                Show export preview
-  --incremental,--inc         Export the incremental-index delta instead of the full snapshot
-```
+| Options | Meaning |
+|---|---|
+| `-o,--output TEXT` | Output file for exported debug information |
+| `-v,--verbose` | Show export preview |
+| `--incremental,--inc` | Export the incremental-index delta instead of the full snapshot |
 
 ### lci debug memprofile
 
-```text
 Index one file at a time, flag files whose RSS delta balloons past size-relative and absolute thresholds
-Usage: debug memprofile [OPTIONS]
 
-Options:
-  -h,--help                   Print this help message and exit
-  --ratio FLOAT               Flag when rss delta exceeds this multiple of file size
-  --floor-mb INT              Flag only when rss delta also exceeds this absolute floor (MB)
-  --top INT                   How many top offenders to print in the summary
-```
+| Options | Meaning |
+|---|---|
+| `--ratio FLOAT` | Flag when rss delta exceeds this multiple of file size |
+| `--floor-mb INT` | Flag only when rss delta also exceeds this absolute floor (MB) |
+| `--top INT` | How many top offenders to print in the summary |
 
 ### lci git-analyze
 
-```text
 Analyze git changes for duplicates and naming
-Usage: git-analyze [OPTIONS]
 
-Options:
-  -h,--help                   Print this help message and exit
-  -s,--scope TEXT             What to analyze: staged, wip, commit, range
-  -b,--base TEXT              Base reference for comparison
-  -t,--target TEXT            Target reference for range scope
-  -f,--focus TEXT ...         Focus analysis: duplicates, naming, metrics, words (names against the project's dictionary)
-  --threshold FLOAT           Similarity threshold (0.0-1.0)
-  -m,--max-findings INT       Maximum findings per category
-  -j,--json                   Output as JSON
-```
+| Options | Meaning |
+|---|---|
+| `-s,--scope TEXT` | What to analyze: staged, wip, commit, range |
+| `-b,--base TEXT` | Base reference for comparison |
+| `-t,--target TEXT` | Target reference for range scope |
+| `-f,--focus TEXT ...` | Focus analysis: duplicates, naming, metrics, words (names against the project's dictionary) |
+| `--threshold FLOAT` | Similarity threshold (0.0-1.0) |
+| `-m,--max-findings INT` | Maximum findings per category |
+| `-j,--json` | Output as JSON |
 
 ### lci symbols
 
-```text
 List and filter symbols in the index
-Usage: symbols [OPTIONS]
 
-Options:
-  -h,--help                   Print this help message and exit
-  -k,--kind TEXT              Symbol kinds, comma-separated: func, method, type (every kind of type), class, struct, interface, enum, variable, constant, field, property, constructor, namespace, ... or all
-  --exported                  Show only exported symbols
-  -f,--file TEXT              Glob pattern for file path filter
-  -n,--name TEXT              Substring filter on symbol name
-  --receiver TEXT             Filter methods by receiver type
-  --min-complexity INT        Minimum cyclomatic complexity
-  --max-complexity INT        Maximum cyclomatic complexity
-  -s,--sort TEXT              Sort by: name, complexity, refs, line, params
-  -m,--max INT                Maximum results
-  --levels TEXT               What to say of each symbol, comma-separated: tags, name, signature, summary, body, parent, related, meta, or all (every one but body). Default: tags,name,signature
-  -j,--json                   Output as JSON
-```
+| Options | Meaning |
+|---|---|
+| `-k,--kind TEXT` | Symbol kinds, comma-separated: func, method, type (every kind of type), class, struct, interface, enum, variable, constant, field, property, constructor, namespace, ... or all |
+| `--exported` | Show only exported symbols |
+| `-f,--file TEXT` | Glob pattern for file path filter |
+| `-n,--name TEXT` | Substring filter on symbol name |
+| `--receiver TEXT` | Filter methods by receiver type |
+| `--min-complexity INT` | Minimum cyclomatic complexity |
+| `--max-complexity INT` | Maximum cyclomatic complexity |
+| `-s,--sort TEXT` | Sort by: name, complexity, refs, line, params |
+| `-m,--max INT` | Maximum results |
+| `--levels TEXT` | What to say of each symbol, comma-separated: tags, name, signature, summary, body, parent, related, meta, or all (every one but body). Default: tags,name,signature |
+| `-j,--json` | Output as JSON |
 
 ### lci inspect
 
-```text
 Deep inspect a symbol by name or ID
-Usage: inspect [OPTIONS] name
 
-Positionals:
-  name TEXT REQUIRED          Symbol name
+| Positionals | Meaning |
+|---|---|
+| `name TEXT REQUIRED` | Symbol name |
 
-Options:
-  -h,--help                   Print this help message and exit
-  --type TEXT                 Symbol type to disambiguate
-  -f,--file TEXT              File path pattern to disambiguate
-  --levels,--include TEXT     What to say of each symbol, comma-separated: tags, name, signature, summary, body, parent, related, meta, or all (every one but body). Default: tags,name,signature
-  -j,--json                   Output as JSON
-```
+| Options | Meaning |
+|---|---|
+| `--type TEXT` | Symbol type to disambiguate |
+| `-f,--file TEXT` | File path pattern to disambiguate |
+| `--levels,--include TEXT` | What to say of each symbol, comma-separated: tags, name, signature, summary, body, parent, related, meta, or all (every one but body). Default: tags,name,signature |
+| `-j,--json` | Output as JSON |
 
 ### lci show
 
-```text
 Print the whole code of functions and types, by name
-Usage: show [OPTIONS] target...
 
-Positionals:
-  target TEXT ... REQUIRED    Name, Type.Name, File.cs:Name or File.cs:120-180; several with commas or spaces
+| Positionals | Meaning |
+|---|---|
+| `target TEXT ... REQUIRED` | Name, Type.Name, File.cs:Name or File.cs:120-180; several with commas or spaces |
 
-Options:
-  -h,--help                   Print this help message and exit
-  --max-lines INT:POSITIVE [200]
-                              Most lines for one target; a longer one answers with its head and an outline of the rest
-  --at TEXT                   Read the code of this commit, branch or tag instead of the files on the disk
-  --levels TEXT               Print these of each target instead of its code: tags, name, signature, summary, body, parent, related, meta, or all (every one but body)
-  -j,--json                   Output as JSON
-```
+| Options | Meaning |
+|---|---|
+| `--max-lines INT:POSITIVE [200]` | Most lines for one target; a longer one answers with its head and an outline of the rest |
+| `--at TEXT` | Read the code of this commit, branch or tag instead of the files on the disk |
+| `--levels TEXT` | Print these of each target instead of its code: tags, name, signature, summary, body, parent, related, meta, or all (every one but body) |
+| `-j,--json` | Output as JSON |
 
 ### lci dict
 
-```text
 Say what this project calls something: its term, the words its names use, and the elements meant
-Usage: dict [OPTIONS] word...
 
-Positionals:
-  word TEXT ... REQUIRED      One word or several
+| Positionals | Meaning |
+|---|---|
+| `word TEXT ... REQUIRED` | One word or several |
 
-Options:
-  -h,--help                   Print this help message and exit
-  -n,--max INT:INT in [0 - 100] [10]
-                              Most elements to name
-  --at TEXT                   Read the code of this commit, branch or tag instead of the files on the disk
-  --levels TEXT               What to say of each symbol, comma-separated: tags, name, signature, summary, body, parent, related, meta, or all (every one but body). Default: tags,name,signature
-  -j,--json                   Output as JSON
-```
+| Options | Meaning |
+|---|---|
+| `-n,--max INT:INT in [0 - 100] [10]` | Most elements to name |
+| `--at TEXT` | Read the code of this commit, branch or tag instead of the files on the disk |
+| `--levels TEXT` | What to say of each symbol, comma-separated: tags, name, signature, summary, body, parent, related, meta, or all (every one but body). Default: tags,name,signature |
+| `-j,--json` | Output as JSON |
 
 ### lci name-check
 
-```text
 Check a name against the project's own words before you use it; exit code 1 means a finding
-Usage: name-check [OPTIONS] name
 
-Positionals:
-  name TEXT REQUIRED          The name
+| Positionals | Meaning |
+|---|---|
+| `name TEXT REQUIRED` | The name |
 
-Options:
-  -h,--help                   Print this help message and exit
-  --kind TEXT                 What it is for: function, method, class, ...
-  --file TEXT                 The file it is for
-  -n,--max INT:INT in [0 - 100] [5]
-                              Most elements to name
-  --levels TEXT               What to say of each symbol, comma-separated: tags, name, signature, summary, body, parent, related, meta, or all (every one but body). Default: tags,name,signature
-  -j,--json                   Output as JSON
-```
+| Options | Meaning |
+|---|---|
+| `--kind TEXT` | What it is for: function, method, class, ... |
+| `--file TEXT` | The file it is for |
+| `-n,--max INT:INT in [0 - 100] [5]` | Most elements to name |
+| `--levels TEXT` | What to say of each symbol, comma-separated: tags, name, signature, summary, body, parent, related, meta, or all (every one but body). Default: tags,name,signature |
+| `-j,--json` | Output as JSON |
 
 ### lci changed
 
-```text
 List the functions that changed between two commits
-Usage: changed [OPTIONS] range
 
-Positionals:
-  range TEXT REQUIRED         BASE..HEAD, BASE...HEAD (since HEAD left BASE), or BASE alone for what changed since then
+| Positionals | Meaning |
+|---|---|
+| `range TEXT REQUIRED` | BASE..HEAD, BASE...HEAD (since HEAD left BASE), or BASE alone for what changed since then |
 
-Options:
-  -h,--help                   Print this help message and exit
-  -j,--json                   Output as JSON
-```
+| Options | Meaning |
+|---|---|
+| `-j,--json` | Output as JSON |
 
 ### lci hook
 
-```text
 Answer a hook event of Claude Code, read from stdin
-Usage: hook [OPTIONS] SUBCOMMAND
 
-Options:
-  -h,--help                   Print this help message and exit
-
-Subcommands:
-  posttooluse                 Replace the print of a large code file by its outline; prints nothing when in doubt
-```
+| Subcommands | Meaning |
+|---|---|
+| `posttooluse` | Replace the print of a large code file by its outline; prints nothing when in doubt |
 
 ### lci hook posttooluse
 
-```text
 Replace the print of a large code file by its outline; prints nothing when in doubt
-Usage: hook posttooluse [OPTIONS]
-
-Options:
-  -h,--help                   Print this help message and exit
-```
 
 ### lci browse
 
-```text
 Browse all symbols in a file (outline view)
-Usage: browse [OPTIONS] file
 
-Positionals:
-  file TEXT REQUIRED          File path
+| Positionals | Meaning |
+|---|---|
+| `file TEXT REQUIRED` | File path |
 
-Options:
-  -h,--help                   Print this help message and exit
-  --at TEXT                   Read the code of this commit, branch or tag instead of the files on the disk
-  -k,--kind TEXT              Filter by symbol kinds
-  --exported                  Show only exported symbols
-  -s,--sort TEXT              Sort by: line, name, type, complexity, refs
-  -m,--max INT:POSITIVE [100]
-                              Maximum symbols listed; the answer says how many are left out
-  --locals                    Include variables and parameters inside functions
-  --imports                   Show import list
-  --stats                     Show file-level statistics
-  --levels TEXT               What to say of each symbol, comma-separated: tags, name, signature, summary, body, parent, related, meta, or all (every one but body). Default: tags,name,signature
-  -j,--json                   Output as JSON
-```
+| Options | Meaning |
+|---|---|
+| `--at TEXT` | Read the code of this commit, branch or tag instead of the files on the disk |
+| `-k,--kind TEXT` | Filter by symbol kinds |
+| `--exported` | Show only exported symbols |
+| `-s,--sort TEXT` | Sort by: line, name, type, complexity, refs |
+| `-m,--max INT:POSITIVE [100]` | Maximum symbols listed; the answer says how many are left out |
+| `--locals` | Include variables and parameters inside functions |
+| `--imports` | Show import list |
+| `--stats` | Show file-level statistics |
+| `--levels TEXT` | What to say of each symbol, comma-separated: tags, name, signature, summary, body, parent, related, meta, or all (every one but body). Default: tags,name,signature |
+| `-j,--json` | Output as JSON |
 
 ### lci context
 
-```text
 Save and load context manifests via the index server
-Usage: context [OPTIONS] [SUBCOMMAND]
 
-Options:
-  -h,--help                   Print this help message and exit
-
-Subcommands:
-  save                        Save a context manifest
-  load                        Hydrate a context manifest
-```
+| Subcommands | Meaning |
+|---|---|
+| `save` | Save a context manifest |
+| `load` | Hydrate a context manifest |
 
 ### lci context save
 
-```text
 Save a context manifest
-Usage: context save [OPTIONS]
 
-Options:
-  -h,--help                   Print this help message and exit
-  --task TEXT REQUIRED        Task description/directive for the manifest
-  --ref-json TEXT ...         Compact reference object as JSON (repeatable; authoritative for qualified symbols and colon-containing paths)
-  --ref TEXT ...              path:symbol:role shorthand (three non-empty fields only; use --ref-json for namespace::name or colon-containing paths)
-  -o,--output TEXT REQUIRED   Manifest output path (must resolve inside the project root)
-```
+| Options | Meaning |
+|---|---|
+| `--task TEXT REQUIRED` | Task description/directive for the manifest |
+| `--ref-json TEXT ...` | Compact reference object as JSON (repeatable; authoritative for qualified symbols and colon-containing paths) |
+| `--ref TEXT ...` | path:symbol:role shorthand (three non-empty fields only; use --ref-json for namespace::name or colon-containing paths) |
+| `-o,--output TEXT REQUIRED` | Manifest output path (must resolve inside the project root) |
 
 ### lci context load
 
-```text
 Hydrate a context manifest
-Usage: context load [OPTIONS] path
 
-Positionals:
-  path TEXT REQUIRED          Manifest path (resolved inside the project root)
+| Positionals | Meaning |
+|---|---|
+| `path TEXT REQUIRED` | Manifest path (resolved inside the project root) |
 
-Options:
-  -h,--help                   Print this help message and exit
-  --max-tokens INT:POSITIVE   Approximate token budget for hydrated context (default 8000)
-```
+| Options | Meaning |
+|---|---|
+| `--max-tokens INT:POSITIVE` | Approximate token budget for hydrated context (default 8000) |
 
 ## MCP tools
 
