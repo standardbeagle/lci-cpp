@@ -27,7 +27,6 @@ known-undriven "models/races/flush-during-rewatch-race.kdl" // 01mb3z9r42jmqaeee
 known-undriven "models/races/half-written-index-race.kdl" // 01mb3z9ntavp6ysr1d63m05ba2
 known-undriven "models/races/late-engine-race.kdl" // 01mb3z9pky4zwd4cnehdk8w587
 known-undriven "models/races/lost-events-race.kdl" // 01mb3z9qddfw061wss1jqbb7a7
-known-undriven "models/races/shutdown-right-root.kdl"
 known-undriven "models/races/shutdown-wait-race.kdl" // 01mb3z9k9atqk17186ae0444cv
 known-undriven "models/races/worktree-copy-race.kdl" // 01mb3z9m51wbra5pm23h1degmb
 
@@ -85,9 +84,9 @@ tier "tlc" {
   tlc "models/tla/WatchShutdown.tla" "--config" "models/tla/pre-fix-watch-leak.cfg" "--workers" "4" "--expect-violation"
 }
 
-// The lifecycle models driven against the release build: every generated scenario, through the CLI
-// and the socket API (models/driver/lci_driver.py). The refusal probes run for server-lifecycle
-// only, where the model's actions are lci's own commands. The models run side by side, each with
+// The lifecycle models, and the race models that have a driver, driven against the release build:
+// every generated scenario, through the CLI and the socket API (models/driver/lci_driver.py). The
+// refusal probes run for server-lifecycle only, where the model's actions are lci's own commands. The models run side by side, each with
 // servers of its own: the scenarios mostly wait on lci's clocks (idle exit, index delay, watch
 // deadline). A run node names the directory its gen node writes, or a repro with --select would not
 // write the scenarios first. A build that is configured stays as it is: CI's has its dependencies
@@ -110,4 +109,7 @@ tier "scenarios" {
 
   statewalk "gen" "models/statewalk/worktree-lifecycle.kdl" "--out" "{reports}/gen/worktree-lifecycle"
   statewalk "run" "models/statewalk/worktree-lifecycle.kdl" "{reports}/gen/worktree-lifecycle" "--driver" "python3 models/driver/lci_driver.py" "--deadline" "180"
+
+  statewalk "gen" "models/races/shutdown-right-root.kdl" "--out" "{reports}/gen/shutdown-right-root"
+  statewalk "run" "models/races/shutdown-right-root.kdl" "{reports}/gen/shutdown-right-root" "--driver" "python3 models/driver/lci_driver.py" "--deadline" "180"
 }

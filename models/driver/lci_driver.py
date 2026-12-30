@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """statewalk driver for lci (driver protocol 1: JSON lines on stdin/stdout).
 
-One driver serves every model under models/statewalk; the model name in `hello` picks the
-bindings. Every binding goes through lci's public surface, as models/README.md's contract
+One driver serves every model under models/statewalk and the ones of models/races that are
+driven; the model name in `hello` picks the bindings. Every binding goes through lci's public surface, as models/README.md's contract
 names it:
 
   - the CLI: `lci search`, `lci server --daemon`, `lci shutdown`, `lci status --json`,
@@ -647,6 +647,125 @@ class Worktrees:
             time.sleep(0.1)
 
 
+# -- shutdown-right-root ------------------------------------------------------------------------
+
+class RightRoot:
+    """Bindings for models/races/shutdown-right-root.kdl: `lci shutdown` for the root `ours`,
+    with real servers. Each state is read from what answers and what still runs, never from the
+    action asked for, so a command that stops the wrong server shows as another state.
+
+    Two things a test cannot wait for are arranged with links, as the public contract in
+    models/README.md says: the address of `ours` leads to the neighbour's server (in the wild
+    their hashes collide), and the server of `ours` sits on another address (its root resolved
+    differently when it was started)."""
+
+    def __init__(self, lci, work):
+        self.lci = lci
+        self.ours = os.path.join(work, "ours")
+        self.neighbour = os.path.join(work, "neighbour")
+        # A server started with another runtime dir binds an address there.
+        self.elsewhere = os.path.join(work, "rt2")
+        self.address = None      # derived from `ours`
+        self.taken_by = None     # who was put on the address: "Ours" or "Neighbours"
+        self.command = "Typed"
+
+    def reset(self, fixture):
+        if fixture != "two-roots-one-address":
+            return {"result": "unsupported", "message": f"no fixture {fixture}"}
+        self.stop_elsewhere()
+        self.lci.stop_all()
+        if self.address and os.path.lexists(self.address):
+            os.unlink(self.address)
+        for root in (self.ours, self.neighbour):
+            shutil.rmtree(root, ignore_errors=True)
+            write_corpus(root)
+        shutil.rmtree(self.elsewhere, ignore_errors=True)
+        os.makedirs(self.elsewhere, mode=0o700)
+        self.taken_by = None
+        self.command = "Typed"
+        return {"result": "ok"}
+
+    def start(self, root, extra_env=None):
+        code, out, err = self.lci.run("1", ["server", "--daemon", "--json", "-r", root],
+                                      extra_env=extra_env)
+        if code != 0:
+            raise RuntimeError(f"no server for {root}: {tail(err or out)}")
+        return json.loads(out)
+
+    def stop_elsewhere(self):
+        if os.path.isdir(self.elsewhere):
+            self.lci.run("1", ["shutdown", "--all"],
+                         extra_env={"XDG_RUNTIME_DIR": self.elsewhere})
+
+    def derived_address(self):
+        """Where every command for `ours` looks first, learned from a server there."""
+        if self.address is None:
+            endpoint = self.start(self.ours)
+            self.address = endpoint["address"]
+            code, out, err = self.lci.run("1", ["shutdown", "-r", self.ours])
+            if code != 0:
+                raise RuntimeError(f"cannot learn the address: {tail(err or out)}")
+        return self.address
+
+    def register_elsewhere(self):
+        """A server of `ours` on another address, which the registry names."""
+        endpoint = self.start(self.ours, {"XDG_RUNTIME_DIR": self.elsewhere})
+        there, here = (os.path.join(d, "lci") for d in (self.elsewhere, self.lci.runtime))
+        for name in os.listdir(there):
+            if name.endswith(".json"):
+                shutil.copyfile(os.path.join(there, name), os.path.join(here, name))
+        if self.lci.server_for(self.ours) is None:
+            raise RuntimeError(f"the registry does not name {endpoint['address']}")
+        return endpoint["address"]
+
+    def perform(self, req):
+        action = req["action"]
+        address = self.derived_address()
+        if action == "take-ours":
+            if self.start(self.ours)["address"] != address:
+                raise RuntimeError("the server of `ours` is on another address")
+            self.taken_by = "Ours"
+            return {"result": "done"}
+        if action == "take-neighbours":
+            os.symlink(self.start(self.neighbour)["address"], address)
+            self.taken_by = "Neighbours"
+            return {"result": "done"}
+        if action not in ("stop-there", "stop-registered", "say-none"):
+            return {"result": "unsupported", "message": f"no binding for {action}"}
+
+        registered = self.register_elsewhere() if action == "stop-registered" else None
+        code, out, err = self.lci.run("1", ["shutdown", "-r", self.ours])
+        said = tail(err or out)
+        if code != 0:
+            self.command = "SaidNone" if "no server is running" in err else f"Failed({said})"
+        elif registered and self.lci.ping(registered) is None:
+            self.command = "StoppedRegistered"
+        elif not self.lci.ping(address):
+            self.command = "StoppedThere"
+        else:
+            self.command = "StoppedNothing"
+        return {"result": "done", "message": said}
+
+    def serves(self, address, root):
+        ping = self.lci.ping(address)
+        return bool(ping) and os.path.realpath(ping.get("root", "")) == os.path.realpath(root)
+
+    def observe(self, req):
+        if req["instance"] == "command":
+            return {"result": "ok", "state": self.command}
+        address = self.derived_address()
+        if self.serves(address, self.ours):
+            state = "Ours"
+        elif self.serves(address, self.neighbour):
+            state = "Neighbours"
+        else:
+            state = {None: "Free", "Ours": "Vacated", "Neighbours": "NeighbourStopped"}[self.taken_by]
+        return {"result": "ok", "state": state}
+
+    def close(self):
+        self.stop_elsewhere()
+
+
 # -- protocol loop ------------------------------------------------------------------------------
 
 def main():
@@ -675,6 +794,8 @@ def main():
                         model = Freshness(lci, work, watched=True)
                     elif name == "lci-worktree-lifecycle":
                         model = Worktrees(lci, work)
+                    elif name == "shutdown-right-root":
+                        model = RightRoot(lci, work)
                     else:
                         reply = {"result": "fault", "message": f"no bindings for model {name}"}
                         send(rid, reply)
@@ -696,6 +817,8 @@ def main():
                 reply = {"result": "fault", "message": f"{type(e).__name__}: {e}"}
             send(rid, reply)
     finally:
+        if hasattr(model, "close"):
+            model.close()
         if lci is not None:
             lci.stop_all()
         if not os.environ.get("LCI_MODELS_WORK"):
