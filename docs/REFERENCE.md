@@ -292,9 +292,6 @@ Show comprehensive debug information
 
 Check that the running server's index is consistent
 
-| Options | Meaning |
-|---|---|
-
 ### lci debug export
 
 Export debug information to JSON
