@@ -30,6 +30,7 @@ map, config knobs, traps, probe recipes, and a product-comparison section for th
 
 ## Route by question
 
+- "What do I run to find, name, read or tag code" -> `docs/I-WANT-TO.md`. What an option means -> `docs/REFERENCE.md`.
 - "Where is X implemented / who calls X / what tests pin X" -> the area skill's Code map and Probe recipes.
 - "Does lci do Y, and how well vs product Z" -> the area skill's Product comparison, then
   `lci-benchmarks-evaluation` for the measurement procedure, then the existing
@@ -40,7 +41,7 @@ map, config knobs, traps, probe recipes, and a product-comparison section for th
 
 - Surfaces: CLI (search, grep, def, refs, callers, tree, symbols, inspect, browse, list, git-analyze,
   status, stats, server, servers, shutdown, mcp, update, config, debug, memprofile), HTTP over Unix
-  socket (20 routes), MCP over stdio (15 registered tools, LCF or JSON output; `docs/TOOLS.md` documents 14, `callers` is missing there).
+  socket (20 routes), MCP over stdio (LCF or JSON output; `docs/TOOLS.md`).
 - Index: trigram index with certified-absence narrowing, symbol store, reference tracker, postings,
   call graph, import resolver. In-memory, RCU snapshots on the read path, no disk persistence.
 - Languages: 13 via vendored tree-sitter grammars; cross-file import resolution for a subset.
@@ -62,6 +63,6 @@ Fall back to Grep only where lci lacks the capability, and record the gap
 ## Maintenance
 
 When a surface is added or removed (a CLI verb, MCP tool, HTTP route, config key), update the owning
-area skill's Surfaces table and this routing table in the same commit. `docs/TOOLS.md` and
+area skill's Surfaces table and this routing table in the same commit, and the pages that `scripts/docs_check.py` writes. `docs/TOOLS.md` and
 `benchmarks/repo-qa/comprehension/surface/tool-surface.json` are the MCP contract snapshots; the
 skills point at them rather than copying them.

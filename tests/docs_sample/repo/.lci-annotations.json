@@ -1,0 +1,5 @@
+{
+  "annotations": [
+    { "file": "src/depot.ts", "symbol": "store", "labels": ["audited"] }
+  ]
+}

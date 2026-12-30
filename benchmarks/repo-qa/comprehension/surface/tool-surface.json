@@ -546,7 +546,7 @@
         "searches indexed source text"
       ],
       "control": true,
-      "description": "🔍 Get detailed help and examples for any tool - start here! Use 'info' for overview or 'info <tool>' for specifics. Use 'info version' for server version info.",
+      "description": "🔍 Start here: 'info' says which tool answers which question, 'info <tool>' its parameters, 'info version' the server version.",
       "input_schema": {
         "properties": {
           "tool": {
