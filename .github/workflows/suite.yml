@@ -37,7 +37,10 @@ jobs:
           - { cc: gcc-13,   cxx: g++-13,     preset: tsan,      timeout_minutes: 150 }
     name: linux ${{ matrix.cc }} / ${{ matrix.preset }}
     steps:
+      # The model scenarios compare known-undriven with the list on main, which takes the history.
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       # zip/unzip/curl/tar are required by bootstrap-vcpkg.sh.
       - name: Ensure build tools
@@ -131,23 +134,28 @@ jobs:
           esac
           ctest --preset ${{ matrix.preset }} --parallel "$jobs"
 
-      # The version is pinned: it decides which scenarios are generated.
+      # The versions are pinned: statewalk's decides which scenarios are generated.
       - uses: actions/setup-dotnet@v4
         if: matrix.preset == 'release' && matrix.cc == 'gcc-13'
         with:
           dotnet-version: "10.0.x"
 
-      - name: Install statewalk
-        if: matrix.preset == 'release' && matrix.cc == 'gcc-13'
-        run: dotnet tool install -g Statewalk --version 1.4.0
-
-      # The lifecycle models' generated scenarios, driven through the lci just built (models/README.md).
-      # Their checks and TLC run in models.yml.
-      - name: Model scenarios
+      - name: Install testwalk and statewalk
         if: matrix.preset == 'release' && matrix.cc == 'gcc-13'
         run: |
+          dotnet tool install -g Testwalk --version 0.8.0
+          dotnet tool install -g Statewalk --version 1.10.0
+
+      # The lifecycle models' generated scenarios, driven through the lci just built (models/README.md);
+      # the tier's own build steps find nothing to do. The models' checks and TLC run in models.yml.
+      - name: Model scenarios
+        if: matrix.preset == 'release' && matrix.cc == 'gcc-13'
+        env:
+          TESTWALK_TEST_REPORTS: ${{ github.workspace }}/build/models
+        run: |
           export PATH="$HOME/.dotnet/tools:$PATH"
-          models/run.sh --lci build/release/src/lci --out build/models --only run
+          mkdir -p build/models
+          testwalk --tier scenarios --events none
 
       # What each failed scenario did and saw, and the logs of its servers.
       - name: Keep the model results

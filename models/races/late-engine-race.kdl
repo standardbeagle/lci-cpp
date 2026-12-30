@@ -9,7 +9,7 @@
 //
 //   statewalk check models/races/late-engine-race.kdl               no violation
 //   statewalk check models/races/unprotected/late-engine-race.kdl   breaks the invariant
-model "late-engine-race"
+model "late-engine-race" kind="application"
 fixture "server-with-a-reindex-that-ends"
 
 actor "build" role="build"

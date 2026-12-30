@@ -1,6 +1,6 @@
 // The variant without the protection: the new build starts with whatever the old one has left. `statewalk
 // check` must report the invariant below as broken; see ../failed-build-race.kdl.
-model "unprotected-failed-build-race"
+model "unprotected-failed-build-race" kind="concept"
 fixture "server-with-a-failing-startup-build"
 
 actor "server" role="server"

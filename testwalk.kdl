@@ -1,4 +1,4 @@
-// testwalk (0.2.0 or later): lci's tests and its lifecycle models in one run, the likeliest failures
+// testwalk (0.8.0 or later, with statewalk 1.10.0): lci's tests and its lifecycle models in one run, the likeliest failures
 // first, each failure reported the moment it is found with the command that reproduces it.
 //
 //   tman test                         every tier but tlc (the .tman.kdl alias)
@@ -20,7 +20,19 @@ tier "unit" {
   driver "ctest" "build/release" "-LE" "benchmark"
 }
 
-// The models: each statewalk lifecycle model checked.
+// Application models that no driver runs against lci yet. The list may only get shorter: a driver
+// (a statewalk "run" node, as in the scenarios tier) takes its model off it. Beside each, its Worktrack task.
+known-undriven "models/races/failed-build-race.kdl" // 01mb3z9mzfqzb7qwftzact86wa
+known-undriven "models/races/flush-during-rewatch-race.kdl" // 01mb3z9r42jmqaeeejmypj8cyf
+known-undriven "models/races/half-written-index-race.kdl" // 01mb3z9ntavp6ysr1d63m05ba2
+known-undriven "models/races/late-engine-race.kdl" // 01mb3z9pky4zwd4cnehdk8w587
+known-undriven "models/races/lost-events-race.kdl" // 01mb3z9qddfw061wss1jqbb7a7
+known-undriven "models/races/shutdown-right-root.kdl"
+known-undriven "models/races/shutdown-wait-race.kdl" // 01mb3z9k9atqk17186ae0444cv
+known-undriven "models/races/worktree-copy-race.kdl" // 01mb3z9m51wbra5pm23h1degmb
+
+// The models: each application model checked, and each concept model in races/unprotected (a race
+// with its protection taken out), which must still break.
 tier "models" {
   statewalk "check" "models/statewalk/server-lifecycle.kdl"
   statewalk "check" "models/statewalk/freshness-unwatched.kdl"
@@ -34,6 +46,7 @@ tier "models" {
   statewalk "check" "models/races/shutdown-wait-race.kdl"
   statewalk "check" "models/races/shutdown-right-root.kdl"
   statewalk "check" "models/races/worktree-copy-race.kdl"
+  statewalk "check" "models/races/unprotected/*.kdl" "--expect-violation"
 }
 
 // The state page beside each model in models/statewalk, compared with the diagram its model gives now.
@@ -72,12 +85,29 @@ tier "tlc" {
   tlc "models/tla/WatchShutdown.tla" "--config" "models/tla/pre-fix-watch-leak.cfg" "--workers" "4" "--expect-violation"
 }
 
-// The generated scenarios, driven against the release build. They stay on models/run.sh for now:
-// it judges each failure against models/expected.tsv, which still lists one intermittent mismatch
-// (serve@Stopped, about 2 in 40). They move to statewalk "run" nodes once that list is empty.
+// The lifecycle models driven against the release build: every generated scenario, through the CLI
+// and the socket API (models/driver/lci_driver.py). The refusal probes run for server-lifecycle
+// only, where the model's actions are lci's own commands. The models run side by side, each with
+// servers of its own: the scenarios mostly wait on lci's clocks (idle exit, index delay, watch
+// deadline). A run node names the directory its gen node writes, or a repro with --select would not
+// write the scenarios first. A build that is configured stays as it is: CI's has its dependencies
+// elsewhere, and the preset would point it back and compile lci a second time.
 tier "scenarios" {
-  build "cmake" "--preset" "release"
+  build "sh" "-c" "test -f build/release/CMakeCache.txt || cmake --preset release"
   build "cmake" "--build" "--preset" "release" "--parallel"
-  run "models/run.sh" "--lci" "build/release/src/lci" "--out" "build/models" "--only" "run"
-  reports "none"
+  slots 4
+  env "LCI_BIN" "{repo}/build/release/src/lci"
+  env "LCI_MODELS_ARTIFACTS" "{repo}/build/models/artifacts"
+
+  statewalk "gen" "models/statewalk/server-lifecycle.kdl" "--out" "{reports}/gen/server-lifecycle"
+  statewalk "run" "models/statewalk/server-lifecycle.kdl" "{reports}/gen/server-lifecycle" "--refusals" "--driver" "python3 models/driver/lci_driver.py" "--deadline" "180"
+
+  statewalk "gen" "models/statewalk/freshness-unwatched.kdl" "--out" "{reports}/gen/freshness-unwatched"
+  statewalk "run" "models/statewalk/freshness-unwatched.kdl" "{reports}/gen/freshness-unwatched" "--driver" "python3 models/driver/lci_driver.py" "--deadline" "180"
+
+  statewalk "gen" "models/statewalk/freshness-watched.kdl" "--out" "{reports}/gen/freshness-watched"
+  statewalk "run" "models/statewalk/freshness-watched.kdl" "{reports}/gen/freshness-watched" "--driver" "python3 models/driver/lci_driver.py" "--deadline" "180"
+
+  statewalk "gen" "models/statewalk/worktree-lifecycle.kdl" "--out" "{reports}/gen/worktree-lifecycle"
+  statewalk "run" "models/statewalk/worktree-lifecycle.kdl" "{reports}/gen/worktree-lifecycle" "--driver" "python3 models/driver/lci_driver.py" "--deadline" "180"
 }

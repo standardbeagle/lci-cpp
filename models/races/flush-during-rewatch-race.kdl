@@ -8,7 +8,7 @@
 //
 //   statewalk check models/races/flush-during-rewatch-race.kdl               no violation
 //   statewalk check models/races/unprotected/flush-during-rewatch-race.kdl   breaks the invariant
-model "flush-during-rewatch-race"
+model "flush-during-rewatch-race" kind="application"
 fixture "server-that-lost-file-events"
 
 actor "timer" role="timer"

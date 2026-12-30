@@ -7,7 +7,7 @@
 //
 //   statewalk check models/races/shutdown-right-root.kdl               no violation
 //   statewalk check models/races/unprotected/shutdown-right-root.kdl   breaks the invariant
-model "shutdown-right-root"
+model "shutdown-right-root" kind="application"
 fixture "two-roots-one-address"
 
 actor "server" role="server"

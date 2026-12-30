@@ -7,7 +7,7 @@
 //
 //   statewalk check models/races/failed-build-race.kdl               no violation
 //   statewalk check models/races/unprotected/failed-build-race.kdl   breaks the invariant
-model "failed-build-race"
+model "failed-build-race" kind="application"
 fixture "server-with-a-failing-startup-build"
 
 actor "server" role="server"

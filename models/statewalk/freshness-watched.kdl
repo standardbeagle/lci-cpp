@@ -5,7 +5,7 @@
 // reads as a failure with its path.
 //
 //   statewalk check models/statewalk/freshness-watched.kdl
-model "lci-freshness-watched"
+model "lci-freshness-watched" kind="application"
 fixture "root-ready"
 
 actor "dev" role="user"

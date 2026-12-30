@@ -20,14 +20,15 @@ index's consistency under a file watcher and concurrent queries is a hand-writte
 | `statewalk/freshness-watched.kdl` | the same with watch mode on, where the index must follow the disk |
 | `statewalk/worktree-lifecycle.kdl` | two worktrees of one repository in one server process: added, edited, checked out, removed, stopped and killed |
 | `statewalk/*.md` | the state page of each model above: its states and moves as a diagram, written by `state_pages.py` |
-| `races/failed-build-race.kdl` | a failing build that a /reindex replaces; checked only, not driven; its variant in `unprotected/` must break |
-| `races/half-written-index-race.kdl` | a build that breaks off while it writes, against a query; checked only, not driven; its variant in `unprotected/` must break |
-| `races/late-engine-race.kdl` | an owner that publishes another engine while a /reindex ends; checked only, not driven; its variant in `unprotected/` must break |
-| `races/lost-events-race.kdl` | a rescan after lost events (or an edited .gitignore) against a change made meanwhile; checked only, not driven; its variant in `unprotected/` must break |
-| `races/flush-during-rewatch-race.kdl` | a forced flush that waits for a running rebuild, while that rebuild sets the watch up anew; checked only, not driven; its variant in `unprotected/` must break |
-| `races/shutdown-wait-race.kdl` | `lci shutdown` against a server that stops answering before it has torn down; checked only, not driven; its variant in `unprotected/` must break |
-| `races/shutdown-right-root.kdl` | `lci shutdown` when the server of another root sits on the address of this one; checked only, not driven; its variant in `unprotected/` must break |
-| `races/worktree-copy-race.kdl` | an index that starts as a copy of another worktree's, against saves and a sibling that stops halfway; checked only, not driven; its variant in `unprotected/` must break |
+| `races/failed-build-race.kdl` | a failing build that a /reindex replaces; application model, not driven yet; its variant in `unprotected/` must break |
+| `races/half-written-index-race.kdl` | a build that breaks off while it writes, against a query; application model, not driven yet; its variant in `unprotected/` must break |
+| `races/late-engine-race.kdl` | an owner that publishes another engine while a /reindex ends; application model, not driven yet; its variant in `unprotected/` must break |
+| `races/lost-events-race.kdl` | a rescan after lost events (or an edited .gitignore) against a change made meanwhile; application model, not driven yet; its variant in `unprotected/` must break |
+| `races/flush-during-rewatch-race.kdl` | a forced flush that waits for a running rebuild, while that rebuild sets the watch up anew; application model, not driven yet; its variant in `unprotected/` must break |
+| `races/shutdown-wait-race.kdl` | `lci shutdown` against a server that stops answering before it has torn down; application model, not driven yet; its variant in `unprotected/` must break |
+| `races/shutdown-right-root.kdl` | `lci shutdown` when the server of another root sits on the address of this one; application model, not driven yet; its variant in `unprotected/` must break |
+| `races/worktree-copy-race.kdl` | an index that starts as a copy of another worktree's, against saves and a sibling that stops halfway; application model, not driven yet; its variant in `unprotected/` must break |
+| `races/unprotected/*.kdl` | concept models: each race above with its protection taken out, to show that the invariant sees the defect |
 | `tla/IndexConsistency.tla` | the index under a file watcher, reindexing, crashes and several concurrent clients |
 | `tla/WatchShutdown.tla` | the watch path when the index is published on one thread and the server shut down on another |
 | `tla/MC.tla`, `tla/*.cfg` | the finite instance TLC checks, one configuration per question |
@@ -38,12 +39,56 @@ index's consistency under a file watcher and concurrent queries is a hand-writte
 | `expected.tsv` | known results, one line per open finding; anything not listed must pass |
 | `run.sh`, `summarize.py` | the whole tier; `cmake --build build/release --target models` runs it too |
 
+## Concept or application
+
+Every model says on its `model` line what it is about:
+
+- `kind="application"`: lci itself. A driver has to run it against the real code. One that no driver runs is on the
+  `known-undriven` list in `testwalk.kdl`, which may only get shorter: its driver takes it off.
+- `kind="concept"`: a design. It is checked and never counts as a test of lci. Here these are the variants in
+  `races/unprotected/`, which must break. The hand-written TLA+ modules count as concepts too, since nothing can drive them.
+
+A new application model without a driver fails the `models` tier. The four in `statewalk/` are driven, by
+`driver/lci_driver.py` in the `scenarios` tier; the eight in `races/` are on the list.
+
+## State spaces
+
+lci has several small state spaces rather than one large one. The sizes are of 2026-12-30, with statewalk 1.10.0: the states
+`statewalk check` reaches, and the scenarios and actions that a full run needs (every move, every pair of moves that
+can follow each other, and the way to each state that refuses something; the refusal itself is tried only for
+`server-lifecycle`).
+
+| space | states | scenarios | actions | evidence |
+|---|---|---|---|---|
+| `server-lifecycle` | 4 | 96 | 259 | driven, **in part**: CI has no second build, so the 53 scenarios with `query2` or `Ready2` are not checked there (`run.sh --lci-next` checks them) |
+| `freshness-unwatched` | 5 | 88 | 317 | driven, every move and pair |
+| `freshness-watched` | 2 | 34 | 80 | driven, every move and pair |
+| `worktree-lifecycle` | 6 | 216 | 795 | driven, every move and pair |
+| `failed-build-race` | 6 | 9 | 20 | the design only; no driver yet |
+| `half-written-index-race` | 8 | 8 | 13 | the design only; no driver yet |
+| `late-engine-race` | 11 | 38 | 132 | the design only; no driver yet |
+| `lost-events-race` | 9 | 15 | 40 | the design only; no driver yet |
+| `flush-during-rewatch-race` | 12 | 19 | 59 | the design only; no driver yet |
+| `shutdown-wait-race` | 8 | 13 | 37 | the design only; no driver yet |
+| `shutdown-right-root` | 10 | 12 | 20 | the design only; no driver yet |
+| `worktree-copy-race` | 22 | 51 | 190 | the design only; no driver yet |
+| index under a watcher, reindexing and several clients (`tla/MC.tla`) | up to 6.7 million | | | a proof of the design for the finite instance; too large to drive |
+| watch path against shutdown (`tla/WatchShutdown.tla`) | 17 | | | a proof of the design |
+
+- A pair is of two moves of one machine. In a race model, with several machines, the scenarios do not walk every
+  interleaving; `check` does, on the design.
+- `check`, TLC and the unprotected variants say nothing about lci's code. What runs the code beside the index's TLA+ is
+  the four driven models, one step at a time, and the overlapping cases that ctest and `repro/` stage: the tests named under
+  [Findings](#findings). Other interleavings of the real index are not covered.
+- Not covered by any model: refusals of the freshness and worktree models, whose actions are files' and git's own.
+
 ## Running it
 
-Under [testwalk](https://github.com/standardbeagle/testwalk) (0.2.x), `testwalk.kdl` at the root runs these
+Under [testwalk](https://github.com/standardbeagle/testwalk) (0.8.0 or later, with statewalk 1.10.0), `testwalk.kdl` at the root runs these
 with the tests: `tman test` (or `testwalk`) builds the release preset and runs ctest likely failures first,
-then the `models` tier (statewalk check on each model), the `state-pages` tier (`state_pages.py --check`),
-then the `scenarios` tier, which is `run.sh --only run` below. The `tlc` tier is left out of a plain run;
+then the `models` tier (statewalk check on each model, `--expect-violation` on the unprotected variants), the `state-pages` tier (`state_pages.py --check`),
+then the `scenarios` tier (statewalk gen and run on each model in `statewalk/`, through the driver).
+`run.sh` below does the same by hand, and is the way to give the upgrade steps their second build. The `tlc` tier is left out of a plain run;
 `testwalk --tier tlc` runs it, and so does the merge: statewalk tlc on each model in `statewalk/`, and TLC on every `tla/*.cfg`
 through `MC.tla` or, for the watch path's three, `WatchShutdown.tla`, the pre-fix ones `--expect-violation`.
 `testwalk --tier models,state-pages,tlc` needs no build. `testwalk fast` runs only the checks a change reaches
@@ -57,14 +102,15 @@ By hand:
 models/run.sh --lci build/release/src/lci --lci-next /path/to/other-version/lci
 ```
 
-Needs `statewalk` 1.1 or newer, docker (TLC runs in `eclipse-temurin:21-jre` with `--rm` and no
+Needs `statewalk` 1.9 or newer, docker (TLC runs in `eclipse-temurin:21-jre` with `--rm` and no
 network) and python3. Run it under `tman run --` where tman is used, so TLC's containers carry
 the run's label. `--lci-next` is a build with a different version (for example the same source
 configured with `-DLCI_VERSION=99.0.0`); without it the upgrade steps are reported not checked.
 `--only check|tlc|tla|run|repro` runs one stage. Results land in `build/models/` and
 `summary.tsv` there; the script exits 1 on any result that `expected.tsv` does not list. A failed
-scenario's line says which state was expected and which was seen; `run-<model>.json` has the path to it. CI
-keeps the directory as the artifact `model-results-<attempt>` when the job fails.
+scenario's line says which state was expected and which was seen; `run-<model>.json` has the path to it.
+CI runs the `scenarios` tier in the gcc release leg and keeps its reports and server logs as the artifact
+`model-results-<attempt>` when the job fails.
 
 Each stage on its own:
 

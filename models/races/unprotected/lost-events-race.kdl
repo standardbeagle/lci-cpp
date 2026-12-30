@@ -1,6 +1,6 @@
 // models/races/lost-events-race.kdl with the scan first and the watch afterwards: a change between the two is
 // seen by neither. It must break "no-change-is-forgotten".
-model "lost-events-race"
+model "lost-events-race" kind="concept"
 fixture "server-that-lost-file-events"
 
 actor "pipeline" role="pipeline"

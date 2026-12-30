@@ -1,5 +1,5 @@
 // UNPROTECTED on purpose: silence is taken for the end. Must break the invariant.
-model "shutdown-wait-race"
+model "shutdown-wait-race" kind="concept"
 fixture "server-asked-to-stop"
 
 actor "server" role="server"

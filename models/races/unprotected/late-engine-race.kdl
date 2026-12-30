@@ -4,7 +4,7 @@
 // more to say: the server would answer "not ready" for good.
 //
 // UNPROTECTED on purpose: no note is left. Must break the invariant.
-model "late-engine-race"
+model "late-engine-race" kind="concept"
 fixture "server-with-a-reindex-that-ends"
 
 actor "build" role="build"

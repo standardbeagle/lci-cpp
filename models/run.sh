@@ -10,7 +10,7 @@
 #   --out DIR        where results go (default: build/models)
 #   --only STAGE     run only these stages: check, tlc, tla, run, repro (repeatable)
 #
-# Needs: statewalk (1.1+) on PATH, docker for TLC, python3 for the driver. Run it under
+# Needs: statewalk (1.9+) on PATH, docker for TLC, python3 for the driver. Run it under
 # `tman run --` so TLC's containers belong to the run. Exit 0 when every result matches
 # models/expected.tsv, 1 otherwise; a finding listed there (an open issue) is expected until
 # its fix lands and the line is removed.
