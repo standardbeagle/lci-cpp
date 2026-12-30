@@ -1,3 +1,5 @@
+> State: a report, not a design. The fixes marked as landed or shipped are in 0.9.0.
+
 # Cold-start profiling — large corpora (2026-08-30)
 
 perf sampled (300Hz, frame pointers, `profile` preset) over the full

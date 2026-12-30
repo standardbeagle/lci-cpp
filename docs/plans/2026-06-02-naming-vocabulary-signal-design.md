@@ -1,3 +1,5 @@
+> State: built, in 0.6.0 or before: the `VOCABULARY` section of `code_insight`.
+
 # code_insight: naming-quality / VOCABULARY signal + metric fixes
 
 Date: 2026-06-02. Branch: `feat/code-insight-real-data`.

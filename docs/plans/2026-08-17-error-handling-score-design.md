@@ -1,3 +1,5 @@
+> State: built in 0.9.0, as a beta that is off until `.lci.kdl` says `insight { error_report "on" }`.
+
 # Error/Exception-Handling Scores (function → class → module → repo)
 
 Status: research/design (2026-08-17). Feasibility surveyed against the current
