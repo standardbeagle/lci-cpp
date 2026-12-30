@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <map>
 #include <string>
 
 namespace lci {
@@ -432,7 +433,8 @@ void classify_work_pairing(const std::vector<WorkOp>& ops,
         // until the arms were separated. Conservative by design: a change at
         // statement level plus one inside an arm is not paired, matching the
         // analyzer's precision-first bound.
-        absl::flat_hash_map<uint32_t, std::vector<const WorkOp*>> by_arm;
+        // Ordered by the arm's start: of two arms on one line the first wins.
+        std::map<uint32_t, std::vector<const WorkOp*>> by_arm;
         for (const auto& op : ops) {
             if (is_durable_work(op)) by_arm[op.branch_id].push_back(&op);
         }
