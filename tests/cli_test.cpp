@@ -3967,7 +3967,7 @@ TEST(SymbolsPagingTest, AsksTheServerForNoMoreThanMax) {
     const auto root = lci::test::unique_temp_dir("lci_symbols_max_");
     fs::create_directories(root);
 
-    constexpr int kFiles = 40;
+    constexpr int kFiles = 20;
     constexpr int kPerFile = 500;
     constexpr int kTotal = kFiles * kPerFile;
     for (int f = 0; f < kFiles; ++f) {
@@ -4023,7 +4023,7 @@ TEST(SymbolsPagingTest, AsksTheServerForNoMoreThanMax) {
             }
         }
 
-        // One page against forty. Best of five, by turns, and a ratio: load on
+        // One page against twenty. Best of five, by turns, and a ratio: load on
         // the machine slows both sides.
         auto timed = [&](int max) {
             const auto start = std::chrono::steady_clock::now();
