@@ -1,3 +1,5 @@
+> State: partly built. A pilot ran without choosing a format (`benchmarks/repo-qa/api-replay/all-tools/report.md`), and lci's answers did not change.
+
 # OpenCode provider-request replay benchmark
 
 ## Decision and boundary

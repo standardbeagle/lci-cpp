@@ -1,3 +1,5 @@
+> State: partly built. The experiment has no valid result yet (`benchmarks/repo-qa/ANALYSIS-response-shape.md`), and lci's answers do not have the proposed shape.
+
 # Hardcoded tool-response-shape A/B design
 
 ## Decision and claim

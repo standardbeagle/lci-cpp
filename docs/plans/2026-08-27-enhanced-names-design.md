@@ -1,3 +1,5 @@
+> State: partly built. `@lci:name` and `@lci:desc` work, after 0.10.6. Not built: names that lci computes, descriptions written by a model, `enhanced_name`, `display_language`.
+
 # Enhanced names: attribute-set or computed display names for low-information symbols
 
 Status: design only (2026-08-27). Pairs with the corpus-information naming
