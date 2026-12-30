@@ -261,7 +261,8 @@ Fixed:
   only then did the process end the warmup of its MCP tools and leave its loop. The driver saw
   `Orphaned` in place of `Stopped`, now and then. The last server of a process keeps its address
   until the process exits (`IndexServer::keep_address_after_shutdown`). Found by
-  `server-lifecycle.kdl`, `shutdown@Indexing1`, in CI. Test:
+  `server-lifecycle.kdl`, `shutdown@Indexing1`, in CI; it needs a
+  busy machine to show. Tests: `IndexHostTest.LastOneIsNotGoneBeforeItsProcessIs`,
   `CliIndexingServerTest.ShutdownReturnsWhenTheProcessIsGone`.
 
 The freshness models found nothing: with watch mode off every stale state (Stale, Ghost,

@@ -5388,33 +5388,30 @@ TEST_F(CliIndexingServerTest, StatusReportsAServerThatIsStillIndexing) {
         << out;
 }
 
-// `lci shutdown` said "shut down" when the server had given its address back,
-// while its process still ran (models: shutdown@Indexing1 saw Orphaned).
+// F9: `lci shutdown` said "shut down" when the server had given its address
+// back, while its process still ran. The real command and process; on an idle
+// machine the fault passes here too, so IndexHostTest.LastOneIsNotGoneBefore-
+// ItsProcessIs is the test that decides.
 TEST_F(CliIndexingServerTest, ShutdownReturnsWhenTheProcessIsGone) {
 #ifndef __linux__
     GTEST_SKIP() << "needs /proc to tell an exited process from a running one";
 #endif
-    // What is left of a teardown is short, and a round can miss it.
-    for (int round = 0; round < 5; ++round) {
-        start_delayed_daemon(8000);
-        const auto server = registered_instance(
-            instance_registry_dir(), get_socket_path_for_root(root.string()));
-        ASSERT_NE(server.pid, 0u);
-        const auto command_line = [&] {
-            std::ifstream in("/proc/" + std::to_string(server.pid) +
-                             "/cmdline");
-            return std::string(std::istreambuf_iterator<char>(in), {});
-        };
-        ASSERT_NE(command_line(), "");
+    start_delayed_daemon(8000);
+    const auto server = registered_instance(
+        instance_registry_dir(), get_socket_path_for_root(root.string()));
+    ASSERT_NE(server.pid, 0u);
+    const auto command_line = [&] {
+        std::ifstream in("/proc/" + std::to_string(server.pid) + "/cmdline");
+        return std::string(std::istreambuf_iterator<char>(in), {});
+    };
+    ASSERT_NE(command_line(), "");
 
-        std::string out;
-        ASSERT_EQ(run_cli_merged(lci_bin, {"shutdown", "-r", root.string()},
-                                 out),
-                  0)
-            << out;
-        // Empty once it has exited, also while nobody has reaped it yet.
-        ASSERT_EQ(command_line(), "") << "round " << round << ": " << out;
-    }
+    std::string out;
+    ASSERT_EQ(run_cli_merged(lci_bin, {"shutdown", "-r", root.string()}, out),
+              0)
+        << out;
+    // Empty once it has exited, also while nobody has reaped it yet.
+    EXPECT_EQ(command_line(), "") << out;
 }
 
 // F6: a query that found the server still indexing failed with 503; only a
