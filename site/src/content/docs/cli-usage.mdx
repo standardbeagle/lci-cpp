@@ -14,6 +14,9 @@ lci --help
 lci <command> --help
 ```
 
+To go from a question to the command, start at
+[I want to ...](https://github.com/standardbeagle/lci-cpp/blob/main/docs/I-WANT-TO.md).
+
 ## Search
 
 ```sh
@@ -178,7 +181,8 @@ commit where it left `base`, and without `head` both mean `HEAD`, as in git.
 lci git-analyze
 ```
 
-Analyzes working-set changes for duplicates, naming, and complexity. `--focus
+Analyzes changes for duplicates, naming, and complexity: only the staged ones,
+unless `--scope wip` asks for everything uncommitted. `--focus
 words` checks changed names against the project's dictionary.
 
 ## Index server
@@ -259,6 +263,7 @@ lci update --force            # reinstall even when already up to date
 ```
 
 <Aside type="tip">
-  Full per-flag detail for every subcommand is in `lci <command> --help` —
-  this page covers the surface, not every flag.
+  Every flag of every command is in the
+  [reference](https://github.com/standardbeagle/lci-cpp/blob/main/docs/REFERENCE.md)
+  — this page covers the surface.
 </Aside>

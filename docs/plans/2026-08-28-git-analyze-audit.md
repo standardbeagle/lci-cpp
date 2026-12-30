@@ -1,3 +1,5 @@
+> State: a report, not a design. Its defects 1 to 3 are mended in 0.9.0; the risk score of defect 4 was not calibrated again.
+
 # git-analyze audit — verdict and remaining defects (2026-08-28)
 
 Requested gate before building the enhanced-names computed-qualification
