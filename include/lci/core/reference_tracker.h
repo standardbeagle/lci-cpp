@@ -646,6 +646,9 @@ class ReferenceTracker {
         CowMap<SymbolID, std::vector<uint64_t>> incoming_refs;
         CowMap<SymbolID, std::vector<uint64_t>> outgoing_refs;
         CowMap<FileID, std::vector<ScopeInfo>, 1> scopes_by_file;
+        /// The files whose FileResolutionMeta says low_quality; the value is
+        /// always true. Written with it.
+        CowMap<FileID, bool> low_quality_files;
         ReferenceStats stats{};
 
         /// Resolves a global ref id to its stored slot; nullptr when the
@@ -753,9 +756,16 @@ class ReferenceTracker {
         /// "Type::name", then what only declares it.
         std::vector<SymbolHandle> find_symbols_by_name(
             std::string_view name) const;
-        /// The body of a C++ prototype that is written as `Type::name`, or the
-        /// prototype itself.
-        SymbolID body_of_prototype(const EnhancedSymbol& prototype) const;
+        /// Whether a call in `caller` can mean a definition in `definition`:
+        /// production code does not reach a low-quality file, such as a test.
+        bool can_reach_file(FileID caller, FileID definition) const {
+            return !low_quality_files.contains(definition) ||
+                   low_quality_files.contains(caller);
+        }
+        /// The body of a C++ prototype that is written as `Type::name` and that
+        /// a call in `caller` can reach, or the prototype itself.
+        SymbolID body_of_prototype(const EnhancedSymbol& prototype,
+                                   FileID caller) const;
         std::vector<Reference> get_symbol_references(
             SymbolID symbol_id, std::string_view direction) const;
         std::vector<Reference> get_references_by_id(
