@@ -135,18 +135,22 @@ bool is_implementation(const EnhancedSymbol& def,
     });
 }
 
-/// The list has the body of this prototype: the two are one definition.
+/// The list has the body of this prototype: the two are one definition. A
+/// stub in a test is not that body, because production calls stop at the
+/// prototype.
 bool has_body_in(const std::vector<Snapshot::SymbolHandle>& all,
                  const EnhancedSymbol& prototype, const Snapshot& snap,
                  FamilyLookup& family_of) {
     if (!prototype.symbol.is_prototype()) return false;
-    if (snap.body_of_prototype(prototype) != prototype.id) return true;
-    const LangFamily family = family_of(prototype.symbol.file_id);
+    const FileID file = prototype.symbol.file_id;
+    if (snap.body_of_prototype(prototype, file) != prototype.id) return true;
+    const LangFamily family = family_of(file);
     return std::any_of(all.begin(), all.end(), [&](const auto& d) {
         return !d->symbol.declaration_only &&
                d->symbol.name == prototype.symbol.name &&
                d->symbol.type == prototype.symbol.type &&
                d->receiver_type == prototype.receiver_type &&
+               snap.can_reach_file(file, d->symbol.file_id) &&
                same_family(family_of(d->symbol.file_id), family);
     });
 }
