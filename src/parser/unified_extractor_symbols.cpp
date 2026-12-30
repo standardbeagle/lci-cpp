@@ -154,6 +154,7 @@ void UnifiedExtractor::process_symbol_node(TSNode node,
 
     // === CLASSES ===
     } else if (node_type == "class_declaration" ||
+               node_type == "abstract_class_declaration" ||
                node_type == "class_definition" ||
                node_type == "class_specifier" ||
                node_type == "class") {

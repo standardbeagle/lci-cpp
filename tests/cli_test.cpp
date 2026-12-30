@@ -3367,6 +3367,74 @@ TEST(CliDefTest, SaysWhichPlacesOnlyDeclare) {
     fs::remove_all(root, ec);
 }
 
+TEST(CliDefTest, FindsAnAbstractClassAndItsHierarchy) {
+    namespace fs = std::filesystem;
+    const auto lci_bin = lci::test::lci_binary_path();
+    ASSERT_TRUE(fs::exists(lci_bin)) << lci_bin;
+    const auto root = lci::test::unique_temp_dir("lci_def_abstract_");
+    fs::create_directories(root);
+    write_corpus_file(root, "base.ts",
+                      "export class Base {}\n"
+                      "export interface I { area(): number }\n");
+    write_corpus_file(root, "s.ts",
+                      "import { Base, I } from './base';\n"
+                      "/** Has an area. */\n"
+                      "export abstract class S extends Base implements I {\n"
+                      "  abstract area(): number;\n"
+                      "}\n"
+                      "abstract class Local extends S {}\n");
+    write_corpus_file(root, "t.ts",
+                      "import { S } from './s';\n"
+                      "class T extends S { area() { return 1; } }\n");
+
+    std::string out;
+    ASSERT_TRUE(run_lci_search(lci_bin, root,
+                               {lci_bin.string(), "def", "S"}, out));
+    EXPECT_NE(out.find("s.ts:3 [class] export abstract class S extends Base "
+                       "implements I {"),
+              std::string::npos)
+        << out;
+    ASSERT_TRUE(run_lci_search(lci_bin, root,
+                               {lci_bin.string(), "def", "Local"}, out));
+    EXPECT_NE(out.find("s.ts:6 [class] abstract class Local extends S {}"),
+              std::string::npos)
+        << out;
+
+    ASSERT_TRUE(run_lci_search(
+        lci_bin, root,
+        {lci_bin.string(), "browse", "s.ts", "--json", "--levels",
+         "name,summary,related"},
+        out));
+    const auto answer = nlohmann::json::parse(out, nullptr, false);
+    ASSERT_FALSE(answer.is_discarded()) << out;
+    std::map<std::string, nlohmann::json> classes;
+    for (const auto& symbol : answer["symbols"]) {
+        if (symbol["type"] == "class") {
+            classes[symbol["name"].get<std::string>()] = symbol;
+        }
+    }
+    ASSERT_TRUE(classes.contains("S")) << out;
+    ASSERT_TRUE(classes.contains("Local")) << out;
+    const auto related = [&](const char* name, const char* relation) {
+        const auto hierarchy =
+            classes[name].value("type_hierarchy", nlohmann::json::object());
+        const auto names =
+            hierarchy.value(relation, std::vector<std::string>{});
+        return std::set<std::string>(names.begin(), names.end());
+    };
+    using Names = std::set<std::string>;
+    EXPECT_EQ(related("S", "extends"), Names{"Base"}) << out;
+    EXPECT_EQ(related("S", "implements"), Names{"I"}) << out;
+    EXPECT_EQ(related("S", "extended_by"), (Names{"Local", "T"})) << out;
+    EXPECT_EQ(related("Local", "extends"), Names{"S"}) << out;
+    EXPECT_NE(classes["S"].dump().find("Has an area."), std::string::npos)
+        << out;
+
+    shutdown_lci_server(lci_bin, root);
+    std::error_code ec;
+    fs::remove_all(root, ec);
+}
+
 TEST(SearchMetaRegexTest, TextModePrintsTextNotJson) {
     namespace fs = std::filesystem;
     const auto lci_bin =
