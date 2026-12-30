@@ -650,9 +650,15 @@ std::vector<EnhancedSymbol> ReferenceTracker::process_file(
     } else if (field_types_by_file_.erase(file_id) != 0) {
         field_types_ = nullptr;
     }
-    file_resolution_meta_[file_id] = resolution_meta(path);
+    const bool low_quality =
+        (file_resolution_meta_[file_id] = resolution_meta(path)).low_quality;
 
     write_snapshot([&](Snapshot& s) {
+        if (low_quality) {
+            s.low_quality_files[file_id] = true;
+        } else {
+            s.low_quality_files.erase(file_id);
+        }
         s.scopes_by_file[file_id].assign(scopes.begin(), scopes.end());
 
         for (const auto& sym : symbols) {
@@ -816,6 +822,12 @@ bool ReferenceTracker::copy_from(
     next_symbol_id_ = std::max(next_symbol_id_, other.next_symbol_id_);
     next_ref_id_ = other.next_ref_id_;
     auto copy = std::make_shared<Snapshot>(*other.load_snapshot());
+    if (!same_bindings) {
+        copy->low_quality_files.clear();
+        for (const auto& [file, meta] : file_resolution_meta_) {
+            if (meta.low_quality) copy->low_quality_files[file] = true;
+        }
+    }
     for (FileID file : in_renamed_folder) {
         rename_folder_scope(copy->symbols, file,
                             file_resolution_meta_[file].dir_base);
@@ -1127,6 +1139,7 @@ void ReferenceTracker::remove_file(FileID file_id) {
         // any tombstones the symbol walk above left in it die with it.
         s.refs_by_file.erase(file_id);
         s.scopes_by_file.erase(file_id);
+        s.low_quality_files.erase(file_id);
 
         // Recompute, don't decrement. update_reference_stats derives every
         // count from the surviving incoming/outgoing maps and refs_by_file,
@@ -1766,7 +1779,7 @@ bool names_the_scope(const SymbolStore& symbols, std::string_view qualifier,
 }  // namespace
 
 SymbolID ReferenceTracker::Snapshot::body_of_prototype(
-    const EnhancedSymbol& prototype) const {
+    const EnhancedSymbol& prototype, FileID caller) const {
     // `Type::name` or `space::name`, out of line. A body under the bare name
     // is for resolve_reference_target to find.
     const EnhancedSymbol* body = nullptr;
@@ -1774,7 +1787,8 @@ SymbolID ReferenceTracker::Snapshot::body_of_prototype(
          symbols.get_members_by_last_name(prototype.symbol.name)) {
         const auto* sym = symbols.get(id);
         if (sym == nullptr || sym->symbol.declaration_only ||
-            sym->parameter_count != prototype.parameter_count)
+            sym->parameter_count != prototype.parameter_count ||
+            !can_reach_file(caller, sym->symbol.file_id))
             continue;
         const std::string_view full = sym->symbol.name;
         if (!names_the_scope(
@@ -1812,7 +1826,7 @@ SymbolID ReferenceTracker::resolve_to_prototype(
         const auto meta = file_resolution_meta_.find(sym->symbol.file_id);
         return meta != file_resolution_meta_.end() &&
                meta->second.language_family == here.language_family &&
-               (!meta->second.low_quality || here.low_quality);
+               s.can_reach_file(owner_fid, sym->symbol.file_id);
     };
 
     // The type whose member can be meant. Without a receiver it is the one of
@@ -1876,7 +1890,7 @@ SymbolID ReferenceTracker::resolve_to_prototype(
     // A function may be declared in many files, but it has one body.
     SymbolID target = 0;
     for (const auto* sym : found) {
-        const SymbolID body = s.body_of_prototype(*sym);
+        const SymbolID body = s.body_of_prototype(*sym, owner_fid);
         if (target == 0) {
             target = body;
         } else if (target != body &&
