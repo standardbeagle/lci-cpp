@@ -1,3 +1,4 @@
+#include <lci/analysis/side_effect_analyzer.h>
 #include <lci/parser/parser.h>
 #include <lci/parser/unified_extractor.h>
 
@@ -1627,6 +1628,79 @@ TEST(UnifiedExtractorTest, AFunctionInAnObjectLiteralHasItsFacts) {
         ue.lookup_declaration(close->line, close->column);
     EXPECT_EQ(signature, "close: (hard, slow) =>");
     EXPECT_EQ(doc, "/** Shuts it. */");
+}
+
+// ---------------------------------------------------------------------------
+// GoogleTest: `TEST(Suite, Case) {...}` parses as a function called TEST
+// ---------------------------------------------------------------------------
+
+constexpr std::string_view kGoogleTests = R"(#include <gtest/gtest.h>
+namespace {
+TEST(Store, Opens) { if (ready()) { open(); } }
+TEST_F(StoreTest, Closes) { close(); }
+TEST_P(StoreParam,
+       Reads) { read(); }
+TYPED_TEST(StoreTyped, Writes) { write(); }
+TYPED_TEST_P(StoreTypedParam, Clears) { clear(); }
+TEST(Store, Opens) { open(); }
+int helper(int a, int b) { return a + b; }
+}
+)";
+
+TEST(UnifiedExtractorTest, AGoogleTestIsNamedBySuiteAndCase) {
+    // One symbol for each definition, and the two of one name on their lines.
+    EXPECT_EQ(symbols_of(Language::Cpp, ".cpp", kGoogleTests,
+                         SymbolType::Function),
+              (NamedLines{{"Store.Opens", 3},
+                          {"StoreTest.Closes", 4},
+                          {"StoreParam.Reads", 5},
+                          {"StoreTyped.Writes", 7},
+                          {"StoreTypedParam.Clears", 8},
+                          {"Store.Opens", 9},
+                          {"helper", 10}}));
+}
+
+TEST(UnifiedExtractorTest, AGoogleTestHasOneNameInEveryResult) {
+    auto tree = parse(Language::Cpp, kGoogleTests);
+    SideEffectAnalyzer effects("generic");
+    UnifiedExtractor ue;
+    ue.init(kGoogleTests, 1, ".cpp", "a_test.cpp");
+    ue.set_side_effect_sink(&effects);
+    ue.extract(tree.get());
+    const auto r = ue.get_results();
+    for (const auto& sym : r.symbols) {
+        if (sym.type != SymbolType::Function) continue;
+        EXPECT_NE(find_block(r, sym.name), nullptr) << sym.name;
+        EXPECT_TRUE(std::any_of(r.scopes.begin(), r.scopes.end(),
+                                [&](const ScopeInfo& scope) {
+                                    return scope.name == sym.name &&
+                                           scope.start_line == sym.line;
+                                }))
+            << sym.name;
+        EXPECT_TRUE(std::any_of(effects.results().begin(),
+                                effects.results().end(),
+                                [&](const auto& result) {
+                                    return result.second.function_name ==
+                                               sym.name &&
+                                           result.second.start_line == sym.line;
+                                }))
+            << sym.name << " at " << sym.line;
+    }
+}
+
+TEST(UnifiedExtractorTest, OnlyATestMacroWithTwoNamesIsRenamed) {
+    constexpr std::string_view src = R"(void Test(Suite, Case) {}
+void TEST(Suite suite, Case one) {}
+TEST(Suite) {}
+TEST(Suite, Case, Extra) {}
+BENCHMARK_F(Suite, Case) {}
+)";
+    EXPECT_EQ(symbols_of(Language::Cpp, ".cpp", src, SymbolType::Function),
+              (NamedLines{{"Test", 1},
+                          {"TEST", 2},
+                          {"TEST", 3},
+                          {"TEST", 4},
+                          {"BENCHMARK_F", 5}}));
 }
 
 }  // namespace lci::parser

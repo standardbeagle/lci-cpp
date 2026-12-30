@@ -950,6 +950,19 @@ bool UnifiedExtractor::is_declaration_node(std::string_view t) {
            t == "alias_declaration";
 }
 
+std::string_view UnifiedExtractor::cpp_function_name(TSNode node) {
+    const TSNode name_node = cpp_function_declarator_name(node);
+    if (ts_node_is_null(name_node)) return {};
+    const std::string_view name = node_text(name_node);
+    if (lang_ != LangId::Cpp) return name;
+    const auto [suite, test_case] = google_test_names(node, name);
+    if (ts_node_is_null(suite)) return name;
+    google_test_name_.assign(node_text(suite));
+    google_test_name_ += '.';
+    google_test_name_ += node_text(test_case);
+    return google_test_name_;
+}
+
 std::string_view UnifiedExtractor::extract_function_name(
     TSNode node, std::string_view node_type) {
     TSNode name_node = ts_node_child_by_field_name(
@@ -958,17 +971,10 @@ std::string_view UnifiedExtractor::extract_function_name(
         return node_text(name_node);
     }
 
-    // C/C++ style: declarator -> declarator, peeling pointer/reference
-    // wrappers (shared with the symbol path via cpp_function_declarator_name
-    // so the side-effect function key equals the symbol name).
-    TSNode decl = ts_node_child_by_field_name(
-        node, "declarator", static_cast<uint32_t>(std::strlen("declarator")));
-    if (!ts_node_is_null(decl)) {
-        TSNode peeled = cpp_function_declarator_name(node);
-        if (!ts_node_is_null(peeled)) {
-            return node_text(peeled);
-        }
-    }
+    // C/C++: shared with the symbol path, so that the side-effect function key
+    // equals the symbol name.
+    const std::string_view cpp_name = cpp_function_name(node);
+    if (!cpp_name.empty()) return cpp_name;
 
     // Kotlin: function_declaration has no `name` field — the first
     // simple_identifier child is the name.

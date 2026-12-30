@@ -189,7 +189,12 @@ class UnifiedExtractor {
     // Returns true if the node type represents a declaration.
     static bool is_declaration_node(std::string_view node_type);
 
-    // Extracts the function name from a function node.
+    // The name of a C/C++ function: `Suite.Case` for a GoogleTest, else as its
+    // declarator writes it. The view lasts until the next call.
+    std::string_view cpp_function_name(TSNode node);
+
+    // Extracts the function name from a function node. The view lasts until
+    // the next call.
     std::string_view extract_function_name(TSNode node,
                                            std::string_view node_type);
 
@@ -444,6 +449,8 @@ class UnifiedExtractor {
     FileID file_id_{};
     std::string_view ext_;
     std::string_view path_;
+    // What cpp_function_name puts together: no text of the file has it.
+    std::string google_test_name_;
     // Canonical language identity/family from language_map (the single
     // routing table), set once in init(). Every per-language dispatch in the
     // extractor reads these — never raw ext_ comparisons — so case-variant

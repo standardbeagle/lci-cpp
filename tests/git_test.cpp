@@ -2211,6 +2211,45 @@ TEST(GitAnalysis, CommitScopeOnAMergeAnalyzesTheFirstParentDiff) {
     fs::remove_all(repo);
 }
 
+TEST(GitAnalysis, ATestNamedByItsMacroIsNoNamingFinding) {
+    const auto repo = lci::test::unique_temp_dir("lci_git_test_names_");
+    std::filesystem::create_directories(repo);
+    ASSERT_TRUE(lci::test::run_git(repo, "init -q"));
+    std::ofstream(repo / "GLOSSARY.md")
+        << "**Worktree**: a second folder of the same repository.\n"
+           "_Avoid_: checkout, working copy\n";
+    ASSERT_TRUE(lci::test::run_git(repo, "add -A"));
+    ASSERT_TRUE(lci::test::run_git(
+        repo,
+        "-c user.email=fixture@lci.test -c user.name=lci-fixture "
+        "-c commit.gpgsign=false commit -q -m one"));
+    std::ofstream(repo / "calc.cpp")
+        << "TEST(Checkout, checkout_Folder) { run(); }\n"
+           "void CheckoutFolder() { run(); }\n";
+    ASSERT_TRUE(lci::test::run_git(repo, "add -A"));
+
+    Config cfg = make_default_config();
+    cfg.project.root = repo.string();
+    MasterIndex index(cfg);
+    ASSERT_TRUE(index.index_directory(repo.string()));
+    Provider p;
+    ASSERT_TRUE(Provider::create(repo.string(), p));
+    Analyzer analyzer(p, index);
+    AnalysisParams params = AnalysisParams::defaults();
+    params.scope = AnalysisScope::Staged;
+    params.focus = {"naming", "words"};
+    AnalysisReport report;
+    ASSERT_TRUE(analyzer.analyze(params, report));
+    bool function_found = false;
+    for (const auto& f : report.naming_issues) {
+        EXPECT_EQ(f.new_symbol.name, "CheckoutFolder") << f.issue;
+        function_found |= f.new_symbol.name == "CheckoutFolder";
+    }
+    EXPECT_TRUE(function_found) << "the check has to have run";
+
+    std::filesystem::remove_all(repo);
+}
+
 // ============================================================================
 // Duplicate findings
 // ============================================================================

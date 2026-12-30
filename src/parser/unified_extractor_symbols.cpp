@@ -523,17 +523,8 @@ void UnifiedExtractor::extract_function(TSNode node,
         name = node_text(name_node);
     }
 
-    // C++ function_definition: declarator -> declarator. Pointer/reference
-    // return types wrap the function_declarator in pointer_declarator /
-    // reference_declarator layers; without peeling them, `void* f(size_t)`
-    // extracted the NAME "f(size_t bytes)" — a symbol no reference can
-    // ever resolve to by name. Shared peel: cpp_function_declarator_name.
-    if (name.empty()) {
-        TSNode peeled = cpp_function_declarator_name(node);
-        if (!ts_node_is_null(peeled)) {
-            name = node_text(peeled);
-        }
-    }
+    // C/C++: the name is in the declarator.
+    if (name.empty()) name = cpp_function_name(node);
 
     // Kotlin function_declaration is fieldless: the name is a simple_identifier
     // child rather than a `name` field.
