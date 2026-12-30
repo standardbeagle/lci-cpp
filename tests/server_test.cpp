@@ -23,6 +23,7 @@
 #include <string>
 #include <string_view>
 #include <thread>
+#include <tuple>
 #include <vector>
 
 #include <httplib.h>
@@ -1189,6 +1190,12 @@ class DefinitionKindSignatureTest : public ::testing::Test {
                         "    return k;\n"
                         "  }\n"
                         "}\n");
+        // Several symbols declared on one line.
+        tmp_.write_file("plan.cpp", "struct Plan { Plan(int); };\n");
+        tmp_.write_file("size.ts",
+                        "export function size(x: string): number; "
+                        "export function size(x: any): number { return 1; }\n");
+        tmp_.write_file("protos.cpp", "void f(int), g(int);\n");
 
         config_.project.root = tmp_.path().string();
         config_.project.name = "test";
@@ -1288,6 +1295,33 @@ TEST_F(DefinitionKindSignatureTest, RealKindAndSignatureAcrossLanguages) {
         EXPECT_TRUE(d.contains("line"));
         EXPECT_TRUE(d.contains("column"));
     }
+}
+
+// Symbols that share a line, and even a name, each keep their own row.
+TEST_F(DefinitionKindSignatureTest, SymbolsOnOneLineKeepTheirOwnIdentity) {
+    // name, type, declaration
+    using Row = std::tuple<std::string, std::string, bool>;
+    const auto rows = [&](const std::string& pattern) {
+        auto cli = test::make_test_http_client(socket_path_);
+        nlohmann::json body{{"pattern", pattern}};
+        auto res = cli.Post("/definition", body.dump(), "application/json");
+        std::vector<Row> out;
+        if (!res) return out;
+        const auto j = nlohmann::json::parse(res->body);
+        for (const auto& d : j.at("definitions")) {
+            EXPECT_FALSE(d.value("signature", "").empty()) << d.dump();
+            out.emplace_back(d.value("name", ""), d.value("type", ""),
+                             d.value("declaration", false));
+        }
+        return out;
+    };
+
+    EXPECT_EQ(rows("Plan"), (std::vector<Row>{{"Plan", "struct", false},
+                                              {"Plan", "constructor", true}}));
+    EXPECT_EQ(rows("size"), (std::vector<Row>{{"size", "function", false},
+                                              {"size", "function", true}}));
+    EXPECT_EQ(rows("f"), (std::vector<Row>{{"f", "function", true}}));
+    EXPECT_EQ(rows("g"), (std::vector<Row>{{"g", "function", true}}));
 }
 
 TEST_F(ServerTest, ReferencesEndpoint) {

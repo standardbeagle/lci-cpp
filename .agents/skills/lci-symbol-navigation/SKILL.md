@@ -26,7 +26,7 @@ Symbol navigation answers "where is X defined, who references it, who calls it, 
 | MCP `browse_file` | `src/mcp/handlers_explore.cpp:1134` (handler `:861`) | `file` glob or `file_id`; `show_stats`; `ambiguous[]` on basename collision |
 | MCP `callers` | `src/mcp/handlers_explore.cpp:1169` (handler `:832`) | `name`; `max` clamp [1,1000]; shared report builder |
 | MCP `find_files` | `src/mcp/handlers_core.cpp:329` -> `handle_find_files` `src/mcp/handlers_find_files.cpp` | fuzzy + glob; `filter`, `flags` (`ci`,`exact`), `directory`, `include_hidden`; `max` clamp [1,200] |
-| HTTP POST `/definition` | `src/server/server.cpp:1201` -> `handle_definition` `src/server/handlers_search.cpp:141` | `search_definitions` text hit, then nearest indexed symbol supplies kind + signature |
+| HTTP POST `/definition` | `src/server/server.cpp:1201` -> `handle_definition` `src/server/handlers_search.cpp:141` | `search_definitions` looks the name up in the symbol table; each row carries its `symbol_id`, and that symbol supplies kind, signature line and `declaration` |
 | HTTP POST `/references` | `src/server/server.cpp:1205` -> `handle_references` `src/server/handlers_search.cpp:235` | `search_with_options` text search, 5 context lines |
 | HTTP POST `/callers` | `src/server/server.cpp:1209` -> `handle_callers` `src/server/handlers_search.cpp:301` | `max_callers` default 50, cap 1000 |
 | HTTP POST `/tree` | `src/server/server.cpp:1213` -> `handle_tree` `src/server/server_endpoints.cpp:469` | `function_name`, `max_depth` (0 -> 10); `build_function_tree` |
@@ -67,12 +67,12 @@ Core
 - `src/core/symbol_store.cpp`, `include/lci/core/symbol_store.h` — `SymbolStore` (`get_symbols_by_file`, `get_symbols_by_name`, `get_entry_points`) and `SymbolLocationIndex` (`find_symbol_at_position`, `find_symbol_id_at_line`).
 - `src/analysis/call_graph.cpp`, `include/lci/analysis/call_graph.h` — `CallGraph` (Tarjan SCC, reach, betweenness, Louvain). Consumed by insight and module analysis, not by the navigation endpoints; callers/tree walk the tracker directly.
 - `include/lci/symbol.h` — `Symbol` (name, type, file_id, line/column, end_line, visibility, `declaration_only`), `EnhancedSymbol` (id, ref counts, `scope_chain`, `signature`, `doc_comment`, `complexity`, `receiver_type`, flags).
-- In C, C++ and TypeScript a call goes to a prototype only when no body is found: `resolve_reference_target` passes them over, then `resolve_to_prototype` looks for one and for its `Type::name` body. `find_symbols_by_name` gives bodies first.
+- In C, C++ and TypeScript a call goes to a prototype only when no body is found: `resolve_reference_target` passes them over, then `resolve_to_prototype` looks for one and for its `Type::name` body. For a call from production code neither may be in a low-quality file such as a test (`Snapshot::can_reach_file`), so a stub or mock is no body there. `find_symbols_by_name` gives bodies first.
 - `include/lci/reference.h` — `ReferenceType`, `RefStrength`, `Reference`, `Import`.
 - `include/lci/scope.h` — `BlockBoundary`, `ScopeInfo`, `SymbolScope` (scope chains behind `Scope:` lines and receiver derivation).
 - `include/lci/idcodec.h` — base-63 `encode_symbol_id` / `decode_symbol_id`, `encode_file_id`, `CompositeID` (ids are `file<<32|local`, not sequential).
 - `include/lci/pagination.h` — `PageWindow` / `normalize_page`: `max<=0` -> default, cap, negative offset -> 0, `has_more`.
-- `src/indexing/master_index_search.cpp:121` `search_definitions`, `:129` `search_references` — the text-search paths behind `/definition` and `/references`.
+- `src/indexing/master_index_search.cpp:121` `search_definitions`, `:129` `search_references` — the symbol-table lookup behind `/definition`, and incoming references by symbol.
 
 Tests
 - `tests/cli_test.cpp` — `CliDefDiagnosisTest`, `CliRefsPartitionTest`, `SymbolFiltersSort`, `NameAggregation`, `TreeFormatter*`, `CommandsJsonTest`.
@@ -99,7 +99,7 @@ No `.lci.kdl` key is specific to this area. What reaches it:
 
 ## Invariants and traps
 
-- `/definition` and `/references` are text searches, not symbol-table lookups (`src/server/handlers_search.cpp:141-300`). `def` is decorated afterwards with the nearest indexed symbol's kind and signature; `refs` returns every textual occurrence and the CLI masks comment/string hits (`src/cli/commands.cpp`, `CliRefsPartitionTest`). Resolved, receiver-aware edges exist only in `callers`, `tree`, `inspect` callers/callees and `get_context`.
+- `/definition` is a symbol-table lookup by name, `/references` a text search (`src/server/handlers_search.cpp`). A `def` row is resolved by `SearchResult::symbol_id`, never by line, since symbols can share a line, a name and a span; its column is the first occurrence of the name on the line, so same-name rows of one line share it. `refs` returns every textual occurrence and the CLI masks comment/string hits (`src/cli/commands.cpp`, `CliRefsPartitionTest`). Resolved, receiver-aware edges exist only in `callers`, `tree`, `inspect` callers/callees and `get_context`.
 - `callers`, `list_symbols` and `browse_file` outputs sort by (file_path, line) or name before emit; `browse_file` picks the lexicographically smallest path on basename collision and reports `ambiguous[]` (`handlers_explore.cpp:861-1046`). Hash-order determinism must be proven in separate processes (`.claude/rules/karpathy-principles.md` rule 4).
 - Confirmed callers exclude dynamic (foreign receiver, bodiless declaration) and unresolved sites; those are listed separately and never counted in `total_callers`. `summary`, the first line of `lci callers`, counts every kind, so that a method called only through an injected field never reads as "0 callers" (`include/lci/core/callers_report.h`). Call sites in a language family that has no definition of the name are counted, not listed.
 - Outlines (`browse`, `/browse-file`, `browse_file`) share `build_file_outline` (`src/core/file_outline.cpp`): it leaves out function-local variables and parameters (`Symbol::is_local`, set by the extractor) unless asked, and every surface reports how many it left out and how to get them. A new cap or filter has to do the same.
@@ -157,7 +157,7 @@ lci claims in this area:
 
 | Axis | lci | How to check the competitor | Notes |
 |---|---|---|---|
-| Definition lookup | Text search + nearest indexed symbol (`handlers_search.cpp:141`) | ctags: `readtags`; LSP: `textDocument/definition`; SCIP: `scip snapshot` | lci's `def` can return several same-named hits across languages; LSP resolves one per call site |
+| Definition lookup | Symbol table by name (`handle_definition`, `handlers_search.cpp`) | ctags: `readtags`; LSP: `textDocument/definition`; SCIP: `scip snapshot` | lci's `def` can return several same-named hits across languages; LSP resolves one per call site |
 | References | Textual occurrences, comment/string masked client-side | LSP `textDocument/references`; cscope `-L1`; GNU global `global -r` | lci refs are lexical; precision on common names is lower than LSP by construction |
 | Callers | Resolved call edges grouped by enclosing function, dynamic/unresolved split | LSP `callHierarchy/incomingCalls`; cscope `-L3`; gopls `call hierarchy` | lci is cross-language and index-wide in one call; LSP is per language server |
 | Call tree | `build_function_tree`, depth-capped, cycle-marked in `get_context` | LSP outgoing calls recursed by the client; Sourcegraph has no tree view | `/tree` risk fields are stubs (see traps) |
