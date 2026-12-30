@@ -21,15 +21,15 @@ tier "unit" {
 }
 
 // Application models that no driver runs against lci yet. The list may only get shorter: a driver
-// (a statewalk "run" node, as in the scenarios tier) takes its model off it.
-known-undriven "models/races/failed-build-race.kdl"
-known-undriven "models/races/flush-during-rewatch-race.kdl"
-known-undriven "models/races/half-written-index-race.kdl"
-known-undriven "models/races/late-engine-race.kdl"
-known-undriven "models/races/lost-events-race.kdl"
+// (a statewalk "run" node, as in the scenarios tier) takes its model off it. Beside each, its Worktrack task.
+known-undriven "models/races/failed-build-race.kdl" // 01mb3z9mzfqzb7qwftzact86wa
+known-undriven "models/races/flush-during-rewatch-race.kdl" // 01mb3z9r42jmqaeeejmypj8cyf
+known-undriven "models/races/half-written-index-race.kdl" // 01mb3z9ntavp6ysr1d63m05ba2
+known-undriven "models/races/late-engine-race.kdl" // 01mb3z9pky4zwd4cnehdk8w587
+known-undriven "models/races/lost-events-race.kdl" // 01mb3z9qddfw061wss1jqbb7a7
 known-undriven "models/races/shutdown-right-root.kdl"
-known-undriven "models/races/shutdown-wait-race.kdl"
-known-undriven "models/races/worktree-copy-race.kdl"
+known-undriven "models/races/shutdown-wait-race.kdl" // 01mb3z9k9atqk17186ae0444cv
+known-undriven "models/races/worktree-copy-race.kdl" // 01mb3z9m51wbra5pm23h1degmb
 
 // The models: each application model checked, and each concept model in races/unprotected (a race
 // with its protection taken out), which must still break.
