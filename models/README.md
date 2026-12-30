@@ -51,6 +51,36 @@ Every model says on its `model` line what it is about:
 A new application model without a driver fails the `models` tier. The four in `statewalk/` are driven, by
 `driver/lci_driver.py` in the `scenarios` tier; the eight in `races/` are on the list.
 
+## State spaces
+
+lci has several small state spaces rather than one large one. The sizes are of 2026-12-30, with statewalk 1.10.0: the states
+`statewalk check` reaches, and the scenarios and actions that a full run needs (every move, every pair of moves that
+can follow each other; refusals only for `server-lifecycle`).
+
+| space | states | scenarios | actions | evidence |
+|---|---|---|---|---|
+| `server-lifecycle` | 4 | 96 | 259 | driven, **in part**: CI has no second build, so the 53 scenarios with `query2` or `Ready2` are not checked there (`run.sh --lci-next` checks them) |
+| `freshness-unwatched` | 5 | 83 | 301 | driven, every move and pair |
+| `freshness-watched` | 2 | 32 | 76 | driven, every move and pair |
+| `worktree-lifecycle` | 6 | 210 | 774 | driven, every move and pair |
+| `failed-build-race` | 6 | 9 | 20 | the design only; no driver yet |
+| `half-written-index-race` | 8 | 8 | 13 | the design only; no driver yet |
+| `late-engine-race` | 11 | 38 | 132 | the design only; no driver yet |
+| `lost-events-race` | 9 | 15 | 40 | the design only; no driver yet |
+| `flush-during-rewatch-race` | 12 | 19 | 59 | the design only; no driver yet |
+| `shutdown-wait-race` | 8 | 13 | 37 | the design only; no driver yet |
+| `shutdown-right-root` | 10 | 12 | 20 | the design only; no driver yet |
+| `worktree-copy-race` | 22 | 51 | 190 | the design only; no driver yet |
+| index under a watcher, reindexing and several clients (`tla/MC.tla`) | up to 6.7 million | | | a proof of the design for the finite instance; too large to drive |
+| watch path against shutdown (`tla/WatchShutdown.tla`) | 17 | | | a proof of the design |
+
+- A pair is of two moves of one machine. In a race model, with several machines, the scenarios do not walk every
+  interleaving; `check` does, on the design.
+- `check`, TLC and the unprotected variants say nothing about lci's code. What runs the code beside the index's TLA+ is
+  the four driven models, one step at a time, and the overlapping cases that ctest and `repro/` stage: the tests named under
+  [Findings](#findings). Other interleavings of the real index are not covered.
+- Not covered by any model: refusals of the freshness and worktree models, whose actions are files' and git's own.
+
 ## Running it
 
 Under [testwalk](https://github.com/standardbeagle/testwalk) (0.8.0 or later, with statewalk 1.10.0), `testwalk.kdl` at the root runs these
