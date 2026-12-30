@@ -254,7 +254,8 @@ struct GitAnalyzeRequest {
 
 struct ListSymbolsRequest {
     std::string kind;
-    std::string file;
+    std::string file;       // part of the path
+    std::string file_glob;  // see glob_match_path_or_basename
     std::optional<bool> exported;
     std::string name;
     std::string receiver;

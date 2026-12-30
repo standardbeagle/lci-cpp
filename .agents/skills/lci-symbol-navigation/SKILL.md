@@ -46,7 +46,7 @@ Entry
 - `src/cli/commands.cpp` — `run_def`, `run_refs` (lexical partition using `ast_filters` comment/string masks), `run_callers`, `run_tree`, `run_list`.
 - `src/cli/commands_query.cpp` — `run_symbols`, `run_inspect`, `run_browse`; text and JSON renderers.
 - `src/cli/tree_formatter.h` — `format_tree`, `format_text`, `format_compact`, agent mode; pure, unit-tested.
-- `src/cli/symbol_filters.h` — `glob_match`, `apply_file_glob`, `sort_symbols`, `apply_max_limit` for the CLI-side pass.
+- `src/cli/symbol_filters.h` — `is_glob_pattern`, `sort_symbols`, `apply_max_limit` for the CLI-side pass. The server applies a glob `--file` (`file_glob`, `glob_match_path_or_basename` in `src/core/symbol_filter.cpp`).
 - `src/cli/name_aggregation.h` — caller-name folding used in text output (test callers demoted).
 - `src/cli/ast_filters.h` — comment/string classification reused by `refs` to split code from lexical hits.
 - `src/cli/cli_core.cpp` — `ensure_server_running`, `load_config_with_overrides` (every verb starts here).

@@ -201,6 +201,8 @@ def main() -> int:
     with tempfile.TemporaryDirectory(prefix="lci-docs-", dir="/tmp") as tmp:
         program = Program(args.lci, Path(tmp))
         try:
+            # The first answer can begin with the wait for the index, which no page shows.
+            program.command("search", "parcels")
             pages = {REFERENCE: reference(program), EXAMPLES: examples(program, EXAMPLES.read_text())}
         finally:
             program.close()

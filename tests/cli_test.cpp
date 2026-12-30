@@ -25,6 +25,7 @@
 #include <lci/config.h>
 #include <lci/core/portable.h>
 #include <lci/core/subprocess.h>
+#include <lci/core/symbol_filter.h>
 #include <lci/language_map.h>
 #include <lci/search/search_options.h>
 #include <lci/server/client.h>
@@ -1255,81 +1256,53 @@ TEST(SymbolFiltersIsGlob, BareSubstringIsNotGlob) {
 }
 
 TEST(SymbolFiltersGlobMatch, StarDoesNotCrossSlash) {
-    EXPECT_TRUE(sf::glob_match("*.cpp", "main.cpp"));
-    EXPECT_FALSE(sf::glob_match("*.cpp", "src/main.cpp"));
+    EXPECT_TRUE(lci::glob_match_segment("*.cpp", "main.cpp"));
+    EXPECT_FALSE(lci::glob_match_segment("*.cpp", "src/main.cpp"));
 }
 
 TEST(SymbolFiltersGlobMatch, QuestionMarkMatchesOneNonSlash) {
-    EXPECT_TRUE(sf::glob_match("foo.?pp", "foo.cpp"));
-    EXPECT_TRUE(sf::glob_match("foo.?pp", "foo.hpp"));
-    EXPECT_FALSE(sf::glob_match("foo.?pp", "foo.pp"));
-    EXPECT_FALSE(sf::glob_match("foo.??", "foo./x"));
+    EXPECT_TRUE(lci::glob_match_segment("foo.?pp", "foo.cpp"));
+    EXPECT_TRUE(lci::glob_match_segment("foo.?pp", "foo.hpp"));
+    EXPECT_FALSE(lci::glob_match_segment("foo.?pp", "foo.pp"));
+    EXPECT_FALSE(lci::glob_match_segment("foo.??", "foo./x"));
 }
 
 TEST(SymbolFiltersGlobMatch, ExactMatch) {
-    EXPECT_TRUE(sf::glob_match("commands.cpp", "commands.cpp"));
-    EXPECT_FALSE(sf::glob_match("commands.cpp", "commands.h"));
+    EXPECT_TRUE(lci::glob_match_segment("commands.cpp", "commands.cpp"));
+    EXPECT_FALSE(lci::glob_match_segment("commands.cpp", "commands.h"));
 }
 
 TEST(SymbolFiltersGlobMatch, EmptyPatternMatchesEmptyOnly) {
-    EXPECT_TRUE(sf::glob_match("", ""));
-    EXPECT_FALSE(sf::glob_match("", "anything"));
+    EXPECT_TRUE(lci::glob_match_segment("", ""));
+    EXPECT_FALSE(lci::glob_match_segment("", "anything"));
 }
 
 TEST(SymbolFiltersGlobMatch, TrailingStar) {
-    EXPECT_TRUE(sf::glob_match("foo*", "foobar"));
-    EXPECT_TRUE(sf::glob_match("foo*", "foo"));
-    EXPECT_FALSE(sf::glob_match("foo*", "foo/bar"));
+    EXPECT_TRUE(lci::glob_match_segment("foo*", "foobar"));
+    EXPECT_TRUE(lci::glob_match_segment("foo*", "foo"));
+    EXPECT_FALSE(lci::glob_match_segment("foo*", "foo/bar"));
 }
 
 TEST(SymbolFiltersGlobMatch, LeadingStar) {
-    EXPECT_TRUE(sf::glob_match("*foo", "barfoo"));
-    EXPECT_TRUE(sf::glob_match("*foo", "foo"));
-    EXPECT_FALSE(sf::glob_match("*foo", "bar/foo"));
+    EXPECT_TRUE(lci::glob_match_segment("*foo", "barfoo"));
+    EXPECT_TRUE(lci::glob_match_segment("*foo", "foo"));
+    EXPECT_FALSE(lci::glob_match_segment("*foo", "bar/foo"));
 }
 
 TEST(SymbolFiltersGlobPathOrBasename, FullPathHit) {
-    EXPECT_TRUE(sf::glob_match_path_or_basename("src/cli/*.cpp",
-                                                "src/cli/commands.cpp"));
+    EXPECT_TRUE(lci::glob_match_path_or_basename("src/cli/*.cpp",
+                                                 "src/cli/commands.cpp"));
 }
 
 TEST(SymbolFiltersGlobPathOrBasename, BasenameFallback) {
     // *.cpp will not match a path with a slash, but matches the basename.
-    EXPECT_TRUE(sf::glob_match_path_or_basename("*.cpp",
-                                                "src/cli/commands.cpp"));
-}
-
-TEST(SymbolFiltersGlobPathOrBasename, NoMatchReturnsFalse) {
-    EXPECT_FALSE(sf::glob_match_path_or_basename("*.go",
+    EXPECT_TRUE(lci::glob_match_path_or_basename("*.cpp",
                                                  "src/cli/commands.cpp"));
 }
 
-TEST(SymbolFiltersApplyFileGlob, EmptyPatternIsPassthrough) {
-    nlohmann::json arr = nlohmann::json::array();
-    arr.push_back({{"file", "a.cpp"}, {"name", "x"}});
-    arr.push_back({{"file", "b.go"}, {"name", "y"}});
-    auto out = sf::apply_file_glob(arr, "");
-    EXPECT_EQ(out.size(), 2u);
-}
-
-TEST(SymbolFiltersApplyFileGlob, FiltersByExtension) {
-    nlohmann::json arr = nlohmann::json::array();
-    arr.push_back({{"file", "src/a.cpp"}, {"name", "a"}});
-    arr.push_back({{"file", "src/b.go"}, {"name", "b"}});
-    arr.push_back({{"file", "src/c.cpp"}, {"name", "c"}});
-    auto out = sf::apply_file_glob(arr, "*.cpp");
-    ASSERT_EQ(out.size(), 2u);
-    EXPECT_EQ(out[0]["name"].get<std::string>(), "a");
-    EXPECT_EQ(out[1]["name"].get<std::string>(), "c");
-}
-
-TEST(SymbolFiltersApplyFileGlob, MissingFileFieldIsDropped) {
-    nlohmann::json arr = nlohmann::json::array();
-    arr.push_back({{"name", "noFile"}});
-    arr.push_back({{"file", "x.cpp"}, {"name", "ok"}});
-    auto out = sf::apply_file_glob(arr, "*.cpp");
-    ASSERT_EQ(out.size(), 1u);
-    EXPECT_EQ(out[0]["name"].get<std::string>(), "ok");
+TEST(SymbolFiltersGlobPathOrBasename, NoMatchReturnsFalse) {
+    EXPECT_FALSE(lci::glob_match_path_or_basename("*.go",
+                                                  "src/cli/commands.cpp"));
 }
 
 TEST(SymbolFiltersSort, EmptyKeyIsPassthrough) {
@@ -4057,7 +4030,7 @@ TEST(SymbolsPagingTest, AsksTheServerForNoMoreThanMax) {
     const auto root = lci::test::unique_temp_dir("lci_symbols_max_");
     fs::create_directories(root);
 
-    constexpr int kFiles = 40;
+    constexpr int kFiles = 20;
     constexpr int kPerFile = 500;
     constexpr int kTotal = kFiles * kPerFile;
     for (int f = 0; f < kFiles; ++f) {
@@ -4071,51 +4044,66 @@ TEST(SymbolsPagingTest, AsksTheServerForNoMoreThanMax) {
         write_corpus_file(root, "part" + std::to_string(f) + ".ts", content);
     }
 
-    auto list = [&](const std::string& sort, int max) {
+    // Only a call without the glob lists this one, first in every sort order.
+    write_corpus_file(root, "a.ts",
+                      "export function a(x: number, y: number): void {}\n");
+
+    struct Listing {
+        std::string glob;  // empty = no --file
+        int total;
+    };
+    const Listing listings[] = {{"", kTotal + 1}, {"part*.ts", kTotal}};
+
+    auto list = [&](const Listing& of, const std::string& sort, int max) {
+        std::vector<std::string> args = {lci_bin.string(), "symbols", "--json",
+                                         "--sort", sort, "-m",
+                                         std::to_string(max)};
+        if (!of.glob.empty()) {
+            args.insert(args.end(), {"--file", of.glob});
+        }
         std::string out;
-        EXPECT_TRUE(run_lci_search(lci_bin, root,
-                                   {lci_bin.string(), "symbols", "--json",
-                                    "--sort", sort, "-m", std::to_string(max)},
-                                   out))
-            << out;
+        EXPECT_TRUE(run_lci_search(lci_bin, root, args, out)) << out;
         return nlohmann::json::parse(out);
     };
 
-    // The rows are the head of the whole sorted list, also past one page.
-    for (const std::string sort : {"name", "line", "params"}) {
-        const auto all = list(sort, kTotal);
-        ASSERT_EQ(all.at("symbols").size(), static_cast<size_t>(kTotal));
-        EXPECT_FALSE(all.at("has_more").get<bool>());
-        for (const int max : {1, 500, 700}) {
-            const auto head = list(sort, max);
-            ASSERT_EQ(head.at("symbols").size(), static_cast<size_t>(max));
-            EXPECT_EQ(head.at("total"), kTotal);
-            EXPECT_EQ(head.at("showing"), max);
-            EXPECT_TRUE(head.at("has_more").get<bool>());
-            for (int i = 0; i < max; ++i) {
-                ASSERT_EQ(head.at("symbols")[i], all.at("symbols")[i])
-                    << sort << " max " << max << " row " << i;
+    for (const Listing& of : listings) {
+        SCOPED_TRACE("--file '" + of.glob + "'");
+        // The rows are the head of the whole sorted list, also past one page.
+        for (const std::string sort : {"name", "line", "params"}) {
+            const auto all = list(of, sort, of.total);
+            ASSERT_EQ(all.at("symbols").size(), static_cast<size_t>(of.total));
+            EXPECT_FALSE(all.at("has_more").get<bool>());
+            for (const int max : {1, 500, 700}) {
+                const auto head = list(of, sort, max);
+                ASSERT_EQ(head.at("symbols").size(), static_cast<size_t>(max));
+                EXPECT_EQ(head.at("total"), of.total);
+                EXPECT_EQ(head.at("showing"), max);
+                EXPECT_TRUE(head.at("has_more").get<bool>());
+                for (int i = 0; i < max; ++i) {
+                    ASSERT_EQ(head.at("symbols")[i], all.at("symbols")[i])
+                        << sort << " max " << max << " row " << i;
+                }
             }
         }
-    }
 
-    // One page against forty. Best of five, by turns, and a ratio: load on the
-    // machine slows both sides.
-    auto timed = [&](int max) {
-        const auto start = std::chrono::steady_clock::now();
-        list("name", max);
-        return std::chrono::duration<double, std::milli>(
-                   std::chrono::steady_clock::now() - start)
-            .count();
-    };
-    double one = timed(1);
-    double all = timed(kTotal);
-    for (int i = 1; i < 5; ++i) {
-        one = std::min(one, timed(1));
-        all = std::min(all, timed(kTotal));
+        // One page against twenty. Best of five, by turns, and a ratio: load on
+        // the machine slows both sides.
+        auto timed = [&](int max) {
+            const auto start = std::chrono::steady_clock::now();
+            list(of, "name", max);
+            return std::chrono::duration<double, std::milli>(
+                       std::chrono::steady_clock::now() - start)
+                .count();
+        };
+        double one = timed(1);
+        double all = timed(of.total);
+        for (int i = 1; i < 5; ++i) {
+            one = std::min(one, timed(1));
+            all = std::min(all, timed(of.total));
+        }
+        EXPECT_LT(one * 3, all) << "one row " << one << " ms, all rows " << all
+                                << " ms";
     }
-    EXPECT_LT(one * 3, all) << "one row " << one << " ms, all rows " << all
-                            << " ms";
 
     shutdown_lci_server(lci_bin, root);
     std::error_code ec;

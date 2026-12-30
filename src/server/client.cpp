@@ -401,6 +401,7 @@ std::optional<nlohmann::json> Client::list_symbols(
     const ListSymbolsRequest& req, std::string& error) {
     nlohmann::json body = {{"kind", req.kind}};
     if (!req.file.empty()) body["file"] = req.file;
+    if (!req.file_glob.empty()) body["file_glob"] = req.file_glob;
     if (req.exported.has_value()) body["exported"] = *req.exported;
     if (!req.name.empty()) body["name"] = req.name;
     if (!req.receiver.empty()) body["receiver"] = req.receiver;
