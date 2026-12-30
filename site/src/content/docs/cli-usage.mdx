@@ -6,8 +6,8 @@ description: lci's command-line surface — search, grep, symbol lookup, git ana
 import { Aside } from '@astrojs/starlight/components';
 
 Every command supports `--help`. Global flags (`-c/--config`, `-r/--root`,
-`--include`, `--exclude`, `-d/--daemon`) apply across subcommands and can be
-set via `.lci.kdl`.
+`--include`, `--exclude`) apply across subcommands and can be set via
+`.lci.kdl`.
 
 ```sh
 lci --help
@@ -34,8 +34,7 @@ Notable flags: `-i/--case-insensitive`, `-j/--json`, `-E/--regex`,
 `--invert-match` (show non-matching lines), `--patterns` (repeatable,
 OR'd with the positional pattern), `--group` (per-file output: path once,
 total count, per-term counts, line numbers — for OR queries like `A|B` or
-`--patterns`), `--template-strings` (with `--strings-only`, also match
-template strings such as `` sql`` `` / `` gql`` ``).
+`--patterns`).
 
 ```sh
 lci search "myFunction"

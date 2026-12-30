@@ -21,8 +21,8 @@ for footprint comparisons with other tools.
 | `lci list [-v]` (alias `ls`) | `src/cli/main.cpp:650` -> `src/cli/commands.cpp:816` | Stand-alone `FileScanner` walk, does not query the server. One absolute path per line. |
 | `lci --test-run` (hidden global) | `src/cli/main.cpp:82`, helper at `:499`, dispatch `:987` | Emits the file list the indexer would consume; same scanner as `list`. |
 | `lci --profile-cpu PATH` / `--profile-memory PATH` (hidden global) | `src/cli/main.cpp:88`, `:91`, pre-parse at `:1015-1034` | gperftools; fail fast when built without `LCI_ENABLE_GPERFTOOLS` (`src/cli/profiling.cpp:37`, `:65`). |
-| `lci search --cpu-profile/--mem-profile/--compare-search` | `src/cli/main.cpp:228-238`, `src/cli/search.cpp:147`, `:278` | Per-search profile scope. `--compare-search` prints a note that the legacy path is gone. |
-| `lci debug info [-v] [--incremental]` (alias `dbg i`) | `src/cli/main.cpp:716` -> `src/cli/debug.cpp:77` | Root, socket, ready/indexing state, file/symbol counts, threads, RSS. |
+| `lci search --cpu-profile/--mem-profile` | `src/cli/main.cpp:228-238`, `src/cli/search.cpp:147`, `:278` | Per-search profile scope. |
+| `lci debug info [-v]` (alias `dbg i`) | `src/cli/main.cpp:716` -> `src/cli/debug.cpp:77` | Root, socket, ready/indexing state, file/symbol counts, threads, RSS. |
 | `lci debug validate` | `src/cli/debug.cpp` `run_debug_validate` -> `POST /validate` | Seven checks over one index generation (`src/indexing/index_consistency.cpp`); exit 1 on a violation or with no server. |
 | `lci debug deps` / `lci debug graph` | `src/cli/main.cpp:754`, `:792` -> `src/cli/debug.cpp:170`, `:174` | Fail-fast stubs, exit 1: symbol-linker engine deleted (S9). |
 | `lci debug export -o FILE` | `src/cli/main.cpp:767` -> `src/cli/debug.cpp:180` | Writes status+stats JSON to a file. |
@@ -104,7 +104,7 @@ $LCI --version
 $LCI status -r $ROOT; $LCI status --json -r $ROOT
 $LCI list -r $ROOT | wc -l          # 1356 on 2026-09-08
 $LCI --test-run -r $ROOT | head
-$LCI debug info -r $ROOT; $LCI debug info --incremental -r $ROOT
+$LCI debug info -r $ROOT
 $LCI debug validate; echo "exit=$?"  # 0 and seven checks with a server running
 $LCI debug export -o $S/dbg.json -r $ROOT
 $LCI debug memprofile --top 10 -r $ROOT
