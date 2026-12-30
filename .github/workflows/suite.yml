@@ -149,6 +149,16 @@ jobs:
           export PATH="$HOME/.dotnet/tools:$PATH"
           models/run.sh --lci build/release/src/lci --out build/models --only run
 
+      # What each failed scenario did and saw, and the logs of its servers.
+      - name: Keep the model results
+        if: failure() && matrix.preset == 'release' && matrix.cc == 'gcc-13'
+        uses: actions/upload-artifact@v4
+        with:
+          name: model-results-${{ github.run_attempt }}
+          path: build/models
+          retention-days: 14
+          if-no-files-found: ignore
+
       # gtest's GTEST_SKIP exits 0, so a suite whose corpora are absent
       # (real_projects/*, smoke corpora: untracked, wiped by checkout) reads
       # as passed. Surface every skip as an annotation so a green run cannot
