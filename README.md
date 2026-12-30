@@ -113,6 +113,9 @@ newer (Ubuntu 24.04 or equivalent). The `.deb` and
 
 ## What it does
 
+Know the question but not the command? [I want to ...](docs/I-WANT-TO.md) goes from finding code by its meaning, naming
+something new or reading one function to the command, the MCP call, a real answer and its limits.
+
 | Surface | Use |
 |---------|-----|
 | `lci search PATTERN` | substring + symbol-aware ranked search across the corpus |
@@ -131,16 +134,13 @@ newer (Ubuntu 24.04 or equivalent). The `.deb` and
 | `lci shutdown [--all]` | stop the server for this root, or every one of them |
 | `lci status` | index health + runtime metrics |
 
-Full CLI reference: `lci --help` or `lci <command> --help`.
+Every command and option: [`docs/REFERENCE.md`](docs/REFERENCE.md), or `lci <command> --help`.
 
 ### MCP tools
 
-`lci mcp` exposes 17 tools to AI assistants: `search`, `find_files`,
-`get_context`, `context`, `list_symbols`, `inspect_symbol`, `browse_file`,
-`show`, `dict`, `callers`, `semantic_annotations`, `side_effects`, `code_insight`,
-`git_analysis`, `index_stats`, `debug_info`, and `info`. `code_insight`
-emits its report in LCF (LCI Compact Format), a token-dense, agent-oriented
-layout; `show` returns source text, and the other tools return structured JSON.
+`lci mcp` gives AI assistants the same index as [tools](docs/TOOLS.md#tool-index):
+what each one answers, since which version, and where it differs from the
+command line.
 
 `lci mcp --tools search,callers,info` serves only the named tools: `tools/list`
 carries only their schemas, and a call to any other tool is refused with the
@@ -148,14 +148,6 @@ unknown-tool error; `info` lists and describes only the served tools. Names
 are comma-separated, whitespace around each is trimmed, and an unknown name,
 an empty value or an empty name fails at startup with the list of available
 tools. Without `--tools`, every tool is served.
-
-`code_insight` is the session-startup workhorse: repository map, health
-dashboard, entry points, complexity/coupling/cohesion statistics, module
-and feature breakdowns, naming vocabulary, and git change/hotspot
-analysis.
-
-Full per-tool reference — parameters, modes, output shapes, errors — is in
-[`docs/TOOLS.md`](docs/TOOLS.md).
 
 How many of the answers are right, checked against language servers on six
 repositories, is in [`docs/ANSWERS.md`](docs/ANSWERS.md).
@@ -268,7 +260,7 @@ and skip cleanly when corpora are absent.
 | Surface | State |
 |---------|-------|
 | C++ binary install | TGZ / DEB / RPM via CPack |
-| MCP server | 17 tools, all engine-backed |
+| MCP server | all tools engine-backed |
 | Performance | synthetic benchmark suite gated in CI (fails when >1.5x slower than the previous commit or the last release); real-project benches run locally |
 
 ## License

@@ -160,19 +160,20 @@ ToolResult handle_info(const nlohmann::json& params,
     // is locked by the mcp/info integration golden.
     nlohmann::json data;
     data["available_tools"] = {
-        "search - semantic code search",
+        "search - find code by its meaning (plain words) or its text",
         "files - file/path search with fuzzy matching",
         "get_context - detailed context for results",
         "context - save/load code manifests with callees+purity",
         "list_symbols - enumerate and filter symbols (the 'ls' for code)",
         "inspect_symbol - deep inspect a single symbol",
         "browse_file - file outline view with all symbols",
-        "show - whole code of functions by name or line range",
-        "dict - the project's word for something, or a check of a name",
-        "callers - resolved callers-of table for a symbol",
-        "semantic_annotations - find code by semantic tags",
-        "code_insight - comprehensive codebase analysis (includes git "
-        "analysis modes)",
+        "show - read one function: its whole code, by name or line range",
+        "dict - name something new: the project's word for it, or a check of "
+        "a name",
+        "callers - who uses it: the resolved callers of a symbol",
+        "semantic_annotations - find tagged code (@lci: labels)",
+        "code_insight - report on the codebase; what a change touches: "
+        "mode=detailed analysis=impact",
         "side_effects - query function purity and side effects",
         "index_stats - index status and health monitoring",
         "debug_info - deep debug information for troubleshooting",
@@ -181,7 +182,8 @@ ToolResult handle_info(const nlohmann::json& params,
         "server info)",
     };
     data["quick_start"] =
-        "Use 'search' tool with a pattern. Use 'info search' for details.";
+        "Use 'info <tool>' for its parameters. What to ask for which question: "
+        "https://github.com/standardbeagle/lci-cpp/blob/main/docs/I-WANT-TO.md";
     data["server"] = "Lightning Code Index MCP";
     data["tagline"] = "Sub-millisecond in-memory semantic code search";
     data["why_use_lci"] = {
@@ -203,9 +205,8 @@ void register_core_handlers(McpServer& server, MasterIndex* indexer,
     // Register the "info" tool (definition + real handler)
     server.add_tool(
         {"info",
-         "🔍 Get detailed help and examples for any tool - start here! Use "
-         "'info' for overview or 'info <tool>' for specifics. Use 'info "
-         "version' for server version info.",
+         "🔍 Start here: 'info' says which tool answers which question, "
+         "'info <tool>' its parameters, 'info version' the server version.",
          {{"tool", "string",
            "Tool name to get information about (e.g., 'search', "
            "'get_context', 'version')",

@@ -380,6 +380,15 @@ set_tests_properties(lci_real_project_suite PROPERTIES
     RUN_SERIAL TRUE
 )
 
+# docs/REFERENCE.md and the examples in docs/I-WANT-TO.md against what lci says.
+find_package(Python3 REQUIRED COMPONENTS Interpreter)
+add_test(NAME docs_match_the_program
+    COMMAND Python3::Interpreter ${CMAKE_SOURCE_DIR}/scripts/docs_check.py
+        --lci $<TARGET_FILE:lci>)
+set_tests_properties(docs_match_the_program PROPERTIES
+    LABELS "integration"
+    TIMEOUT 300)
+
 add_test(NAME tail_bundle_isolation_contract
     COMMAND ${CMAKE_COMMAND}
         -DCTEST_FILE=${CMAKE_CURRENT_BINARY_DIR}/CTestTestfile.cmake
