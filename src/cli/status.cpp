@@ -164,10 +164,6 @@ int run_status(const GlobalFlags& flags, bool json_output, bool verbose) {
         report["memory_rss_mb"] = stats->memory_rss_mb;
         report["timestamp"] = iso_timestamp_now();
         report["uptime_seconds"] = format_uptime_seconds(stats->uptime_seconds);
-        report["search_count"] = stats->search_count;
-        report["avg_search_time_ms"] = stats->search_count > 0
-                                           ? nlohmann::json(stats->avg_search_time_ms)
-                                           : nlohmann::json(0);
         std::cout << report.dump(2) << "\n";
         return 0;
     }

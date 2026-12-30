@@ -143,26 +143,6 @@ bool asks_for_elements(const SearchCommandOptions& o,
            o.max_count_per_file == 0;
 }
 
-void emit_search_compatibility_notices(const SearchCommandOptions& options) {
-    if (options.template_strings && !options.strings_only &&
-        !options.json_output) {
-        std::cerr << "Note: --template-strings only takes effect with "
-                     "--strings-only (mirrors Go reference)\n";
-    }
-    if (options.template_strings && options.strings_only &&
-        !options.json_output) {
-        std::cerr << "Note: --template-strings classifier extension is a "
-                     "no-op in this build; --strings-only still applies the "
-                     "standard classifier. Template literals flow through "
-                     "as code.\n";
-    }
-    if (options.compare_search && !options.json_output) {
-        std::cerr << "Note: --compare-search: legacy search path is not "
-                     "present in the C++ port; proceeding with the "
-                     "consolidated path.\n";
-    }
-}
-
 
 }  // namespace
 
@@ -245,7 +225,6 @@ std::optional<nlohmann::json> search_patterns(
 
 int run_search(const GlobalFlags& flags, const SearchCommandOptions& options) {
     if (!validate_search_options(options)) return 1;
-    emit_search_compatibility_notices(options);
 
     const auto& pattern = options.pattern;
     const auto& exclude_pattern = options.exclude_pattern;
@@ -259,13 +238,11 @@ int run_search(const GlobalFlags& flags, const SearchCommandOptions& options) {
     const int max_count_per_file = options.max_count_per_file;
     const bool case_insensitive = options.case_insensitive;
     const bool json_output = options.json_output;
-    const bool light = options.light;
     const bool use_regex = options.use_regex;
     const bool invert_match = options.invert_match;
     const bool count_per_file = options.count_per_file;
     const bool files_only = options.files_only;
     const bool word_boundary = options.word_boundary;
-    const bool include_ids = options.include_ids;
     const bool no_ids = options.no_ids;
     const bool comments_only = options.comments_only;
     const bool code_only = options.code_only;
@@ -325,11 +302,6 @@ int run_search(const GlobalFlags& flags, const SearchCommandOptions& options) {
     }
 
     if (!options.at.empty()) client->set_timeout(Client::kCommitTimeout);
-
-    if (light) {
-        std::cerr
-            << "WARNING: --light flag is deprecated. Use 'lci grep' instead.\n\n";
-    }
 
     auto start = std::chrono::steady_clock::now();
 
@@ -729,16 +701,7 @@ int run_search(const GlobalFlags& flags, const SearchCommandOptions& options) {
                                           include_pattern);
     }
 
-    // -- Object ID toggle (--ids / --no-ids, Go honors on `lci search`) ------
-    //
-    // Go default: include object_id. `--no-ids` forces exclusion; `--ids`
-    // forces inclusion. Server emits `object_id` unconditionally, so we only
-    // need to act on `--no-ids` (strip the field). The `--ids` flag is the
-    // default and acts as an explicit affirmation — no-op here.
-    // `include_ids` retains its value for the future case where the default
-    // is flipped (Go's `c.IsSet("ids")` path); today both produce identical
-    // output when no-ids is false.
-    (void)include_ids;
+    // -- Object IDs (--no-ids) ----------------------------------------------
     if (no_ids) {
         auto raw = j.value("results", nlohmann::json::array());
         j["results"] = strip_object_ids(std::move(raw));

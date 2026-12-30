@@ -16,7 +16,7 @@ lci builds an in-memory code index per project root: a scanner walks the tree ho
 | `GET/POST /status`, `/stats` | `src/server/server_endpoints.cpp:106` (`handle_status`); routes `src/server/server.cpp:1173`, `:1197`, `:1260`, `:1264` | Reports `IndexingPhase` (`idle`/`scanning`/`indexing`/`merging`) and progress |
 | `lci status [-j] [-v]` | `src/cli/main.cpp:410`; impl `src/cli/status.cpp` | Client view of `/status` |
 | `lci list [-v]` (alias `ls`) | `src/cli/main.cpp:650`; `src/cli/commands.cpp:816` (`run_list`) | Prints what the scanner would index; cheapest way to audit excludes |
-| `lci debug info` | `src/cli/main.cpp:722` | Server-side numbers only; `--incremental` is rejected (golden `tests/integration/goldens/cli/debug/info-incremental.txt`) |
+| `lci debug info` | `src/cli/main.cpp:722` | Server-side numbers only |
 | `lci debug memprofile [--ratio --floor-mb --top]` | `src/cli/main.cpp:806`; `src/cli/memprofile.cpp` (`run_debug_memprofile`) | Single-threaded per-file memory attribution through the real processor + integrator |
 | MCP `index_stats` | `src/mcp/handlers_index.cpp:431` (registration), `:102` (`handle_index_stats`) | `status`, `progress`, readiness flags; documented in `docs/TOOLS.md` |
 | MCP `debug_info` | `src/mcp/handlers_index.cpp:462`, `:183` (`handle_debug_info`) | Index internals |

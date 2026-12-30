@@ -89,7 +89,6 @@ int main(int argc, char* argv[]) {
     lci::cli::GlobalFlags gflags;
     app.add_option("-c,--config", gflags.config_path, "Config file path")
         ->default_val(".lci.kdl");
-    app.add_flag("-d,--daemon", gflags.daemon, "Run as daemon");
     app.add_option("--include", gflags.include,
                    "Include files matching glob patterns");
     app.add_option("--exclude", gflags.exclude,
@@ -152,10 +151,6 @@ int main(int argc, char* argv[]) {
     bool search_json = false;
     search_cmd->add_flag("-j,--json", search_json, "Output as JSON");
 
-    bool search_light = false;
-    search_cmd->add_flag("--light", search_light,
-                         "Use light search without relational data");
-
     std::string search_exclude;
     search_cmd->add_option("-e,--exclude", search_exclude,
                            "Exclude files matching regex pattern");
@@ -213,9 +208,6 @@ int main(int argc, char* argv[]) {
     search_cmd->add_option("--max-count", search_max_count,
                            "Max matches per file (0=unlimited)");
 
-    bool search_ids = false;
-    search_cmd->add_flag("--ids", search_ids, "Include object IDs in results");
-
     bool search_no_ids = false;
     search_cmd->add_flag("--no-ids", search_no_ids,
                          "Exclude object IDs from results");
@@ -233,28 +225,12 @@ int main(int argc, char* argv[]) {
     std::string search_rank_by;
     search_cmd->add_option(
         "--rank-by", search_rank_by,
-        "Rank results by: relevance | recency | file-type. "
-        "Go-parity aliases accepted: proximity | similarity (both map "
-        "to relevance — see src/cli/rank_options.h _rationale).");
-
-    // Go-parity search-local flags (cmd/lci/main.go:168-188). Each one is
-    // honored (not just parsed) — see callback + run_search wiring below.
-    bool search_template_strings = false;
-    search_cmd->add_flag(
-        "--template-strings", search_template_strings,
-        "When combined with --strings-only, also match template strings "
-        "(sql``, gql``, etc.)");
+        "Rank results by: relevance | recency | file-type");
 
     bool search_verbose = false;
     // Long-only `--verbose` (no -v short — `-v` is grep's invert-match).
     search_cmd->add_flag("--verbose", search_verbose,
                          "Show debug information on stderr");
-
-    bool search_compare_search = false;
-    search_cmd->add_flag(
-        "--compare-search", search_compare_search,
-        "A/B-compare legacy vs consolidated search path (Go-parity flag; "
-        "C++ port has only one path — emits a stderr notice)");
 
     std::string search_cpu_profile_path;
     search_cmd->add_option("--cpu-profile", search_cpu_profile_path,
@@ -282,7 +258,6 @@ int main(int argc, char* argv[]) {
             .max_lines = search_max_lines,
             .case_insensitive = search_case_insensitive,
             .json_output = search_json,
-            .light = search_light,
             .compact = search_compact,
             .group = search_group,
             .use_regex = search_regex,
@@ -294,16 +269,13 @@ int main(int argc, char* argv[]) {
             .files_only = search_files_only,
             .word_boundary = search_word_boundary,
             .max_count_per_file = search_max_count,
-            .include_ids = search_ids,
             .no_ids = search_no_ids,
             .comments_only = search_comments_only,
             .code_only = search_code_only,
             .strings_only = search_strings_only,
             .rank_by = search_rank_by,
             .context_filter = search_context_filter,
-            .template_strings = search_template_strings,
             .verbose = search_verbose,
-            .compare_search = search_compare_search,
             .cpu_profile_path = search_cpu_profile_path,
             .mem_profile_path = search_mem_profile_path,
         };
@@ -783,15 +755,8 @@ int main(int argc, char* argv[]) {
     debug_info_cmd->add_flag("-v,--verbose", debug_info_verbose,
                              "Enable verbose debug output");
 
-    bool debug_info_incremental = false;
-    debug_info_cmd->add_flag("--incremental,--inc", debug_info_incremental,
-                             "Show incremental-index introspection "
-                             "(falls back to full scan with notice when "
-                             "no snapshot is available)");
-
     debug_info_cmd->callback([&]() {
-        std::exit(run_debug_info(gflags, debug_info_verbose,
-                                 debug_info_incremental));
+        std::exit(run_debug_info(gflags, debug_info_verbose));
     });
 
     auto* debug_validate_cmd =
@@ -799,13 +764,8 @@ int main(int argc, char* argv[]) {
             "validate", "Check that the running server's index is consistent")
             ->alias("v");
 
-    bool debug_validate_incremental = false;
-    debug_validate_cmd->add_flag("--incremental,--inc",
-                                 debug_validate_incremental,
-                                 "Not supported: the whole index is checked");
-
     debug_validate_cmd->callback([&]() {
-        std::exit(run_debug_validate(gflags, debug_validate_incremental));
+        std::exit(run_debug_validate(gflags));
     });
 
     auto* debug_export_cmd =
@@ -821,16 +781,9 @@ int main(int argc, char* argv[]) {
     debug_export_cmd->add_flag("-v,--verbose", debug_export_verbose,
                                "Show export preview");
 
-    bool debug_export_incremental = false;
-    debug_export_cmd->add_flag("--incremental,--inc",
-                               debug_export_incremental,
-                               "Export the incremental-index delta instead "
-                               "of the full snapshot");
-
     debug_export_cmd->callback([&]() {
         std::exit(run_debug_export(gflags, debug_export_output,
-                                   debug_export_verbose,
-                                   debug_export_incremental));
+                                   debug_export_verbose));
     });
 
     auto* debug_memprofile_cmd =

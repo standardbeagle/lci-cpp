@@ -17,7 +17,6 @@ Lightning fast code indexing for AI assistants
 | `-h,--help` | Print this help message and exit |
 | `-V,--version` | Display program version information and exit |
 | `-c,--config TEXT [.lci.kdl]` | Config file path |
-| `-d,--daemon` | Run as daemon |
 | `--include TEXT ...` | Include files matching glob patterns |
 | `--exclude TEXT ...` | Exclude files matching glob patterns |
 | `-r,--root TEXT` | Project root directory to index (overrides config) |
@@ -68,7 +67,6 @@ Search for pattern in codebase (literal substring match; whitespace is part of t
 | `-m,--max-lines INT` | Max context lines (0=use blocks) |
 | `-i,--case-insensitive` | Case-insensitive search |
 | `-j,--json` | Output as JSON |
-| `--light` | Use light search without relational data |
 | `-e,--exclude TEXT` | Exclude files matching regex pattern |
 | `--inc,--include TEXT` | Include only files matching regex pattern |
 | `--comments-only` | Search only in comments |
@@ -81,14 +79,11 @@ Search for pattern in codebase (literal substring match; whitespace is part of t
 | `-w,--word-regexp` | Match whole words only |
 | `-E,--regex` | Interpret pattern as RE2 regex. Patterns with a >=3-char literal substring use the trigram-seeded fast path (sub-millisecond candidate-set lookup, RE2 verification on rows). Pure-meta patterns like '\d+' or '^[a-z]+$' fall back to a full-corpus RE2 scan (slower but correct). |
 | `--max-count INT` | Max matches per file (0=unlimited) |
-| `--ids` | Include object IDs in results |
 | `--no-ids` | Exclude object IDs from results |
 | `--compact-search,--cs` | Show compact output |
 | `--group` | Group results per file: path once, total count, per-term counts (for OR queries like 'A\|B' or --patterns), and line numbers |
-| `--rank-by TEXT` | Rank results by: relevance \| recency \| file-type. Go-parity aliases accepted: proximity \| similarity (both map to relevance — see src/cli/rank_options.h _rationale). |
-| `--template-strings` | When combined with --strings-only, also match template strings (sql``, gql``, etc.) |
+| `--rank-by TEXT` | Rank results by: relevance \| recency \| file-type |
 | `--verbose` | Show debug information on stderr |
-| `--compare-search` | A/B-compare legacy vs consolidated search path (Go-parity flag; C++ port has only one path — emits a stderr notice) |
 | `--cpu-profile TEXT` | Write search-local CPU profile to file (requires gperftools) |
 | `--mem-profile TEXT` | Write search-local memory profile to file (requires gperftools) |
 | `--context-filter TEXT` | Filter results by enclosing context: function \| class \| top-level |
@@ -292,15 +287,10 @@ Show comprehensive debug information
 | Options | Meaning |
 |---|---|
 | `-v,--verbose` | Enable verbose debug output |
-| `--incremental,--inc` | Show incremental-index introspection (falls back to full scan with notice when no snapshot is available) |
 
 ### lci debug validate
 
 Check that the running server's index is consistent
-
-| Options | Meaning |
-|---|---|
-| `--incremental,--inc` | Not supported: the whole index is checked |
 
 ### lci debug export
 
@@ -310,7 +300,6 @@ Export debug information to JSON
 |---|---|
 | `-o,--output TEXT` | Output file for exported debug information |
 | `-v,--verbose` | Show export preview |
-| `--incremental,--inc` | Export the incremental-index delta instead of the full snapshot |
 
 ### lci debug memprofile
 

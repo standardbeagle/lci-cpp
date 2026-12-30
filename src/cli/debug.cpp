@@ -73,18 +73,10 @@ std::filesystem::path display_root(const Config& cfg) {
 
 // -- debug info ---------------------------------------------------------------
 
-int run_debug_info(const GlobalFlags& flags, bool verbose, bool incremental) {
+int run_debug_info(const GlobalFlags& flags, bool verbose) {
     Config cfg;
     if (std::string err = load_config_with_overrides(flags, cfg); !err.empty()) {
         std::cerr << "Error: " << err << "\n";
-        return 1;
-    }
-    if (incremental) {
-        // Report on stdout: this is the command's answer, not a crash, and the
-        // CLI golden for this invocation captures stdout only.
-        std::printf(
-            "debug info: --incremental is not supported — debug info reports "
-            "the running server's /status numbers only\n");
         return 1;
     }
 
@@ -144,16 +136,10 @@ int run_debug_info(const GlobalFlags& flags, bool verbose, bool incremental) {
 // with how many items it examined. The exit code is 0 only when every check
 // ran and found nothing.
 
-int run_debug_validate(const GlobalFlags& flags, bool incremental) {
+int run_debug_validate(const GlobalFlags& flags) {
     Config cfg;
     if (std::string err = load_config_with_overrides(flags, cfg); !err.empty()) {
         std::cerr << "Error: " << err << "\n";
-        return 1;
-    }
-    if (incremental) {
-        std::printf(
-            "debug validate: --incremental is not supported — the running "
-            "server checks its whole index\n");
         return 1;
     }
 
@@ -205,16 +191,10 @@ int run_debug_validate(const GlobalFlags& flags, bool incremental) {
 // -- debug export -------------------------------------------------------------
 
 int run_debug_export(const GlobalFlags& flags, const std::string& output,
-                     bool verbose, bool incremental) {
+                     bool verbose) {
     Config cfg;
     if (std::string err = load_config_with_overrides(flags, cfg); !err.empty()) {
         std::cerr << "Error: " << err << "\n";
-        return 1;
-    }
-    if (incremental) {
-        std::printf(
-            "debug export: --incremental is not supported — export writes the "
-            "running server's /status + /stats numbers only\n");
         return 1;
     }
 
@@ -242,8 +222,6 @@ int run_debug_export(const GlobalFlags& flags, const std::string& output,
     data["build_duration_ms"] = snap.stats.build_duration_ms;
     data["memory_rss_mb"] = snap.stats.memory_rss_mb;
     data["uptime_seconds"] = snap.stats.uptime_seconds;
-    data["search_count"] = snap.stats.search_count;
-    data["avg_search_time_ms"] = snap.stats.avg_search_time_ms;
 
     const std::string json_str = data.dump(2);
 

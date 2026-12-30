@@ -377,8 +377,6 @@ struct StatsResponse {
     /// hardware_concurrency()).
     int num_threads = -1;
     double uptime_seconds{};
-    int64_t search_count{};
-    double avg_search_time_ms{};
     std::string error;
 };
 

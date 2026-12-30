@@ -304,8 +304,6 @@ std::optional<StatsResponse> Client::get_stats(std::string& error) {
     // live thread count. Distinct from a genuine 0.
     stats.num_threads = j->value("num_threads", -1);
     stats.uptime_seconds = j->value("uptime_seconds", 0.0);
-    stats.search_count = j->value("search_count", int64_t{0});
-    stats.avg_search_time_ms = j->value("avg_search_time_ms", 0.0);
     return stats;
 }
 

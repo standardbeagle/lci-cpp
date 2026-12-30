@@ -16,7 +16,6 @@ namespace cli {
 
 struct GlobalFlags {
     std::string config_path = ".lci.kdl";
-    bool daemon = false;
     std::vector<std::string> include;
     std::vector<std::string> exclude;
     std::string root;
@@ -142,7 +141,6 @@ struct SearchCommandOptions {
     int max_lines{};
     bool case_insensitive{};
     bool json_output{};
-    bool light{};
     bool compact{};
     // --group: per-file grouped output (path once, per-term counts, line
     // list). Serves "which files mention any of these N names".
@@ -156,16 +154,13 @@ struct SearchCommandOptions {
     bool files_only{};
     bool word_boundary{};
     int max_count_per_file{};
-    bool include_ids{};
     bool no_ids{};
     bool comments_only{};
     bool code_only{};
     bool strings_only{};
     std::string rank_by;
     std::string context_filter;
-    bool template_strings{};
     bool verbose{};
-    bool compare_search{};
     std::string cpu_profile_path;
     std::string mem_profile_path;
 };
@@ -409,26 +404,14 @@ int run_context_load(const GlobalFlags& flags,
                      const ContextLoadOptions& options);
 
 /// debug info subcommand. Returns 0 on success, non-zero on error.
-/// `incremental` switches to incremental-index introspection (matches Go's
-/// `--incremental`/`--inc` flag). When true, the output's "Incremental Mode"
-/// header is set to true and the file listing is filtered to files that
-/// changed (added/modified/removed) relative to the persisted snapshot
-/// manifest at `<root>/.lci/debug-snapshot.json`; the manifest is then
-/// refreshed to the current on-disk state. The first-ever incremental run
-/// (no prior manifest) establishes the baseline and reports every file as
-/// new. The default (non-incremental) invocation is a pure read and does not
-/// touch the snapshot.
-int run_debug_info(const GlobalFlags& flags, bool verbose, bool incremental);
+int run_debug_info(const GlobalFlags& flags, bool verbose);
 
 /// debug validate subcommand. Returns 0 on success, non-zero on error.
-/// `incremental` runs incremental-mode consistency checks (matches Go).
-int run_debug_validate(const GlobalFlags& flags, bool incremental);
+int run_debug_validate(const GlobalFlags& flags);
 
 /// debug export subcommand. Returns 0 on success, non-zero on error.
-/// `incremental` exports the incremental-index delta instead of the full
-/// snapshot (matches Go).
 int run_debug_export(const GlobalFlags& flags, const std::string& output,
-                     bool verbose, bool incremental);
+                     bool verbose);
 
 // -- debug memprofile ---------------------------------------------------------
 

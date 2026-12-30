@@ -2170,13 +2170,10 @@ TEST(RankOptionsParseStrategy, UnknownStrategy) {
     EXPECT_EQ(ro::parse_strategy("bar-baz"), ro::RankStrategy::Unknown);
 }
 
-TEST(RankOptionsParseStrategy, GoParityAliases) {
-    // Go-parity aliases: proximity / similarity map to Relevance (closest
-    // existing behavior). See src/cli/rank_options.h _rationale comment.
-    EXPECT_EQ(ro::parse_strategy("proximity"), ro::RankStrategy::Relevance);
-    EXPECT_EQ(ro::parse_strategy("PROXIMITY"), ro::RankStrategy::Relevance);
-    EXPECT_EQ(ro::parse_strategy("similarity"), ro::RankStrategy::Relevance);
-    EXPECT_EQ(ro::parse_strategy("Similarity"), ro::RankStrategy::Relevance);
+TEST(RankOptionsParseStrategy, ProximityAndSimilarityAreUnknown) {
+    // lci has no such ranking; both used to pass as relevance.
+    EXPECT_EQ(ro::parse_strategy("proximity"), ro::RankStrategy::Unknown);
+    EXPECT_EQ(ro::parse_strategy("similarity"), ro::RankStrategy::Unknown);
 }
 
 TEST(RankOptionsParseContext, EmptyIsNone) {
@@ -3625,6 +3622,8 @@ TEST_F(SearchFlagEffectTest, GitAnalyzeWithoutARepositoryFails) {
 TEST_F(SearchFlagEffectTest, UnknownRankByOrContextFilterFails) {
     for (const auto& [flag, value] :
          {std::pair<std::string, std::string>{"--rank-by", "recencey"},
+          {"--rank-by", "proximity"},
+          {"--rank-by", "similarity"},
           {"--context-filter", "nowhere"}}) {
         std::string out;
         EXPECT_FALSE(run_lci_search(
@@ -3632,12 +3631,8 @@ TEST_F(SearchFlagEffectTest, UnknownRankByOrContextFilterFails) {
             {lci_bin.string(), "search", "token", flag, value}, out))
             << out;
     }
-    // The documented aliases still rank by relevance.
-    for (const char* alias : {"proximity", "similarity"}) {
-        EXPECT_EQ(search_json({"--rank-by", alias}).value("count", -1), 3)
-            << alias;
-    }
 }
+
 
 TEST_F(SearchFlagEffectTest, IncludeFiltersResults) {
     auto j = search_json({"--include", "alpha"});
@@ -4229,11 +4224,6 @@ TEST(CliDebugValidateTest, RunsRealChecksAgainstPopulatedIndex) {
         << out;
     EXPECT_NE(out.find("No violations in"), std::string::npos) << out;
 
-    EXPECT_FALSE(run_lci_search(
-        lci_bin, root,
-        {lci_bin.string(), "debug", "validate", "--incremental"}, out))
-        << out;
-
     shutdown_lci_server(lci_bin, root);
     std::error_code ec;
     fs::remove_all(root, ec);
@@ -4252,6 +4242,33 @@ TEST(CliDebugValidateTest, NoServerExitsNonZeroWithServerNotRunning) {
         << out;
     EXPECT_NE(out.find("server not running"), std::string::npos) << out;
 
+    std::error_code ec;
+    fs::remove_all(root, ec);
+}
+
+TEST(CliDebugExportTest, WritesNoSearchCounts) {
+    namespace fs = std::filesystem;
+    const auto lci_bin = lci::test::lci_binary_path();
+    ASSERT_TRUE(fs::exists(lci_bin)) << lci_bin;
+    const auto root = lci::test::unique_temp_dir("lci_export_srv_");
+    fs::create_directories(root);
+    ensure_lci_server_indexed(lci_bin, root);
+
+    const auto file = root / "export.json";
+    std::string out;
+    ASSERT_TRUE(run_lci_search(
+        lci_bin, root,
+        {lci_bin.string(), "debug", "export", "-o", file.string()}, out))
+        << out;
+    std::ifstream in(file);
+    const auto exported = nlohmann::json::parse(in);
+    in.close();
+    EXPECT_EQ(exported.value("file_count", -1), 1) << exported.dump();
+    // The server counts no searches.
+    EXPECT_FALSE(exported.contains("search_count")) << exported.dump();
+    EXPECT_FALSE(exported.contains("avg_search_time_ms")) << exported.dump();
+
+    shutdown_lci_server(lci_bin, root);
     std::error_code ec;
     fs::remove_all(root, ec);
 }
@@ -4463,6 +4480,9 @@ TEST(CliDiscoveryTest, ServerDaemonJsonStartsOnceAndReportsEndpoint) {
     EXPECT_EQ(status["transport"], started["transport"]);
     EXPECT_EQ(status["api_version"], lci::kHttpApiVersion);
     EXPECT_TRUE(status.contains("file_count")) << status_out;
+    // The server counts no searches.
+    EXPECT_FALSE(status.contains("search_count")) << status_out;
+    EXPECT_FALSE(status.contains("avg_search_time_ms")) << status_out;
 
     // servers --json lists it with the same address and a transport.
     std::string servers_out;
@@ -4541,6 +4561,49 @@ int run_cli_merged(const std::filesystem::path& lci_bin,
 }
 
 }  // namespace
+
+TEST_F(SearchFlagEffectTest, UnknownRankByNamesTheValuesThatWork) {
+    for (const char* value : {"proximity", "similarity"}) {
+        std::string out;
+        EXPECT_NE(run_cli_merged(lci_bin,
+                                 {"search", "token", "--rank-by", value, "-r",
+                                  root.string()},
+                                 out),
+                  0)
+            << out;
+        EXPECT_NE(out.find(value), std::string::npos) << out;
+        EXPECT_NE(out.find("relevance | recency | file-type"),
+                  std::string::npos)
+            << out;
+    }
+}
+
+// An option that lci does not have is refused by name, before anything runs.
+TEST_F(SearchFlagEffectTest, RemovedOptionsAreRefusedByName) {
+    for (const auto& command : std::vector<std::vector<std::string>>{
+             {"list", "-d"},
+             {"list", "--daemon"},
+             {"search", "token", "--light"},
+             {"search", "token", "--compare-search"},
+             {"search", "token", "--template-strings"},
+             {"search", "token", "--ids"},
+             {"debug", "info", "--incremental"},
+             {"debug", "info", "--inc"},
+             {"debug", "validate", "--incremental"},
+             {"debug", "validate", "--inc"},
+             {"debug", "export", "--incremental"},
+             {"debug", "export", "--inc"}}) {
+        std::vector<std::string> args = {"-r", root.string()};
+        args.insert(args.end(), command.begin(), command.end());
+        std::string out;
+        EXPECT_EQ(run_cli_merged(lci_bin, args, out), 1) << out;
+        EXPECT_NE(out.find("The following argument was not expected: " +
+                           command.back()),
+                  std::string::npos)
+            << command.back() << "\n" << out;
+    }
+}
+
 #endif
 
 class CliContextTest : public ::testing::Test {
