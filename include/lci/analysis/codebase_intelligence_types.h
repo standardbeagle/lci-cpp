@@ -167,9 +167,11 @@ struct EhFindingEntry {
     std::string object_id;  ///< encode_symbol_id, "" when unresolved
     std::string detail;     ///< evidence, e.g. "caught=Exception"
     double confidence{};
-    // Sort keys (severity desc, file, line).
+    // Sort keys (severity desc, file, line, column, then symbol, signal and
+    // detail).
     std::string file;
     int line{};
+    int column{};  ///< where the function starts; a finding has a line only
 };
 
 /// A public-API symbol that transitively reaches a swallow/leak site.
@@ -220,7 +222,7 @@ struct ErrorHandlingSummary {
     /// not know (e.g. Postgres ereport/elog), so renderers report "no
     /// signal" instead of 10.00.
     bool no_signal{};
-    std::vector<EhFindingEntry> findings;  ///< severity desc, file, line
+    std::vector<EhFindingEntry> findings;  ///< as sort_findings orders them
     std::vector<EhExposureEntry> exposure;
 };
 

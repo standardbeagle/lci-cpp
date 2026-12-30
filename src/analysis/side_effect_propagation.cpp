@@ -69,6 +69,7 @@ void SideEffectAnalyzer::populate_from_index(const MasterIndex& indexer) {
             info.function_name = std::string(es->symbol.name);
             info.file_path = file_path;
             info.start_line = es->symbol.line;
+            info.start_column = es->symbol.column;
             info.end_line = es->symbol.end_line;
 
             info.categories = cats;

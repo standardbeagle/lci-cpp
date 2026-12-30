@@ -536,6 +536,7 @@ struct SideEffectInfo {
     std::string function_name;
     std::string file_path;
     int start_line{};
+    int start_column{};
     int end_line{};
 
     // Bitfield of detected side effect categories

@@ -5241,6 +5241,144 @@ TEST_F(CliMcpToolsTest, WithoutToolsFlagEveryToolIsServed) {
     EXPECT_TRUE(listed.count("search"));
 }
 
+// One query, one answer: each run below is a program of its own, because
+// abseil's hash seed is an address and a forked child keeps its parent's. The
+// corpus is made of ties. Many functions sit on one line, one API reaches
+// several sinks at the same depth, and the files lose uneven parts of their
+// score, so the order of adding shows in the last digits.
+class CliMcpDeterminismTest : public CliMcpToolsTest {
+  protected:
+    static constexpr int kRuns = 6;
+
+    void SetUp() override {
+        CliMcpToolsTest::SetUp();
+        // The error report is off unless the project asks for it.
+        write_corpus_file(root, ".lci.kdl",
+                          "insight {\n    error_report \"on\"\n}\n");
+        for (int i = 0; i < 40; ++i) {
+            const std::string n = std::to_string(i);
+            std::string src;
+            // Uneven deductions: one to five swallows in a function, and a
+            // different number of clean functions beside it.
+            src += "export function uneven" + n + "(f) {\n";
+            for (int k = 0; k <= i % 5; ++k) {
+                src += "  try { f(" + std::to_string(k) +
+                       "); } catch (e) {}\n";
+            }
+            src += "}\n";
+            for (int k = 0; k < i % 7; ++k) {
+                src += "function clean" + n + "_" + std::to_string(k) +
+                       "(a) { return a + 1; }\n";
+            }
+            // Eight arms on one line. Each is a write that can stay half
+            // done, and the finding counts the changes of the arm it names.
+            src += "function arms" + n + "(x) { try { switch (x) {";
+            for (int k = 0; k < 8; ++k) {
+                src += " case " + std::to_string(k) + ": updateInventory();";
+                for (int w = 0; w <= k; ++w) src += " saveOrder();";
+                src += " break;";
+            }
+            src += " } } catch (e) { throw e; } }\n";
+            // Ties on one line: swallows, unreleased handles, pure functions.
+            for (const char* t : {"d", "a", "c", "b"}) {
+                src += "function sink_" + n + t +
+                       "(f) { try { f(); } catch (e) {} } ";
+            }
+            src += "\n";
+            for (const char* t : {"d", "a", "c", "b"}) {
+                src += "function leak_" + n + t +
+                       "(p) { const h = openHandle(p); h.use(); } ";
+            }
+            src += "\n";
+            for (const char* t : {"d", "a", "c", "b"}) {
+                src += "function pure_" + n + t + "(a) { return a + 1; } ";
+            }
+            src += "\n";
+            write_corpus_file(root,
+                              "pkg" + std::to_string(i % 6) + "/m" + n + ".js",
+                              src);
+        }
+        // Each API reaches a sink in many files, all at depth 1.
+        std::string api;
+        for (const char* t : {"One", "Two", "Three", "Four"}) {
+            api += std::string("export function api") + t + "(f) {\n";
+            for (int i = 0; i < 40; ++i) {
+                api += "  sink_" + std::to_string(i) + "a(f);\n";
+            }
+            api += "}\n";
+        }
+        write_corpus_file(root, "api/index.js", api);
+    }
+
+    // The answer's text in each run; `expected` proves that the query reached
+    // the part of the report that the test is about.
+    void expect_one_answer(const std::string& tool, nlohmann::json arguments,
+                           const std::string& expected) {
+        std::string first;
+        for (int run = 0; run < kRuns; ++run) {
+            auto session = run_session(
+                {"mcp", "--include", "*.js", "-r", root.string()},
+                {mcp_request(1, "tools/call",
+                             {{"name", tool}, {"arguments", arguments}})});
+            ASSERT_EQ(session.exit_code, 0) << session.stderr_text;
+            auto by_id = frames_by_id(session);
+            ASSERT_TRUE(by_id.count(1)) << session.stderr_text;
+            ASSERT_TRUE(by_id[1].contains("result")) << by_id[1].dump();
+            const auto text =
+                by_id[1]["result"]["content"][0]["text"].get<std::string>();
+            ASSERT_NE(text.find(expected), std::string::npos) << text;
+            if (run == 0) {
+                first = text;
+                continue;
+            }
+            ASSERT_EQ(text, first) << tool << " " << arguments.dump()
+                                   << ": run " << run << " differs";
+        }
+    }
+};
+
+TEST_F(CliMcpDeterminismTest, SideEffectsSummaryScores) {
+    expect_one_answer("side_effects", {{"mode", "summary"}}, "\"score\"");
+}
+
+TEST_F(CliMcpDeterminismTest, PureFunctionsOnOneLine) {
+    expect_one_answer("side_effects",
+                      {{"mode", "pure"}, {"max_results", 1000}}, "pure_0a");
+}
+
+TEST_F(CliMcpDeterminismTest, ResourceFindingsOnOneLine) {
+    expect_one_answer("code_insight",
+                      {{"mode", "detailed"},
+                       {"analysis", "resources"},
+                       {"attributes", "all"},
+                       {"max_results", 500}},
+                      "leak_0a");
+}
+
+TEST_F(CliMcpDeterminismTest, ErrorFindingsAndExposure) {
+    expect_one_answer("code_insight",
+                      {{"mode", "detailed"},
+                       {"analysis", "errors"},
+                       {"max_results", 500}},
+                      "api-reaches-swallow");
+}
+
+TEST_F(CliMcpDeterminismTest, HalfDoneWritesInArmsOnOneLine) {
+    expect_one_answer("side_effects",
+                      {{"mode", "impure"}, {"max_results", 1000}},
+                      "state changes");
+}
+
+TEST_F(CliMcpDeterminismTest, Overview) {
+    expect_one_answer("code_insight", {{"mode", "overview"}},
+                      "api-reaches-swallow");
+}
+
+TEST_F(CliMcpDeterminismTest, Unified) {
+    expect_one_answer("code_insight", {{"mode", "unified"}},
+                      "api-reaches-swallow");
+}
+
 // An --include/--exclude regex that does not compile used to print a
 // warning and return every row unfiltered with exit 0: a script asking for
 // "only src/" got the whole repo and no failure to notice.
