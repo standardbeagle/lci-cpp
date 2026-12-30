@@ -110,8 +110,8 @@ if want run; then
         # One record per distinct failure (kind action@from), so a known defect listed in
         # expected.tsv cannot hide a new one behind the model's overall exit code.
         fails=$(python3 "$here/summarize.py" failures "$out/run-$n.json")
-        while read -r sig; do
-            [[ -n "$sig" ]] && record failure "$n: $sig" present ""
+        while IFS=$'\t' read -r sig detail; do
+            [[ -n "$sig" ]] && record failure "$n: $sig" present "$detail"
         done <<<"$fails"
         rc_res=pass
         [[ $rc -ne 0 && $rc -ne 1 ]] && rc_res="exit$rc"

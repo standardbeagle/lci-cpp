@@ -255,6 +255,37 @@ TEST_F(IndexHostTest, OneStopsAndTheOthersLiveOn) {
     EXPECT_NE(host.add(config("main")), "") << "the process is about to end";
 }
 
+// `lci shutdown` waits with wait_for_server_exit. This test is the process that
+// `lci server` would be, so it is there to be seen after the last one ended.
+TEST_F(IndexHostTest, LastOneIsNotGoneBeforeItsProcessIs) {
+    cli::IndexHost host;
+    host.process_ends_with_last();
+    ASSERT_EQ(host.add(config("main")), "");
+    ASSERT_TRUE(ready("main"));
+    ASSERT_EQ(join("linked"), "");
+    ASSERT_TRUE(ready("linked"));
+    const auto says_gone = [&](const std::string& name,
+                               std::chrono::milliseconds limit) {
+        ServerInstance server;
+        server.address = get_socket_path_for_root(tree(name).string());
+        return wait_for_server_exit(server, std::chrono::steady_clock::now(),
+                                    limit);
+    };
+
+    // The process goes on for the other one.
+    std::string error;
+    ASSERT_TRUE(client("linked").shutdown(false, error)) << error;
+    ASSERT_TRUE(eventually([&] {
+        return host.tend() && !answers("linked") && says_gone("linked", 1ms);
+    }));
+
+    ASSERT_TRUE(client("main").shutdown(false, error)) << error;
+    ASSERT_TRUE(eventually([&] { return !host.tend(); }));
+    host.stop();
+    EXPECT_FALSE(there("main"));
+    EXPECT_FALSE(says_gone("main", 200ms)) << "its process still runs";
+}
+
 TEST_F(IndexHostTest, WorktreeThatIsRemovedStopsAlone) {
     cli::IndexHost host;
     ASSERT_EQ(host.add(config("main")), "");

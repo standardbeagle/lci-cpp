@@ -523,6 +523,7 @@ int run_server(const GlobalFlags& flags, bool daemon, bool foreground,
     }
 
     IndexHost host;
+    host.process_ends_with_last();
     if (const std::string error = host.add(cfg); !error.empty()) {
         std::cerr << "Error: " << error << "\n";
         return 1;
