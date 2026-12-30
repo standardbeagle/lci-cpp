@@ -62,7 +62,9 @@ network) and python3. Run it under `tman run --` where tman is used, so TLC's co
 the run's label. `--lci-next` is a build with a different version (for example the same source
 configured with `-DLCI_VERSION=99.0.0`); without it the upgrade steps are reported not checked.
 `--only check|tlc|tla|run|repro` runs one stage. Results land in `build/models/` and
-`summary.tsv` there; the script exits 1 on any result that `expected.tsv` does not list.
+`summary.tsv` there; the script exits 1 on any result that `expected.tsv` does not list. A failed
+scenario's line says which state was expected and which was seen; `run-<model>.json` has the path to it. CI
+keeps the directory as the artifact `model-results-<attempt>` when the job fails.
 
 Each stage on its own:
 
