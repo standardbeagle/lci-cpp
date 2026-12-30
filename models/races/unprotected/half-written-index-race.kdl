@@ -3,7 +3,7 @@
 // be let in on the mix. Not covered, and accepted: a query let in just before the build breaks off.
 //
 // UNPROTECTED on purpose: the mix is published first and marked afterwards. Must break the invariant.
-model "half-written-index-race"
+model "half-written-index-race" kind="concept"
 fixture "server-with-a-reindex-running"
 
 actor "server" role="server"

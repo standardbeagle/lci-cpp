@@ -8,7 +8,7 @@
 //
 //   statewalk check models/races/lost-events-race.kdl               no violation
 //   statewalk check models/races/unprotected/lost-events-race.kdl   breaks the invariant
-model "lost-events-race"
+model "lost-events-race" kind="application"
 fixture "server-that-lost-file-events"
 
 actor "pipeline" role="pipeline"

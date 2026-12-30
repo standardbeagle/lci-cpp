@@ -5,7 +5,7 @@
 // found (Ghost), a new file is not found yet (Unseen).
 //
 //   statewalk check models/statewalk/freshness-unwatched.kdl
-model "lci-freshness-unwatched"
+model "lci-freshness-unwatched" kind="application"
 fixture "root-ready"
 
 actor "dev" role="user"

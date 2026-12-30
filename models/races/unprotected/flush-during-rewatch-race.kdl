@@ -1,6 +1,6 @@
 // models/races/flush-during-rewatch-race.kdl with the queue lock taken first: the flush holds it while it waits for
 // the rebuild. It must break "nobody-waits-in-a-circle".
-model "flush-during-rewatch-race"
+model "flush-during-rewatch-race" kind="concept"
 fixture "server-that-lost-file-events"
 
 actor "timer" role="timer"

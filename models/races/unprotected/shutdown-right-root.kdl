@@ -1,5 +1,5 @@
 // UNPROTECTED on purpose: whoever answers is stopped. Must break the invariant.
-model "shutdown-right-root"
+model "shutdown-right-root" kind="concept"
 fixture "two-roots-one-address"
 
 actor "server" role="server"

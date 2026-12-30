@@ -9,7 +9,7 @@
 //
 //   statewalk check models/races/half-written-index-race.kdl               no violation
 //   statewalk check models/races/unprotected/half-written-index-race.kdl   breaks the invariant
-model "half-written-index-race"
+model "half-written-index-race" kind="application"
 fixture "server-with-a-reindex-running"
 
 actor "server" role="server"

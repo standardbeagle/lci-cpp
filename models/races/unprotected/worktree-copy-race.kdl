@@ -6,7 +6,7 @@
 //
 //   statewalk check models/races/worktree-copy-race.kdl               no violation
 //   statewalk check models/races/unprotected/worktree-copy-race.kdl   breaks the invariant
-model "worktree-copy-race"
+model "worktree-copy-race" kind="concept"
 fixture "two-worktrees-one-file"
 
 actor "build" role="build"

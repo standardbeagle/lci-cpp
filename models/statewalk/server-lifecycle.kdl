@@ -9,7 +9,7 @@
 //
 //   statewalk check models/statewalk/server-lifecycle.kdl
 //   statewalk tlc   models/statewalk/server-lifecycle.kdl
-model "lci-server-lifecycle"
+model "lci-server-lifecycle" kind="application"
 fixture "stopped"                    // no server for the root; the root holds a small corpus
 
 actor "dev" role="user"              // runs lci commands in the root

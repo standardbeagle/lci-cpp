@@ -5,7 +5,7 @@
 //
 //   statewalk check models/statewalk/worktree-lifecycle.kdl
 //   statewalk tlc   models/statewalk/worktree-lifecycle.kdl
-model "lci-worktree-lifecycle"
+model "lci-worktree-lifecycle" kind="application"
 fixture "one-worktree"               // a repository with its main worktree; nothing serves it
 
 actor "dev" role="user"              // edits files, runs lci and git

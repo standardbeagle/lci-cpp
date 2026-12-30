@@ -7,7 +7,7 @@
 //
 //   statewalk check models/races/shutdown-wait-race.kdl               no violation
 //   statewalk check models/races/unprotected/shutdown-wait-race.kdl   breaks the invariant
-model "shutdown-wait-race"
+model "shutdown-wait-race" kind="application"
 fixture "server-asked-to-stop"
 
 actor "server" role="server"
