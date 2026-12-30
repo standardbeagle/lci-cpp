@@ -19,7 +19,7 @@ class SideEffectAnalyzer;
 /// confidence × normalized fan-in from the real call graph, and rolls
 /// function → module → repo. Production-only: test/vendored/example paths
 /// never score (a test's empty catch is fine). All output deterministically
-/// sorted (severity desc, file, line).
+/// sorted (severity desc, file, line, column, name).
 class ErrorHandlingAnalyzer {
   public:
     struct Result {

@@ -34,7 +34,10 @@ void sort_findings(std::vector<EhFindingEntry>& v) {
                   if (ra != rb) return ra > rb;
                   if (a.file != b.file) return a.file < b.file;
                   if (a.line != b.line) return a.line < b.line;
-                  return a.signal < b.signal;
+                  if (a.column != b.column) return a.column < b.column;
+                  if (a.symbol != b.symbol) return a.symbol < b.symbol;
+                  if (a.signal != b.signal) return a.signal < b.signal;
+                  return a.detail < b.detail;
               });
 }
 
@@ -96,6 +99,7 @@ ErrorHandlingAnalyzer::Result ErrorHandlingAnalyzer::analyze(
         std::string pkg;      // module (package) name
         std::string object_id;
         int line{};
+        int column{};
         int reach{};          // filled after the graph pass
         bool exported{};      // part of the package's public surface
     };
@@ -142,10 +146,25 @@ ErrorHandlingAnalyzer::Result ErrorHandlingAnalyzer::analyze(
             u.pkg = CouplingAnalyzer::get_package_name(file_path, project_root);
             u.object_id = encode_symbol_id(es->id);
             u.line = es->symbol.line;
+            u.column = es->symbol.column;
             u.exported = es->is_exported;
-            unit_by_symbol[es->id] = static_cast<int>(units.size());
             units.push_back(std::move(u));
         }
+    }
+    // get_all_file_ids() comes from a hash map, so its order differs from
+    // process to process. The sums, the findings and the exposure seeds below
+    // all follow the order of the units: a sum of doubles changes its last
+    // digits with it, and an API that reaches two sinks names the first.
+    std::sort(units.begin(), units.end(), [](const Unit& a, const Unit& b) {
+        if (a.rel != b.rel) return a.rel < b.rel;
+        if (a.line != b.line) return a.line < b.line;
+        if (a.column != b.column) return a.column < b.column;
+        if (a.name != b.name) return a.name < b.name;
+        return a.id < b.id;
+    });
+    unit_by_symbol.reserve(units.size());
+    for (size_t i = 0; i < units.size(); ++i) {
+        unit_by_symbol[units[i].id] = static_cast<int>(i);
     }
 
     // Exact transitive-caller reach over the real call graph (same signal the
@@ -175,6 +194,7 @@ ErrorHandlingAnalyzer::Result ErrorHandlingAnalyzer::analyze(
         e.symbol = u.name;
         e.file = u.rel;
         e.line = f.line;
+        e.column = u.column;
         e.location = u.rel + ":" + std::to_string(f.line);
         e.object_id = u.object_id;
         e.detail = f.detail;
@@ -400,11 +420,11 @@ ErrorHandlingAnalyzer::Result ErrorHandlingAnalyzer::analyze(
             return "none";
         };
         std::vector<EhExposureEntry> exposure;
-        for (const auto& [sid, ds] : depth_sink) {
+        for (const Unit& u : units) {
+            auto it = depth_sink.find(u.id);
+            if (it == depth_sink.end()) continue;
+            const auto& ds = it->second;
             if (ds.first == 0) continue;  // the sink itself
-            auto it = unit_by_symbol.find(sid);
-            if (it == unit_by_symbol.end()) continue;
-            const Unit& u = units[it->second];
             EhExposureEntry e;
             e.api_symbol = u.name;
             e.api_location = u.rel + ":" + std::to_string(u.line);
@@ -415,7 +435,9 @@ ErrorHandlingAnalyzer::Result ErrorHandlingAnalyzer::analyze(
             if (annotate_log) e.log = sink_log(*ds.second);
             exposure.push_back(std::move(e));
         }
-        std::sort(exposure.begin(), exposure.end(),
+        // Stable: two APIs of one name on one line stay in unit order, which
+        // is by column.
+        std::stable_sort(exposure.begin(), exposure.end(),
                   [](const EhExposureEntry& a, const EhExposureEntry& b) {
                       if (a.reach != b.reach) return a.reach > b.reach;
                       if (a.api_symbol != b.api_symbol)

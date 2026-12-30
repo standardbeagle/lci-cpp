@@ -128,6 +128,7 @@ SideEffectInfo SideEffectAnalyzer::end_function() {
     info.function_name = ctx.name;
     info.file_path = ctx.file;
     info.start_line = ctx.start_line;
+    info.start_column = ctx.start_column;
     info.end_line = ctx.end_line;
 
     info.categories = ctx.side_effects;

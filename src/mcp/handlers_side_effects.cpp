@@ -250,7 +250,7 @@ int clamp(int value, int lo, int hi) {
 }
 
 /// Collects analyzer records matching `keep`, sorted by (file_path,
-/// start_line). analyzer.results() is a flat_hash_map whose iteration order
+/// start_line, start_column, function_name). analyzer.results() is a flat_hash_map whose iteration order
 /// varies per process; every capped emission must sort before it truncates
 /// (karpathy #4: never hash-iteration order in user-visible output).
 template <typename Keep>
@@ -265,7 +265,11 @@ std::vector<const SideEffectInfo*> sorted_results(
               [](const SideEffectInfo* a, const SideEffectInfo* b) {
                   if (a->file_path != b->file_path)
                       return a->file_path < b->file_path;
-                  return a->start_line < b->start_line;
+                  if (a->start_line != b->start_line)
+                      return a->start_line < b->start_line;
+                  if (a->start_column != b->start_column)
+                      return a->start_column < b->start_column;
+                  return a->function_name < b->function_name;
               });
     return out;
 }
