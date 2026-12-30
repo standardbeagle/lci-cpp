@@ -189,6 +189,7 @@ std::string IndexHost::add(const Config& cfg, const ServedRoot* asked) {
     }
 
     auto added = std::make_shared<ServedRoot>(cfg);
+    if (process_ends_with_last_) added->server().keep_address_after_shutdown();
     if (takes_more) {
         added->server().share_process(running_);
         // A hundred worktrees would hold thousands of idle threads.
@@ -300,6 +301,10 @@ bool IndexHost::tend() {
         return std::find(ended.begin(), ended.end(), root) != ended.end();
     });
     closed_ = served_.empty();
+    // The process goes on without them.
+    if (!closed_) {
+        for (const auto& root : ended) root->server().release_address();
+    }
     return !closed_;
 }
 
