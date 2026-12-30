@@ -124,8 +124,8 @@ ServerInstance registered_instance(const std::string& dir,
 long own_memory_mb(int cap_mb);
 
 /// Waits until the server behind `inst` is gone: it no longer answers and has
-/// given its address back, which the last server of a `lci server` process
-/// does by the exit of that process. A server stops answering first and tears down
+/// given its address back, which the last server of a `lci server` process does
+/// by the exit of that process. A server stops answering first and tears down
 /// afterwards (it ends a running index build), so silence alone does not mean
 /// that its address is free. `asked` is when it accepted the request to stop:
 /// a server that is up for less time than since then is a successor. False when
