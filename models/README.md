@@ -55,14 +55,15 @@ A new application model without a driver fails the `models` tier. The four in `s
 
 lci has several small state spaces rather than one large one. The sizes are of 2026-12-30, with statewalk 1.10.0: the states
 `statewalk check` reaches, and the scenarios and actions that a full run needs (every move, every pair of moves that
-can follow each other; refusals only for `server-lifecycle`).
+can follow each other, and the way to each state that refuses something; the refusal itself is tried only for
+`server-lifecycle`).
 
 | space | states | scenarios | actions | evidence |
 |---|---|---|---|---|
 | `server-lifecycle` | 4 | 96 | 259 | driven, **in part**: CI has no second build, so the 53 scenarios with `query2` or `Ready2` are not checked there (`run.sh --lci-next` checks them) |
-| `freshness-unwatched` | 5 | 83 | 301 | driven, every move and pair |
-| `freshness-watched` | 2 | 32 | 76 | driven, every move and pair |
-| `worktree-lifecycle` | 6 | 210 | 774 | driven, every move and pair |
+| `freshness-unwatched` | 5 | 88 | 317 | driven, every move and pair |
+| `freshness-watched` | 2 | 34 | 80 | driven, every move and pair |
+| `worktree-lifecycle` | 6 | 216 | 795 | driven, every move and pair |
 | `failed-build-race` | 6 | 9 | 20 | the design only; no driver yet |
 | `half-written-index-race` | 8 | 8 | 13 | the design only; no driver yet |
 | `late-engine-race` | 11 | 38 | 132 | the design only; no driver yet |
