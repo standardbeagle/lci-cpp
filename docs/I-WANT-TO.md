@@ -149,6 +149,8 @@ E shelfFor(route: string): Parcel[]
 - `--levels` / `levels` says how much: see [Levels](TOOLS.md#levels-of-an-element). `lci browse FILE` / `browse_file` lists
   what is in a file.
 - More than 200 lines of one function are cut, and the answer says how to get the rest (`--max-lines`).
+- A GoogleTest has the name `Suite.Case`: `lci show DepotTest.KeepsTheOrder` is `TEST_F(DepotTest, KeepsTheOrder)`.
+  `lci def` and `lci changed` name it the same way.
 
 **State**: built, after 0.10.6. In 0.10.6: `lci inspect NAME` / `inspect_symbol` for the signature, and
 `get_context {"name": ...}`.

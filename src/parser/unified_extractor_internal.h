@@ -7,6 +7,7 @@
 #include <cstring>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include <tree_sitter/api.h>
@@ -78,6 +79,37 @@ inline TSNode cpp_function_declarator_name(TSNode fn_node) {
     if (ts_node_is_null(decl)) return decl;
     TSNode inner = field(decl, "declarator");
     return ts_node_is_null(inner) ? decl : inner;
+}
+
+/// The two names of a GoogleTest definition: `Suite` and `Case` of
+/// `TEST(Suite, Case) {...}`. The grammar takes the macro for a function
+/// without a return type and the names for the types of its parameters. Null
+/// nodes for any other function.
+inline std::pair<TSNode, TSNode> google_test_names(TSNode fn_node,
+                                                   std::string_view macro) {
+    constexpr std::pair<TSNode, TSNode> kNone{};
+    if (macro != "TEST" && macro != "TEST_F" && macro != "TEST_P" &&
+        macro != "TYPED_TEST" && macro != "TYPED_TEST_P")
+        return kNone;
+    const TSNode params = field(field(fn_node, "declarator"), "parameters");
+    if (ts_node_is_null(params)) return kNone;
+    TSNode names[2]{};
+    uint32_t found = 0;
+    const uint32_t count = ts_node_named_child_count(params);
+    for (uint32_t i = 0; i < count; ++i) {
+        const TSNode param = ts_node_named_child(params, i);
+        const std::string_view type(ts_node_type(param));
+        if (type == "comment") continue;
+        if (type != "parameter_declaration" || found == 2 ||
+            ts_node_named_child_count(param) != 1)
+            return kNone;
+        const TSNode name = ts_node_named_child(param, 0);
+        if (std::string_view(ts_node_type(name)) != "type_identifier")
+            return kNone;
+        names[found++] = name;
+    }
+    if (found != 2) return kNone;
+    return {names[0], names[1]};
 }
 
 // Identifier-shaped node types across the grammars we register params from.

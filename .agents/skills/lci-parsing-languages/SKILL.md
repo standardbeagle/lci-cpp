@@ -62,7 +62,7 @@ Grounded in the dispatch sites above and `tests/language_extraction_test.cpp`.
 | TypeScript `.ts .tsx .mts .cts` | yes (TSX grammar for `.tsx`; object literals as in JavaScript) | yes | yes | yes (typed params) | yes | yes | `catch_clause` |
 | Rust `.rs` | yes (pub/`mod tests` visibility; `type`/`const`/`static`/`union`/`macro_rules!`, trait method signatures) | yes | yes | yes (`self`, `let x: T`) | no | yes | no catch construct |
 | C `.c` | yes (locals, params, `typedef` alias names) | yes | yes (`#include`) | yes (`this` n/a; `T x;`) | no | yes | none |
-| C++ `.cpp .cc .cxx .h .hpp .hh .hxx .h++` | yes | yes | yes | yes | no | yes | `catch_clause` |
+| C++ `.cpp .cc .cxx .h .hpp .hh .hxx .h++` | yes (a GoogleTest `TEST(Suite, Case)` as the Function `Suite.Case`: `google_test_names`; a `TEST_CASE("...")` has no symbol) | yes | yes | yes | no | yes | `catch_clause` |
 | Java `.java` | yes | yes | no | yes | no | yes | `catch_clause` |
 | C# `.cs` | yes (record, property, delegate, event; file-scoped `namespace A.B;` opens a namespace scope) | yes | yes | yes | no | yes | `catch_clause` |
 | PHP `.php .phtml` | yes (trait, namespace, const) | yes | yes | yes (`$this`) | yes (trait use -> extends) | yes | `catch_clause` |

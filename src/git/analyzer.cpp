@@ -676,9 +676,12 @@ void Analyzer::check_naming(const std::vector<SymbolInfo>& new_symbols,
     std::vector<const SymbolInfo*> changed;
     changed.reserve(new_symbols.size());
     for (const auto& ns : new_symbols) {
-        // Macro-expansion names (TEST, TEST_F, EXPECT_*) are not naming
-        // choices: the parser sees the macro identifier as the function
-        // name. Every prior "similar to TEST_F" finding was this noise.
+        // The name of a macro (BENCHMARK, EXPECT_*) is no naming choice: the
+        // parser sees it as the name of a function. A GoogleTest,
+        // `Suite.Case`, is the only C++ function with a dot in its name.
+        if (ns.name.find('.') != std::string::npos &&
+            get_language_from_path(ns.file_path) == Language::Cpp)
+            continue;
         bool macro_like = !ns.name.empty();
         for (char c : ns.name) {
             if (!(std::isupper(static_cast<unsigned char>(c)) || c == '_' ||
