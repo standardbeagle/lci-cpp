@@ -5151,12 +5151,15 @@ class CliMcpDeterminismTest : public CliMcpToolsTest {
                 src += "function clean" + n + "_" + std::to_string(k) +
                        "(a) { return a + 1; }\n";
             }
-            // Two arms on one line, each a write that can stay half done.
-            src += "function arms" + n +
-                   "(x) { try { switch (x) { case 1: saveOrder(); "
-                   "updateInventory(); break; case 2: saveOrder(); "
-                   "updateInventory(); createShipment(); break; } } "
-                   "catch (e) { throw e; } }\n";
+            // Eight arms on one line. Each is a write that can stay half
+            // done, and the finding counts the changes of the arm it names.
+            src += "function arms" + n + "(x) { try { switch (x) {";
+            for (int k = 0; k < 8; ++k) {
+                src += " case " + std::to_string(k) + ": updateInventory();";
+                for (int w = 0; w <= k; ++w) src += " saveOrder();";
+                src += " break;";
+            }
+            src += " } } catch (e) { throw e; } }\n";
             // Ties on one line: swallows, unreleased handles, pure functions.
             for (const char* t : {"d", "a", "c", "b"}) {
                 src += "function sink_" + n + t +
