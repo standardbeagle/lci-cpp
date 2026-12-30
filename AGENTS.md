@@ -19,6 +19,10 @@ A rule file loads by itself with the files it is about (its `paths:`). Where tha
   code produces, and before you claim that something is absent.
 - `.claude/rules/reference-port-discipline.md`: port behaviour from the Go version, or take over another session's task.
 
+## Merging
+
+Pull requests merge in batches. When yours is reviewed and its own checks are green, add the label `merge-ready` instead of merging it. The queue runs every test and moves main. A pull request that breaks something loses the label and gets a comment that says why.
+
 ## Documentation
 
 - `docs/I-WANT-TO.md` starts from the question, `docs/REFERENCE.md` is written from the program, `docs/TOOLS.md` says what
