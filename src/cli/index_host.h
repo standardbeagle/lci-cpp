@@ -26,6 +26,11 @@ class IndexHost {
     IndexHost(const IndexHost&) = delete;
     IndexHost& operator=(const IndexHost&) = delete;
 
+    /// The process exits when the last server has ended. That one keeps its
+    /// address until then, so `lci shutdown` returns when the process is gone.
+    /// Set before add().
+    void process_ends_with_last() { process_ends_with_last_ = true; }
+
     /// Starts to serve cfg.project.root. The first one decides the
     /// repository; only other worktrees of it can follow. Returns why not, or
     /// nothing when the server listens.
@@ -54,6 +59,7 @@ class IndexHost {
     std::vector<std::shared_ptr<ServedRoot>> served_;
     std::optional<git::RepositoryPlace> place_;
     bool closed_{};
+    bool process_ends_with_last_{};
     /// How many of them are not being stopped. Read by the end that a forced
     /// shutdown sets itself, which can outlive this.
     std::shared_ptr<std::atomic<int>> running_ =

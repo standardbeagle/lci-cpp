@@ -124,7 +124,8 @@ ServerInstance registered_instance(const std::string& dir,
 long own_memory_mb(int cap_mb);
 
 /// Waits until the server behind `inst` is gone: it no longer answers and has
-/// given its address back. A server stops answering first and tears down
+/// given its address back, which the last server of a `lci server` process does
+/// by the exit of that process. A server stops answering first and tears down
 /// afterwards (it ends a running index build), so silence alone does not mean
 /// that its address is free. `asked` is when it accepted the request to stop:
 /// a server that is up for less time than since then is a successor. False when
@@ -477,6 +478,15 @@ class IndexServer {
         others_running_ = std::move(running);
     }
 
+    /// shutdown() leaves the address claimed, so that nobody takes this server
+    /// for gone while its process still runs: the exit of the process gives
+    /// the address back, or release_address() if the process goes on. Windows
+    /// has no such claim. Set before start().
+    void keep_address_after_shutdown() { keeps_address_ = true; }
+
+    /// Gives the address of a server that has been shut down to a successor.
+    void release_address();
+
     /// Starts with few worker threads and adds one, up to the usual number,
     /// when a request finds none free; they stay. Set before start().
     void idle_with_few_workers() { few_idle_workers_ = true; }
@@ -694,9 +704,10 @@ class IndexServer {
     std::atomic<uint64_t> bound_socket_ino_{0};
 
     // flock fd claiming the socket path for this server's lifetime (-1 =
-    // unclaimed / Windows). Taken before probe+bind in start(), released
-    // in shutdown_locked(); the kernel releases it on process death.
+    // unclaimed / Windows). Taken before probe+bind in start(), given back by
+    // release_address(); the kernel releases it on process death.
     int socket_lock_fd_{-1};
+    bool keeps_address_{false};  // see keep_address_after_shutdown
 
     // -- Lifecycle reaper -----------------------------------------------------
     // One background thread per server enforcing three policies:
