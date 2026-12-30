@@ -1,4 +1,4 @@
-// testwalk (0.2.0 or later): lci's tests and its lifecycle models in one run, the likeliest failures
+// testwalk (0.8.0 or later, with statewalk 1.10.0): lci's tests and its lifecycle models in one run, the likeliest failures
 // first, each failure reported the moment it is found with the command that reproduces it.
 //
 //   tman test                         every tier but tlc (the .tman.kdl alias)
@@ -20,7 +20,19 @@ tier "unit" {
   driver "ctest" "build/release" "-LE" "benchmark"
 }
 
-// The models: each statewalk lifecycle model checked.
+// Application models that no driver runs against lci yet. The list may only get shorter: a driver
+// (a statewalk "run" node, as in the scenarios tier) takes its model off it.
+known-undriven "models/races/failed-build-race.kdl"
+known-undriven "models/races/flush-during-rewatch-race.kdl"
+known-undriven "models/races/half-written-index-race.kdl"
+known-undriven "models/races/late-engine-race.kdl"
+known-undriven "models/races/lost-events-race.kdl"
+known-undriven "models/races/shutdown-right-root.kdl"
+known-undriven "models/races/shutdown-wait-race.kdl"
+known-undriven "models/races/worktree-copy-race.kdl"
+
+// The models: each application model checked, and each concept model in races/unprotected (a race
+// with its protection taken out), which must still break.
 tier "models" {
   statewalk "check" "models/statewalk/server-lifecycle.kdl"
   statewalk "check" "models/statewalk/freshness-unwatched.kdl"
@@ -34,6 +46,7 @@ tier "models" {
   statewalk "check" "models/races/shutdown-wait-race.kdl"
   statewalk "check" "models/races/shutdown-right-root.kdl"
   statewalk "check" "models/races/worktree-copy-race.kdl"
+  statewalk "check" "models/races/unprotected/*.kdl" "--expect-violation"
 }
 
 // The state page beside each model in models/statewalk, compared with the diagram its model gives now.
@@ -72,12 +85,26 @@ tier "tlc" {
   tlc "models/tla/WatchShutdown.tla" "--config" "models/tla/pre-fix-watch-leak.cfg" "--workers" "4" "--expect-violation"
 }
 
-// The generated scenarios, driven against the release build. They stay on models/run.sh for now:
-// it judges each failure against models/expected.tsv, which still lists one intermittent mismatch
-// (serve@Stopped, about 2 in 40). They move to statewalk "run" nodes once that list is empty.
+// The lifecycle models driven against the release build: every generated scenario, through the CLI
+// and the socket API (models/driver/lci_driver.py). The refusal probes run for server-lifecycle
+// only, where the model's actions are lci's own commands. One model at a time: the scenarios wait
+// on lci's own clocks (idle exit, index delay, watch deadline).
 tier "scenarios" {
   build "cmake" "--preset" "release"
   build "cmake" "--build" "--preset" "release" "--parallel"
-  run "models/run.sh" "--lci" "build/release/src/lci" "--out" "build/models" "--only" "run"
-  reports "none"
+  slots 1
+  env "LCI_BIN" "{repo}/build/release/src/lci"
+  env "LCI_MODELS_ARTIFACTS" "{repo}/build/models/artifacts"
+
+  statewalk "gen" "models/statewalk/server-lifecycle.kdl" "--out" "{reports}/gen/server-lifecycle"
+  statewalk "run" "models/statewalk/server-lifecycle.kdl" "{reports}/gen/server-lifecycle/transitions.feature" "{reports}/gen/server-lifecycle/pairs.feature" "{reports}/gen/server-lifecycle/refusals.feature" "--refusals" "--driver" "python3 models/driver/lci_driver.py" "--deadline" "180"
+
+  statewalk "gen" "models/statewalk/freshness-unwatched.kdl" "--out" "{reports}/gen/freshness-unwatched"
+  statewalk "run" "models/statewalk/freshness-unwatched.kdl" "{reports}/gen/freshness-unwatched/transitions.feature" "{reports}/gen/freshness-unwatched/pairs.feature" "--driver" "python3 models/driver/lci_driver.py" "--deadline" "180"
+
+  statewalk "gen" "models/statewalk/freshness-watched.kdl" "--out" "{reports}/gen/freshness-watched"
+  statewalk "run" "models/statewalk/freshness-watched.kdl" "{reports}/gen/freshness-watched/transitions.feature" "{reports}/gen/freshness-watched/pairs.feature" "--driver" "python3 models/driver/lci_driver.py" "--deadline" "180"
+
+  statewalk "gen" "models/statewalk/worktree-lifecycle.kdl" "--out" "{reports}/gen/worktree-lifecycle"
+  statewalk "run" "models/statewalk/worktree-lifecycle.kdl" "{reports}/gen/worktree-lifecycle/transitions.feature" "{reports}/gen/worktree-lifecycle/pairs.feature" "--driver" "python3 models/driver/lci_driver.py" "--deadline" "180"
 }
