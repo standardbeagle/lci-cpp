@@ -381,6 +381,7 @@ std::vector<SearchResult> MasterIndex::execute_search(
             r.line = sym->symbol.line;
             r.column = column;
             r.match_text = sym->symbol.name;
+            r.symbol_id = sym->id;
             r.context = std::move(ctx);
             // Declaration hits are themselves definitions; the row's block
             // is the symbol's own kind. Stamp the real type so
