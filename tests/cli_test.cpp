@@ -5151,6 +5151,12 @@ class CliMcpDeterminismTest : public CliMcpToolsTest {
                 src += "function clean" + n + "_" + std::to_string(k) +
                        "(a) { return a + 1; }\n";
             }
+            // Two arms on one line, each a write that can stay half done.
+            src += "function arms" + n +
+                   "(x) { try { switch (x) { case 1: saveOrder(); "
+                   "updateInventory(); break; case 2: saveOrder(); "
+                   "updateInventory(); createShipment(); break; } } "
+                   "catch (e) { throw e; } }\n";
             // Ties on one line: swallows, unreleased handles, pure functions.
             for (const char* t : {"d", "a", "c", "b"}) {
                 src += "function sink_" + n + t +
@@ -5233,6 +5239,12 @@ TEST_F(CliMcpDeterminismTest, ErrorFindingsAndExposure) {
                        {"analysis", "errors"},
                        {"max_results", 500}},
                       "api-reaches-swallow");
+}
+
+TEST_F(CliMcpDeterminismTest, HalfDoneWritesInArmsOnOneLine) {
+    expect_one_answer("side_effects",
+                      {{"mode", "impure"}, {"max_results", 1000}},
+                      "state changes");
 }
 
 TEST_F(CliMcpDeterminismTest, Overview) {
