@@ -65,6 +65,17 @@ class AnswerCompletenessTest : public ::testing::Test {
         return nlohmann::json::parse(result.text);
     }
 
+    /// The files of the definitions that a callers report lists.
+    static std::set<std::string> defined_in(const nlohmann::json& report) {
+        std::set<std::string> out;
+        for (const auto& d : report["definitions"]) {
+            out.insert(std::filesystem::path(d["file_path"].get<std::string>())
+                           .filename()
+                           .string());
+        }
+        return out;
+    }
+
     static std::set<std::string> names(const nlohmann::json& answer) {
         std::set<std::string> out;
         for (const auto& s : answer["symbols"]) out.insert(s["name"]);
@@ -858,10 +869,54 @@ TEST_F(AnswerCompletenessTest, ACallReachesTheDefinitionNotItsPrototype) {
     EXPECT_EQ(callees("Plan::Go"),
               (Names{"util.cc:Plan::Stop", "util.cc:Plan::Go"}));
     auto snap = index_->ref_tracker().pin();
-    for (const auto& sym : snap->find_symbols_by_name("size")) {
+    const auto sizes = snap->find_symbols_by_name("size");
+    ASSERT_EQ(sizes.size(), 2u);
+    for (const auto& sym : sizes) {
         EXPECT_EQ(sym->incoming_ref_count, sym->symbol.line == 2 ? 1 : 0)
             << "line " << sym->symbol.line;
     }
+}
+
+// A test defines a stand-in for a library that is not in the index. Production
+// code does not run it, but the test does.
+TEST_F(AnswerCompletenessTest, AStubInATestIsNoBodyForProductionCode) {
+    write("include/ext.h",
+          "namespace ext { int Seek(int); }\nint Load(int);\n");
+    write("tests/ext_stub.cc",
+          "int ext::Seek(int a) { return 0; }\nint Load(int a) { return 0; }\n"
+          "void Check() { Seek(1); Load(1); }\n");
+    write("src/main.cc", "void Use() { Seek(1); Load(1); }\n");
+    index();
+    EXPECT_EQ(callees("Use"), (Names{"ext.h:Seek", "ext.h:Load"}));
+    EXPECT_EQ(callees("Check"),
+              (Names{"ext_stub.cc:ext::Seek", "ext_stub.cc:Load"}));
+    // Both calls count, and what each of them reaches is listed.
+    for (const char* name : {"Seek", "Load"}) {
+        const auto report = callers(name);
+        EXPECT_EQ(report["total_call_sites"], 2) << report;
+        EXPECT_EQ(defined_in(report), (Names{"ext.h", "ext_stub.cc"}))
+            << report;
+    }
+
+    // The real body arrives while the index follows the changes on the disk.
+    write("src/ext.cc", "int ext::Seek(int a) { return a; }\n");
+    index_->index_file((root_ / "src/ext.cc").string());
+    EXPECT_EQ(callees("Use"), (Names{"ext.cc:ext::Seek", "ext.h:Load"}));
+}
+
+TEST_F(AnswerCompletenessTest, AMockDoesNotHideTheRealBodyFromProductionCode) {
+    write("include/ext.h", "namespace ext { int Seek(int); }\n");
+    write("src/ext.cc", "int ext::Seek(int a) { return a; }\n");
+    write("tests/ext_mock.cc",
+          "int ext::Seek(int a) { return 0; }\nvoid Check() { Seek(1); }\n");
+    write("src/main.cc", "void Use() { Seek(1); }\n");
+    index();
+    EXPECT_EQ(callees("Use"), (Names{"ext.cc:ext::Seek"}));
+    // Which of the two a test is linked with is not known.
+    EXPECT_EQ(callees("Check"), (Names{"ext.h:Seek"}));
+    const auto report = callers("Seek");
+    EXPECT_EQ(report["total_call_sites"], 2) << report;
+    EXPECT_EQ(defined_in(report), (Names{"ext.cc", "ext_mock.cc"})) << report;
 }
 
 TEST_F(AnswerCompletenessTest, ACallReachesThePrototypeWithoutADefinition) {
