@@ -1,3 +1,5 @@
+> State: partly built. Built: a shutdown that ends the server, and indexing in parallel with one publish at the end. Not built: file and root arenas (dropped, see `file_content_store.h`), and searches that wait for a rebuild; they read the last complete index.
+
 # Runtime, Storage, and Allocation Redesign
 
 ## Problem

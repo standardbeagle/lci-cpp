@@ -19,6 +19,16 @@ A rule file loads by itself with the files it is about (its `paths:`). Where tha
   code produces, and before you claim that something is absent.
 - `.claude/rules/reference-port-discipline.md`: port behaviour from the Go version, or take over another session's task.
 
+## Documentation
+
+- `docs/I-WANT-TO.md` starts from the question, `docs/REFERENCE.md` is written from the program, `docs/TOOLS.md` says what
+  the MCP tools answer. Say a thing on one of them and link to it.
+- A change to a command, an option or an answer changes its page in the same commit:
+  `python3 scripts/docs_check.py --lci build/release/src/lci --update`, then read the difference. The test
+  `docs_match_the_program` fails when a page is behind.
+- A design note under `docs/plans` has its state in its first line (`> State: designed only`, `partly built`, `built` with
+  the version, `dropped`, or `a report`). It changes in the commit that lands or drops the work.
+
 ## Exposure
 
 Every listener is local to one machine, and none of them may be widened without Andy's decision.

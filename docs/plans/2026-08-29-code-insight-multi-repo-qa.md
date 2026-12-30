@@ -1,3 +1,5 @@
+> State: a report, not a design. What was mended and what is open is under "Fix status".
+
 # code_insight multi-repo QA sweep (2026-08-29)
 
 Five repos, every mode (overview, detailed×{modules, layers, features, terms,

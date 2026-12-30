@@ -1,3 +1,5 @@
+> State: designed only. lci keeps no syntax trees and no compact form of them.
+
 # AST Retention vs Compact IR (post-C++ move)
 
 Status: research/design (2026-08-17). Question: now that we own the C++

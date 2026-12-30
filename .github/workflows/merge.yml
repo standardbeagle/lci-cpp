@@ -55,8 +55,8 @@ jobs:
           set -euo pipefail
           files=$(git diff --no-renames --name-only HEAD^1 HEAD) # a file moved into docs/ is also a file gone from the code
           code=$(grep -vE '\.md$|^docs/|^site/|^\.github/|^\.gitignore$' <<<"$files" || true)
-          # Texts that tests read: the tool reference is compared with the live schema, the others are fixtures.
-          code+=$(grep -E '^docs/TOOLS\.md$|^tests/.*\.md$' <<<"$files" || true)
+          # Texts that tests read: the pages are held against what lci says, the others are fixtures.
+          code+=$(grep -E '^docs/(TOOLS|REFERENCE|I-WANT-TO)\.md$|^docs/plans/|^tests/.*\.md$' <<<"$files" || true)
           # Of .github/ only the suite's own files matter to it (workflow lint checks the others).
           code+=$(grep -E '^\.github/workflows/(suite|merge|models)\.yml$' <<<"$files" || true)
           release=$(grep -E '^\.github/workflows/release(-build)?\.yml$|^packaging/|^uninstall\.ps1$|^scripts/test-windows-installer\.ps1$' <<<"$files" || true)
