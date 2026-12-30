@@ -241,6 +241,11 @@ struct SearchResult {
     /// line. Single-pattern searches leave this empty and callers use
     /// `match_text`; multi-pattern searches populate it in query order.
     std::vector<std::string> match_texts;
+
+    /// The symbol this row was built from. Set only by the declaration_only
+    /// path (MasterIndex::search_definitions); 0 on text matches. Valid in
+    /// the index generation the search read.
+    SymbolID symbol_id{};
 };
 
 // -- Search-specific pure helper functions ------------------------------------
