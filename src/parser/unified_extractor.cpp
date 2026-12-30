@@ -935,7 +935,8 @@ bool UnifiedExtractor::is_declaration_node(std::string_view t) {
            t == "function_definition" || t == "function_item" ||
            t == "method_definition" || t == "method" ||
            t == "singleton_method" ||
-           t == "class_declaration" || t == "class_definition" ||
+           t == "class_declaration" || t == "abstract_class_declaration" ||
+           t == "class_definition" ||
            t == "type_declaration" || t == "interface_declaration" ||
            t == "struct_declaration" || t == "enum_declaration" ||
            t == "const_declaration" || t == "var_declaration" ||
