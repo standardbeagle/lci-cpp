@@ -695,12 +695,7 @@ bool IndexServer::start() {
             std::fprintf(stderr,
                          "Error: another index server is already serving %s\n",
                          sock.c_str());
-#ifndef _WIN32
-            if (socket_lock_fd_ >= 0) {
-                ::close(socket_lock_fd_);
-                socket_lock_fd_ = -1;
-            }
-#endif
+            release_address();
             running_.store(false, std::memory_order_release);
             return false;
         }
@@ -823,6 +818,7 @@ bool IndexServer::start() {
     if (win_port <= 0 || win_port > 65535) {
         running_.store(false, std::memory_order_release);
         shutdown_locked();
+        release_address();
         return false;
     }
 
@@ -924,6 +920,7 @@ bool IndexServer::start() {
     if (!ready) {
         running_.store(false, std::memory_order_release);
         shutdown_locked();
+        release_address();
         return false;
     }
 
@@ -953,7 +950,18 @@ bool IndexServer::shutdown() {
         watch_closed_ = true;
     }
     commits_->close();
-    return shutdown_locked();
+    const bool clean = shutdown_locked();
+    if (!keeps_address_) release_address();
+    return clean;
+}
+
+void IndexServer::release_address() {
+#ifndef _WIN32
+    if (socket_lock_fd_ >= 0) {
+        ::close(socket_lock_fd_);
+        socket_lock_fd_ = -1;
+    }
+#endif
 }
 
 void IndexServer::stop_listener_once() {
@@ -1016,14 +1024,11 @@ bool IndexServer::shutdown_locked() {
         bound_socket_ino_.store(0, std::memory_order_release);
     }
 
-    // Release the socket-path claim last: a successor blocked in start()'s
-    // flock proceeds only once our socket file is gone. The lock file
-    // itself is never unlinked: a successor that locked a fresh inode while
-    // an earlier server still held the old one would run beside it.
-    if (socket_lock_fd_ >= 0) {
-        ::close(socket_lock_fd_);
-        socket_lock_fd_ = -1;
-    }
+    // The claim to the address is still held, and the caller releases it: a
+    // successor blocked in start()'s flock proceeds only once our socket file
+    // is gone. The lock file itself is never unlinked: a successor that locked
+    // a fresh inode while an earlier server still held the old one would run
+    // beside it.
 #endif
 
     if (!registry_path_.empty()) {

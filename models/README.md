@@ -257,6 +257,12 @@ Fixed:
   behind. Found by TSan in CI. `watch-shutdown.cfg` holds; `pre-fix-watch-race.cfg` and
   `pre-fix-watch-leak.cfg` show the old design breaking. Test:
   `ServerLifecycleTest.EnginePublishedDuringShutdownLeavesNoWatcher`.
+- F9: `lci shutdown` said "shut down" while the process still ran: teardown gave the address back, and
+  only then did the process end the warmup of its MCP tools and leave its loop. The driver saw
+  `Orphaned` in place of `Stopped`, now and then. The last server of a process keeps its address
+  until the process exits (`IndexServer::keep_address_after_shutdown`). Found by
+  `server-lifecycle.kdl`, `shutdown@Indexing1`, in CI. Test:
+  `CliIndexingServerTest.ShutdownReturnsWhenTheProcessIsGone`.
 
 The freshness models found nothing: with watch mode off every stale state (Stale, Ghost,
 Unseen) is reached and cleared by `/reindex` and by a restart exactly as modelled, and with
