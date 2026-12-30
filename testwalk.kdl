@@ -87,12 +87,13 @@ tier "tlc" {
 
 // The lifecycle models driven against the release build: every generated scenario, through the CLI
 // and the socket API (models/driver/lci_driver.py). The refusal probes run for server-lifecycle
-// only, where the model's actions are lci's own commands. The
-// models run side by side, each with servers of its own: the scenarios mostly wait on lci's clocks
-// (idle exit, index delay, watch deadline). A run node names the directory its gen node writes, or
-// a repro with --select would not write the scenarios first.
+// only, where the model's actions are lci's own commands. The models run side by side, each with
+// servers of its own: the scenarios mostly wait on lci's clocks (idle exit, index delay, watch
+// deadline). A run node names the directory its gen node writes, or a repro with --select would not
+// write the scenarios first. A build that is configured stays as it is: CI's has its dependencies
+// elsewhere, and the preset would point it back and compile lci a second time.
 tier "scenarios" {
-  build "cmake" "--preset" "release"
+  build "sh" "-c" "test -f build/release/CMakeCache.txt || cmake --preset release"
   build "cmake" "--build" "--preset" "release" "--parallel"
   slots 4
   env "LCI_BIN" "{repo}/build/release/src/lci"
