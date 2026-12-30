@@ -5,6 +5,8 @@
 // otherwise asks only a server the registry names for this root. unprotected/ stops whoever answers.
 // Left out: the address changing hands between the /ping answer and the request.
 //
+// Driven by models/driver/lci_driver.py with real servers and the real command (models/README.md).
+//
 //   statewalk check models/races/shutdown-right-root.kdl               no violation
 //   statewalk check models/races/unprotected/shutdown-right-root.kdl   breaks the invariant
 model "shutdown-right-root" kind="application"
@@ -17,6 +19,7 @@ machine "Address" {
     state "Free" initial=#true observe="nothing answers on the address derived from this root"
     state "Ours" terminal=#true observe="/ping names this root"
     state "Neighbours" terminal=#true observe="/ping names another root"
+    state "Vacated" terminal=#true observe="this root's server was there and has been stopped: nothing answers"
     instance "address"
 
     action "take-ours" environment=#true description="this root's server binds it" {
@@ -39,7 +42,8 @@ machine "Command" {
     action "stop-there" environment=#true description="the server there serves this root" {
         move from="Typed" to="StoppedThere"
         roles "user"
-        requires "address in (Ours)" bound=#true
+        requires "address is Ours" bound=#true
+        effect instance="address" from="Ours" to="Vacated"
     }
     action "stop-registered" environment=#true description="the registry names a server that serves this root" {
         move from="Typed" to="StoppedRegistered"
@@ -53,4 +57,4 @@ machine "Command" {
     }
 }
 
-invariant "only-its-own-server" "command in (Typed, StoppedRegistered, SaidNone) or address is Ours"
+invariant "only-its-own-server" "command in (Typed, StoppedRegistered, SaidNone) or address is Vacated"

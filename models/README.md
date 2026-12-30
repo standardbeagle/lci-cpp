@@ -26,7 +26,7 @@ index's consistency under a file watcher and concurrent queries is a hand-writte
 | `races/lost-events-race.kdl` | a rescan after lost events (or an edited .gitignore) against a change made meanwhile; application model, not driven yet; its variant in `unprotected/` must break |
 | `races/flush-during-rewatch-race.kdl` | a forced flush that waits for a running rebuild, while that rebuild sets the watch up anew; application model, not driven yet; its variant in `unprotected/` must break |
 | `races/shutdown-wait-race.kdl` | `lci shutdown` against a server that stops answering before it has torn down; application model, not driven yet; its variant in `unprotected/` must break |
-| `races/shutdown-right-root.kdl` | `lci shutdown` when the server of another root sits on the address of this one; application model, not driven yet; its variant in `unprotected/` must break |
+| `races/shutdown-right-root.kdl` | `lci shutdown` when the server of another root sits on the address of this one; driven; its variant in `unprotected/` must break |
 | `races/worktree-copy-race.kdl` | an index that starts as a copy of another worktree's, against saves and a sibling that stops halfway; application model, not driven yet; its variant in `unprotected/` must break |
 | `races/unprotected/*.kdl` | concept models: each race above with its protection taken out, to show that the invariant sees the defect |
 | `tla/IndexConsistency.tla` | the index under a file watcher, reindexing, crashes and several concurrent clients |
@@ -48,8 +48,9 @@ Every model says on its `model` line what it is about:
 - `kind="concept"`: a design. It is checked and never counts as a test of lci. Here these are the variants in
   `races/unprotected/`, which must break. The hand-written TLA+ modules count as concepts too, since nothing can drive them.
 
-A new application model without a driver fails the `models` tier. The four in `statewalk/` are driven, by
-`driver/lci_driver.py` in the `scenarios` tier; the eight in `races/` are on the list.
+A new application model without a driver fails the `models` tier. The four in `statewalk/` and
+`races/shutdown-right-root.kdl` are driven, by `driver/lci_driver.py` in the `scenarios` tier; the other seven in `races/`
+are on the list, each with its Worktrack task.
 
 ## State spaces
 
@@ -70,7 +71,7 @@ can follow each other, and the way to each state that refuses something; the ref
 | `lost-events-race` | 9 | 15 | 40 | the design only; no driver yet |
 | `flush-during-rewatch-race` | 12 | 19 | 59 | the design only; no driver yet |
 | `shutdown-wait-race` | 8 | 13 | 37 | the design only; no driver yet |
-| `shutdown-right-root` | 10 | 12 | 20 | the design only; no driver yet |
+| `shutdown-right-root` | 10 | 12 | 20 | driven, every move and pair of one machine |
 | `worktree-copy-race` | 22 | 51 | 190 | the design only; no driver yet |
 | index under a watcher, reindexing and several clients (`tla/MC.tla`) | up to 6.7 million | | | a proof of the design for the finite instance; too large to drive |
 | watch path against shutdown (`tla/WatchShutdown.tla`) | 17 | | | a proof of the design |
@@ -78,7 +79,7 @@ can follow each other, and the way to each state that refuses something; the ref
 - A pair is of two moves of one machine. In a race model, with several machines, the scenarios do not walk every
   interleaving; `check` does, on the design.
 - `check`, TLC and the unprotected variants say nothing about lci's code. What runs the code beside the index's TLA+ is
-  the four driven models, one step at a time, and the overlapping cases that ctest and `repro/` stage: the tests named under
+  the driven models, one step at a time, and the overlapping cases that ctest and `repro/` stage: the tests named under
   [Findings](#findings). Other interleavings of the real index are not covered.
 - Not covered by any model: refusals of the freshness and worktree models, whose actions are files' and git's own.
 
@@ -198,6 +199,24 @@ has a `.lci.kdl` with `watch_mode false`; the watched root has none (watch mode 
 
 The freshness models are run without `--refusals`: their actions are file operations, which lci
 has no way to refuse.
+
+### `lci shutdown` and the right root (`races/shutdown-right-root.kdl`)
+
+Two roots, `ours` and `neighbour`, each with its own real server process, and the real `lci shutdown -r ours`.
+
+| instance | state | how it is told apart |
+|---|---|---|
+| address | Free, Vacated | nothing answers `/ping` on the address derived from `ours`; Vacated when the server of `ours` was there before |
+| address | Ours, Neighbours | `/ping` there names that root |
+| command | StoppedThere, StoppedRegistered | exit 0, and the server that no longer answers is the one on the derived address, or the one the registry names |
+| command | SaidNone | exit 1 with "no server is running" |
+
+The driver reads both from what still answers, never from the action asked for. A neighbour that was stopped is
+`NeighbourStopped`, which the model does not have, so the scenario fails.
+
+Two situations are set up with files, because a test cannot wait for them: a symbolic link at the derived address leads
+to the neighbour's socket (as if the two roots had the same hash), and the server of `ours` that sits elsewhere is started
+with another runtime directory and its registry entry copied. The servers and the command are the product's own.
 
 ## The TLA+ module
 
