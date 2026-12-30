@@ -62,7 +62,9 @@ network) and python3. Run it under `tman run --` where tman is used, so TLC's co
 the run's label. `--lci-next` is a build with a different version (for example the same source
 configured with `-DLCI_VERSION=99.0.0`); without it the upgrade steps are reported not checked.
 `--only check|tlc|tla|run|repro` runs one stage. Results land in `build/models/` and
-`summary.tsv` there; the script exits 1 on any result that `expected.tsv` does not list.
+`summary.tsv` there; the script exits 1 on any result that `expected.tsv` does not list. A failed
+scenario's line says which state was expected and which was seen; `run-<model>.json` has the path to it. CI
+keeps the directory as the artifact `model-results-<attempt>` when the job fails.
 
 Each stage on its own:
 
@@ -255,6 +257,13 @@ Fixed:
   behind. Found by TSan in CI. `watch-shutdown.cfg` holds; `pre-fix-watch-race.cfg` and
   `pre-fix-watch-leak.cfg` show the old design breaking. Test:
   `ServerLifecycleTest.EnginePublishedDuringShutdownLeavesNoWatcher`.
+- F9: `lci shutdown` said "shut down" while the process still ran: teardown gave the address back, and
+  only then did the process end the warmup of its MCP tools and leave its loop. The driver saw
+  `Orphaned` in place of `Stopped`, now and then. The last server of a process keeps its address
+  until the process exits (`IndexServer::keep_address_after_shutdown`). Found by
+  `server-lifecycle.kdl`, `shutdown@Indexing1`, in CI; it needs a
+  busy machine to show. Tests: `IndexHostTest.LastOneIsNotGoneBeforeItsProcessIs`,
+  `CliIndexingServerTest.ShutdownReturnsWhenTheProcessIsGone`.
 
 The freshness models found nothing: with watch mode off every stale state (Stale, Ghost,
 Unseen) is reached and cleared by `/reindex` and by a restart exactly as modelled, and with
