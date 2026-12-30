@@ -7,6 +7,7 @@
 #include <lci/search/search_options.h>
 #include <lci/server/request_decode.h>
 
+#include <algorithm>
 #include <shared_mutex>
 
 #include "commit_indexes.h"
@@ -186,80 +187,43 @@ void IndexServer::handle_definition(const httplib::Request& req,
         return;
     }
 
-    // RCU read: no shared_lock on mu_ (see /callers).
-    std::vector<SearchResult> results =
-        indexer_->search_definitions(request->pattern);
-    const size_t total = results.size();
+    // Each row names the symbol it was built from, so its kind, signature and
+    // `declaration` come from that very symbol: several symbols can share a
+    // line, a name and even a span (`struct Plan { Plan(int); };`,
+    // `void f(int), g(int);`), so no lookup by position can tell them apart.
+    // One generation for the rows and the symbols, since a commit in between
+    // could retire the ids. RCU read: no shared_lock on mu_ (see /callers).
+    const nlohmann::json j = indexer_->read_one_generation([&] {
+        const std::vector<SearchResult> results =
+            indexer_->search_definitions(request->pattern);
+        const auto symbols = indexer_->ref_tracker().pin();
+        const FileContentStore& contents = indexer_->file_content_store();
+        const size_t shown = std::min(
+            results.size(), static_cast<size_t>(request->max_results));
 
-    if (static_cast<int>(results.size()) > request->max_results) {
-        results.resize(static_cast<size_t>(request->max_results));
-    }
+        nlohmann::json defs = nlohmann::json::array();
+        for (size_t i = 0; i < shown; ++i) {
+            const SearchResult& r = results[i];
+            const auto sym = symbols->get_enhanced_symbol(r.symbol_id);
+            // Only when a commit overlapped this read, which then runs again.
+            if (!sym) continue;
 
-    // Resolve each hit's REAL symbol kind and a verbatim signature line.
-    // search_definitions is a generic text-search path: its
-    // context.block_type is the innermost covering symbol's kind (or the
-    // "lines" sentinel when none resolves) and it carries no
-    // signature — forcing `lci def` consumers into a second file read just to
-    // learn what kind of symbol was found and how it is declared. The symbol
-    // table already holds the true SymbolType and the declaration line, so
-    // resolve each hit against it and surface the real kind plus the trimmed
-    // definition line. `type` stays backward compatible (real kind instead of
-    // "lines"); `signature` is populated for the first time. Both keys are
-    // always emitted so the JSON shape stays stable across resolved and
-    // unresolved hits.
-    //
-    // Resolution prefers the symbol DECLARED ON the matched line over the
-    // enclosing one: a definition hit lands on the declaration line, and a
-    // nested method shares its body lines with the enclosing class — so
-    // get_symbol_at_line (nearest enclosing) would report a Python/TS method
-    // as its class. Match on the exact declaration line first (name-disambiguated
-    // when several symbols share a line), and only fall back to the enclosing
-    // symbol when nothing is declared on the line.
-    auto rt_snap = indexer_->ref_tracker().pin();
-    const FileContentStore& fcs = indexer_->file_content_store();
-
-    nlohmann::json defs = nlohmann::json::array();
-    for (const auto& r : results) {
-        std::string name = r.context.block_name.empty()
-                               ? r.match_text
-                               : r.context.block_name;
-
-        ReferenceTracker::Snapshot::SymbolHandle sym;
-        for (const auto& s : rt_snap->get_file_enhanced_symbols(r.file_id)) {
-            if (s->symbol.line != r.line) continue;
-            if (!sym) sym = s;                     // first symbol on the line
-            if (s->symbol.name == name) {          // exact name match wins
-                sym = s;
-                break;
-            }
-        }
-        if (!sym) sym = rt_snap->get_symbol_at_line(r.file_id, r.line);
-
-        std::string type = r.context.block_type;
-        std::string signature;
-        if (sym) {
-            type = std::string(to_string(sym->symbol.type));
+            nlohmann::json d;
+            d["name"] = r.match_text;
+            d["type"] = to_string(sym->symbol.type);
+            d["file_path"] = r.path;
+            d["line"] = r.line;
+            d["column"] = r.column;
             // get_line_view is 0-based and pins into a single thread-local
-            // slot; copy it out immediately via trim_ws before the next store
-            // read can clobber the slot.
-            signature =
-                trim_ws(fcs.get_line_view(r.file_id, sym->symbol.line - 1));
+            // slot; trim_ws copies it before the next store read.
+            d["signature"] =
+                trim_ws(contents.get_line_view(r.file_id, r.line - 1));
+            ElementLevels::declaration(d, *sym);
+            defs.push_back(std::move(d));
         }
-
-        nlohmann::json d;
-        d["name"] = name;
-        d["type"] = type;
-        d["file_path"] = r.path;
-        d["line"] = r.line;
-        d["column"] = r.column;
-        d["signature"] = signature;
-        if (sym) ElementLevels::declaration(d, *sym);
-        defs.push_back(d);
-    }
-
-    nlohmann::json j;
-    j["definitions"] = defs;
-    j["total"] = total;
+        return nlohmann::json{{"definitions", std::move(defs)},
+                              {"total", results.size()}};
+    });
     json_response(res, j);
 }
 
