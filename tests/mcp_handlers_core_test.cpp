@@ -523,6 +523,60 @@ TEST_F(GetContextPurityTest, PurityOmittedWithoutAnalyzer) {
     EXPECT_FALSE(json["contexts"][0].contains("purity"));
 }
 
+// Uses of an overload are matched by its name: each entry says that they may
+// belong to another declaration, whether it was asked for by name or by id.
+TEST(GetContextSharedNameTest, EntriesSayThatTheNameIsShared) {
+    auto dir = lci::test::unique_temp_dir("lci_shared_name_");
+    std::filesystem::create_directories(dir);
+    std::ofstream(dir / "Log.cs")
+        << "public class Log\n{\n"
+           "    public void Write(int level) { }\n"
+           "    public void Write(string text) { }\n"
+           "    public void Close() { }\n"
+           "    public void Use() { Write(1); Write(\"a\"); Close(); "
+           "Only(); }\n"
+           "    public void Only() { }\n}\n";
+    std::ofstream(dir / "Page.cs")
+        << "public class Page\n{\n    public int Close { get; set; }\n}\n";
+    Config config;
+    config.project.root = dir.string();
+    MasterIndex indexer(config);
+    indexer.index_directory(dir.string());
+
+    const auto contexts = [&](const nlohmann::json& params) {
+        auto result = handle_get_context(params, indexer);
+        EXPECT_FALSE(result.is_error) << result.text;
+        return nlohmann::json::parse(result.text)["contexts"];
+    };
+    for (const std::string name : {"Write", "Close", "Only"}) {
+        const bool shared = name != "Only";
+        const auto by_name = contexts({{"name", name}});
+        ASSERT_EQ(by_name.size(), shared ? 2u : 1u) << by_name.dump(2);
+        std::string ids;
+        int callers = 0;
+        for (const auto& ctx : by_name) {
+            if (!ids.empty()) ids += ",";
+            ids += ctx["object_id"].get<std::string>();
+            callers += ctx.value("callers", 0);
+        }
+        EXPECT_GT(callers, 0) << by_name.dump(2);
+        for (const auto& answer :
+             {by_name, contexts({{"id", ids}}),
+              contexts({{"id", ids}, {"include_call_hierarchy", true}})}) {
+            ASSERT_EQ(answer.size(), by_name.size());
+            for (const auto& ctx : answer) {
+                ASSERT_EQ(ctx.contains("shared_name"), shared) << ctx.dump(2);
+                if (shared) {
+                    EXPECT_EQ(ctx["shared_name"]["declarations"], 2);
+                }
+            }
+        }
+    }
+
+    std::error_code ec;
+    std::filesystem::remove_all(dir, ec);
+}
+
 // max_depth counts callee levels below the root: 1 lists direct callees, 2
 // also their callees. build_tree was called with max_depth-1, so the default
 // (1) returned `children:[]` even when the symbol had callees.

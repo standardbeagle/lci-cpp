@@ -5,6 +5,7 @@
 #include <vector>
 
 #include <absl/container/flat_hash_map.h>
+#include <absl/container/flat_hash_set.h>
 
 #include <lci/core/element_levels.h>
 #include <lci/language_map.h>
@@ -22,6 +23,14 @@ std::string_view last_name(std::string_view name) {
 void add_lines_with_name(nlohmann::json& report, int count, bool more) {
     report["lines_with_name"] = count;
     if (more) report["lines_with_name_more"] = true;
+}
+
+void add_shared_name(nlohmann::json& out, int declarations) {
+    if (declarations < 2) return;
+    out["shared_name"] = {
+        {"declarations", declarations},
+        {"note",
+         "uses are matched by name and may belong to another declaration"}};
 }
 
 namespace {
@@ -116,15 +125,13 @@ bool is_constructor(const Symbol& s) {
     return name.ends_with("::" + std::string(last)) && last_name(owner) == last;
 }
 
-/// Code that a call of the name can run. What an interface or abstract class
-/// declares is not, and a constructor is counted with its type. `all`: the
-/// definitions of the name in the language of `def`.
-bool is_implementation(const EnhancedSymbol& def,
-                       const std::vector<Snapshot::SymbolHandle>& all) {
-    if (def.symbol.declaration_only || def.symbol.abstract_method) return false;
-    if (!is_constructor(def.symbol)) return true;
+/// A constructor whose type is in the list. `all`: what has the name in the
+/// language of `def`.
+bool is_constructor_of_type_in(
+    const std::vector<Snapshot::SymbolHandle>& all, const EnhancedSymbol& def) {
+    if (!is_constructor(def.symbol)) return false;
     const bool out_of_line = def.symbol.type != SymbolType::Constructor;
-    return std::none_of(all.begin(), all.end(), [&](const auto& d) {
+    return std::any_of(all.begin(), all.end(), [&](const auto& d) {
         if (is_constructor(d->symbol)) return false;
         if (out_of_line)
             return d->symbol.type == SymbolType::Class ||
@@ -133,6 +140,21 @@ bool is_implementation(const EnhancedSymbol& def,
                d->symbol.line <= def.symbol.line &&
                d->symbol.end_line >= def.symbol.end_line;
     });
+}
+
+/// Code that a call of the name can run. What an interface or abstract class
+/// declares is not, and a constructor is counted with its type. `all`: the
+/// definitions of the name in the language of `def`.
+bool is_implementation(const EnhancedSymbol& def,
+                       const std::vector<Snapshot::SymbolHandle>& all) {
+    return !def.symbol.declaration_only && !def.symbol.abstract_method &&
+           !is_constructor_of_type_in(all, def);
+}
+
+/// What can take a use from another declaration of its name.
+bool can_share_its_name(const Symbol& s) {
+    return !s.is_local && s.type != SymbolType::Module &&
+           s.type != SymbolType::Namespace && s.type != SymbolType::Impl;
 }
 
 /// The list has the body of this prototype: the two are one definition. A
@@ -195,7 +217,7 @@ std::string counted(int n, const char* noun) {
 /// callers" next to six dynamic sites reads as dead code.
 std::string build_summary(std::string_view name, int callers, int confirmed,
                           int dynamic, bool probable, int unresolved,
-                          int other_language) {
+                          int other_language, int declarations) {
     std::string out;
     if (confirmed > 0 || dynamic + unresolved == 0) {
         out = counted(callers, "caller") + ", " +
@@ -220,10 +242,71 @@ std::string build_summary(std::string_view name, int callers, int confirmed,
         out += "; " + counted(other_language, "call site") +
                " of the same name in other languages left out";
     }
+    if (declarations > 1) {
+        out += "; " + counted(declarations, "declaration") + " named " +
+               std::string(last_name(name)) +
+               ", uses matched by name: they may belong to another one";
+    }
     return out;
 }
 
+/// `typedef struct Node {} Node;` in C and C++: two symbols, one type.
+bool is_typedef_of_type_in(const std::vector<Snapshot::SymbolHandle>& all,
+                           const EnhancedSymbol& def, LangFamily family) {
+    return family == LangFamily::kCFamily &&
+           def.symbol.type == SymbolType::Type &&
+           std::any_of(all.begin(), all.end(), [](const auto& d) {
+               return d->symbol.type == SymbolType::Struct ||
+                      d->symbol.type == SymbolType::Class ||
+                      d->symbol.type == SymbolType::Enum;
+           });
+}
+
+/// The declarations that share the name in the language of the sites; the most
+/// of them where the sites are in several languages.
+int declarations_behind(const Snapshot& snap, std::string_view name,
+                        const Snapshot::CallersResult& result,
+                        FamilyLookup& family_of,
+                        const std::function<std::string(FileID)>& path_of) {
+    absl::flat_hash_set<LangFamily> families;
+    for (const auto* sites :
+         {&result.confirmed, &result.dynamic, &result.unresolved}) {
+        for (const CallSite& s : *sites) families.insert(family_of(s.file_id));
+    }
+    SharedNameCounter shared_names(snap, path_of);
+    int most = 0;
+    for (const LangFamily family : families) {
+        most = std::max(most, shared_names.count(name, family));
+    }
+    return most;
+}
+
 }  // namespace
+
+int SharedNameCounter::count(std::string_view name, LangFamily family) {
+    auto [it, fresh] =
+        by_name_.try_emplace(std::pair(std::string(last_name(name)), family));
+    if (!fresh) return it->second;
+    FamilyLookup family_of(path_of_);
+    auto all = snap_.find_symbols_by_name(it->first.first);
+    std::erase_if(all, [&](const auto& d) {
+        return !can_share_its_name(d->symbol) ||
+               !same_family(family_of(d->symbol.file_id), family);
+    });
+    it->second = static_cast<int>(
+        std::count_if(all.begin(), all.end(), [&](const auto& d) {
+            return !has_body_in(all, *d, snap_, family_of) &&
+                   !is_constructor_of_type_in(all, *d) &&
+                   !is_typedef_of_type_in(all, *d, family);
+        }));
+    return it->second;
+}
+
+int SharedNameCounter::count(const EnhancedSymbol& symbol) {
+    if (!can_share_its_name(symbol.symbol)) return 1;
+    return count(symbol.symbol.name,
+                 language_info_for_path(path_of_(symbol.symbol.file_id)).family);
+}
 
 UnattributedCalls UnattributedCallCounter::count(const EnhancedSymbol& symbol) {
     const LangFamily family =
@@ -261,6 +344,9 @@ nlohmann::json build_callers_report(
     auto result = snap.collect_callers(name);
     const int other_language = drop_other_languages(result, family_of);
     const bool probable = single_implementation(snap, name, result, family_of);
+
+    const int declarations =
+        declarations_behind(snap, name, result, family_of, path_of);
 
     nlohmann::json out;
     out["symbol"] = std::string(name);
@@ -342,7 +428,9 @@ nlohmann::json build_callers_report(
         name, static_cast<int>(groups.size()),
         static_cast<int>(result.confirmed.size()),
         static_cast<int>(result.dynamic.size()), probable,
-        static_cast<int>(result.unresolved.size()), other_language);
+        static_cast<int>(result.unresolved.size()), other_language,
+        declarations);
+    add_shared_name(out, declarations);
     if (other_language > 0) out["other_language_call_sites"] = other_language;
 
     // Unattributable sites, split and labeled — never mixed with confirmed.

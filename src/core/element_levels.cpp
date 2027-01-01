@@ -125,6 +125,10 @@ ElementLevels::ElementLevels(const MasterIndex& index,
                     [&index](FileID fid) {
                         return std::string(index.get_file_path(fid));
                     }),
+      shared_names_(snap,
+                    [&index](FileID fid) {
+                        return std::string(index.get_file_path(fid));
+                    }),
       lines_with_name_(index) {}
 
 void ElementLevels::name(nlohmann::json& out, const EnhancedSymbol& sym,
@@ -212,6 +216,11 @@ void ElementLevels::caller_names(nlohmann::json& out,
 void ElementLevels::callee_names(nlohmann::json& out,
                                  const EnhancedSymbol& sym) const {
     out["callees"] = snap_.get_callee_names(sym.id);
+}
+
+void ElementLevels::shared_name(nlohmann::json& out,
+                                const EnhancedSymbol& sym) {
+    add_shared_name(out, shared_names_.count(sym));
 }
 
 void ElementLevels::type_hierarchy(nlohmann::json& out,
@@ -435,6 +444,7 @@ void ElementLevels::parent(nlohmann::json& out, const EnhancedSymbol& sym) {
 
 void ElementLevels::related(nlohmann::json& out, const EnhancedSymbol& sym) {
     caller_names(out, sym);
+    shared_name(out, sym);
     callee_names(out, sym);
     type_hierarchy(out, sym, /*empty_lists=*/false);
 
@@ -470,6 +480,7 @@ void ElementLevels::meta(nlohmann::json& out, const EnhancedSymbol& sym,
     out["complexity"] = sym.complexity;
     out["incoming_refs"] = sym.incoming_ref_count;
     out["outgoing_refs"] = sym.outgoing_ref_count;
+    if (detail != Detail::Estimate) shared_name(out, sym);
     parameter_count(out, sym);
     receiver(out, sym);
     nlohmann::json flags = nlohmann::json::array();

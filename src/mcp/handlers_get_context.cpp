@@ -394,6 +394,7 @@ void attach_purity(nlohmann::json& ctx, const EnhancedSymbol& sym,
 nlohmann::json build_object_context(const EnhancedSymbol& sym,
                                     MasterIndex& indexer,
                                     const ReferenceTracker::Snapshot& snap,
+                                    ElementLevels& levels,
                                     const SideEffectAnalyzer* analyzer) {
     nlohmann::json ctx;
     ElementLevels::id(ctx, sym);
@@ -409,6 +410,9 @@ nlohmann::json build_object_context(const EnhancedSymbol& sym,
     if (int callers = snap.caller_count(sym.id); callers != 0) {
         ctx["callers"] = callers;
     }
+    // Also without `callers`: its absence says 0 uses, and those may have gone
+    // to another declaration.
+    levels.shared_name(ctx, sym);
     ctx["symbol_type"] = std::string(to_string(sym.symbol.type));
     ctx["symbol_name"] = sym.symbol.name;
     ElementLevels::declaration(ctx, sym);
@@ -429,6 +433,7 @@ nlohmann::json build_object_context(const EnhancedSymbol& sym,
 // dropped.
 void resolve_object_id(std::string_view id, MasterIndex& indexer,
                        const ReferenceTracker::Snapshot& snap,
+                       ElementLevels& levels,
                        nlohmann::json& contexts, nlohmann::json& errors,
                        std::vector<ReferenceTracker::Snapshot::SymbolHandle>&
                            targets,
@@ -448,7 +453,8 @@ void resolve_object_id(std::string_view id, MasterIndex& indexer,
         return;
     }
 
-    nlohmann::json ctx = build_object_context(*sym, indexer, snap, analyzer);
+    nlohmann::json ctx =
+        build_object_context(*sym, indexer, snap, levels, analyzer);
     // As the caller spelled it.
     ctx["object_id"] = std::string(id);
     contexts.push_back(std::move(ctx));
@@ -570,7 +576,7 @@ ToolResult handle_get_context(const nlohmann::json& params,
             if (sym == nullptr) continue;
 
             nlohmann::json ctx =
-                build_object_context(*sym, indexer, *rt_snap, analyzer);
+                build_object_context(*sym, indexer, *rt_snap, levels, analyzer);
 
             if (want_hierarchy) {
                 attach_call_hierarchy(ctx, *sym, levels, *rt_snap, max_depth,
@@ -609,6 +615,7 @@ ToolResult handle_get_context(const nlohmann::json& params,
     nlohmann::json contexts = nlohmann::json::array();
     nlohmann::json errors = nlohmann::json::array();
     auto rt_snap = indexer.ref_tracker().pin();
+    ElementLevels levels(indexer, *rt_snap);
     std::vector<ReferenceTracker::Snapshot::SymbolHandle> targets;
     std::string_view remaining = object_id;
     while (!remaining.empty()) {
@@ -625,8 +632,8 @@ ToolResult handle_get_context(const nlohmann::json& params,
         while (!id.empty() && std::isspace(static_cast<unsigned char>(id.back())))
             id.remove_suffix(1);
         if (id.empty()) continue;
-        resolve_object_id(id, indexer, *rt_snap, contexts, errors, targets,
-                          analyzer);
+        resolve_object_id(id, indexer, *rt_snap, levels, contexts, errors,
+                          targets, analyzer);
     }
     if (want_hierarchy) {
         if (targets.size() > kMaxHierarchyIds) {
@@ -636,7 +643,6 @@ ToolResult handle_get_context(const nlohmann::json& params,
                     std::to_string(kMaxHierarchyIds) + " ids, got " +
                     std::to_string(targets.size()));
         }
-        ElementLevels levels(indexer, *rt_snap);
         for (size_t i = 0; i < targets.size(); ++i) {
             attach_call_hierarchy(contexts[i], *targets[i], levels, *rt_snap,
                                   max_depth, call_tree_nodes);

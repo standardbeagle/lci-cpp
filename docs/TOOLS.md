@@ -55,8 +55,15 @@ a comma-separated list, in any combination.
 | summary | `summary{from, text}`: the first sentence of its comment, else `@lci:desc`; `from` is `comment`, `author` or `none` |
 | body | `body`: the comment and the code; `body_lines_left_out`, `body_stale` |
 | parent | `scope_chain[]`, `parent` with its `object_id`, name, place and summary |
-| related | `callers[]`, `callees[]`, `type_hierarchy`, `types[]`, `tests[]` |
-| meta | `end_line`, `lines_of_code`, `is_exported`, `complexity`, `incoming_refs`, `outgoing_refs`, `parameter_count`, `receiver_type`, flags; for one element also `lines_with_name` and `last_change` |
+| related | `callers[]`, `shared_name`, `callees[]`, `type_hierarchy`, `types[]`, `tests[]` |
+| meta | `end_line`, `lines_of_code`, `is_exported`, `complexity`, `incoming_refs`, `outgoing_refs`, `shared_name`, `parameter_count`, `receiver_type`, flags; for one element also `lines_with_name` and `last_change` |
+
+`shared_name{declarations, note}` comes where several declarations of one
+language have the name: overloads, or a method and a property. lci does not
+resolve the types that tell them apart, so a use counted for one may belong to
+another, and a count of 0 does not mean unused. A prototype with its body, and a
+type with its constructors or its C typedef, are one declaration; locals do not count.
+`callers` and `get_context` give the same field.
 
 Without `levels` the answer has tags, name and signature. `all` is every level
 but the body. The `object_id` always comes. `costs` says how many characters
@@ -279,7 +286,9 @@ hierarchy and purity. `id` and `name` are mutually exclusive.
 `file_path`, `line`, `object_id`, `symbol_name`, `symbol_type`, `is_exported`,
 `signature` (if any), `definition`, `context[]`, `callers` (integer
 incoming-reference count excluding the definition's own self-reference,
-omitted at zero; always an integer, never an array), and `purity`
+omitted at zero; always an integer, never an array), `shared_name` (where
+other declarations have the name and the count may be theirs, see
+[levels](#levels-of-an-element)), and `purity`
 {`is_pure`, `purity_score`, `unknown_calls[]`, `confidence`, `local_effects[]`,
 `transitive_effects[]`, `reasons[]`} for functions/methods.
 `include_call_hierarchy` adds `caller_names[]`, `callees[]`, `call_tree`
@@ -569,13 +578,15 @@ mixed into confirmed callers.
 **Output**: `{symbol, summary, definitions[], callers[], total_callers,
 total_call_sites, truncated, dynamic_call_sites[]?, dynamic_count?,
 dynamic_certainty?, unresolved_call_sites[]?, unresolved_count?,
-other_language_call_sites?}`. `summary` is one line that counts every kind of
+other_language_call_sites?, shared_name?}`. `summary` is one line that counts every kind of
 site. `total_callers` and `total_call_sites` count confirmed ones only, so 0
 there does not mean unused. `dynamic_certainty` is `probable` when the index
 holds one implementation of the name in the calling language and `possible`
 otherwise; a method that an interface or abstract class only declares is none.
 `other_language_call_sites` counts sites that share only the name with a
-definition in another language; they are not listed. `definitions[]`: `name`,
+definition in another language; they are not listed. `shared_name` says that
+several declarations have the name, so a site may belong to another one than
+the one you mean, see [levels](#levels-of-an-element). `definitions[]`: `name`,
 `type`, `file_path`, `line`. `callers[]` is grouped by enclosing function
 (file-scope call sites group per file under `caller: "<file scope>"`):
 `caller`, `caller_type` (omitted for file scope), `file_path`, `line`

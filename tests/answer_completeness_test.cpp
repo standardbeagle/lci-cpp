@@ -65,6 +65,25 @@ class AnswerCompletenessTest : public ::testing::Test {
         return nlohmann::json::parse(result.text);
     }
 
+    nlohmann::json inspect(const std::string& name, const std::string& levels) {
+        auto result = mcp::handle_inspect_symbol(
+            {{"name", name}, {"levels", levels}}, *index_);
+        EXPECT_FALSE(result.is_error) << result.text;
+        return nlohmann::json::parse(result.text)["symbols"];
+    }
+
+    /// Of how many declarations an answer says that they share the name; 0
+    /// where it says nothing.
+    static int sharing(const nlohmann::json& answer) {
+        if (!answer.contains("shared_name")) return 0;
+        const auto& shared = answer["shared_name"];
+        EXPECT_NE(shared["note"].get<std::string>().find(
+                      "may belong to another declaration"),
+                  std::string::npos)
+            << shared;
+        return shared["declarations"];
+    }
+
     /// The files of the definitions that a callers report lists.
     static std::set<std::string> defined_in(const nlohmann::json& report) {
         std::set<std::string> out;
@@ -1342,6 +1361,91 @@ TEST_F(AnswerCompletenessTest, CallersAndInspectSayHowManyLinesHoldTheName) {
     ASSERT_FALSE(result.is_error) << result.text;
     EXPECT_EQ(nlohmann::json::parse(result.text)["symbols"][0]["lines_with_name"],
               2);
+}
+
+// Which overload a call means needs the types of its arguments, and lci does
+// not resolve them: the count belongs to the name, and the answer says so.
+TEST_F(AnswerCompletenessTest, UsesOfASharedNameMayBelongToAnotherDeclaration) {
+    write("Log.cs",
+          "public class Log\n{\n"
+          "    public void Write(int level) { }\n"
+          "    public void Write(string text) { }\n"
+          "    public void Close() { }\n"
+          "    public void Use() { Write(1); Write(\"a\"); Close(); Only(); }\n"
+          "    public void Only() { }\n}\n");
+    // A property in one class, a method in another.
+    write("Page.cs",
+          "public class Page\n{\n    public int Close { get; set; }\n}\n");
+    // Another language does not share the name.
+    write("only.ts", "export function Only() {}\n");
+    index();
+    for (const char* name : {"Write", "Close"}) {
+        const auto report = callers(name);
+        EXPECT_EQ(sharing(report), 2) << name << "\n" << report.dump(2);
+        const std::string summary = report["summary"];
+        EXPECT_NE(summary.find("2 declarations named " + std::string(name)),
+                  std::string::npos)
+            << summary;
+        for (const char* levels : {"related", "meta"}) {
+            const auto symbols = inspect(name, levels);
+            EXPECT_EQ(symbols.size(), 2u) << symbols.dump(2);
+            for (const auto& s : symbols) {
+                EXPECT_EQ(sharing(s), 2) << levels << "\n" << s.dump(2);
+            }
+        }
+        // No callers and no counts, so nothing to say of them.
+        for (const auto& s : inspect(name, "name,signature")) {
+            EXPECT_EQ(sharing(s), 0) << s.dump(2);
+        }
+    }
+    const auto report = callers("Only");
+    EXPECT_EQ(report["total_call_sites"], 1) << report.dump(2);
+    EXPECT_EQ(sharing(report), 0) << report.dump(2);
+    EXPECT_EQ(report["summary"].get<std::string>().find("declaration"),
+              std::string::npos)
+        << report["summary"];
+    for (const auto& s : inspect("Only", "related,meta")) {
+        EXPECT_EQ(sharing(s), 0) << s.dump(2);
+    }
+}
+
+TEST_F(AnswerCompletenessTest, OneDeclarationInSeveralPiecesSharesNoName) {
+    write("plan.h",
+          "int Find(int);\nstruct Plan {\n  Plan(int);\n  void Stop();\n"
+          "  void Go();\n  void Go(int);\n};\n");
+    write("plan.cc",
+          "#include \"plan.h\"\nint Find(int a) { return a; }\n"
+          "Plan::Plan(int a) {}\nvoid Plan::Stop() {}\n"
+          "void Plan::Go() {}\nvoid Plan::Go(int n) {}\n"
+          "void Use() { int Stop = Find(1); Plan plan(Stop); plan.Stop(); "
+          "plan.Go(); }\n");
+    write("size.ts",
+          "export function size(x: string): number;\n"
+          "export function size(x: any): number { return 1; }\n"
+          "export function useSize() { return size(\"a\"); }\n");
+    write("Service.cs",
+          "public class Service\n{\n    public Service(int x) { }\n"
+          "    public static Service Make() { return new Service(1); }\n}\n");
+    write("node.c",
+          "typedef struct Node { int v; } Node;\n"
+          "int area(Node* n) { return n->v; }\n");
+    index();
+    // The prototype and its body, the type with its constructor or typedef,
+    // and a local.
+    for (const char* name :
+         {"Find", "Plan", "Stop", "size", "Service", "Node"}) {
+        const auto report = callers(name);
+        EXPECT_EQ(sharing(report), 0) << name << "\n" << report.dump(2);
+        for (const auto& s : inspect(name, "related,meta")) {
+            EXPECT_EQ(sharing(s), 0) << name << "\n" << s.dump(2);
+        }
+    }
+    EXPECT_GT(callers("Find")["total_call_sites"], 0);
+    // Two overloads stay two, however often each is declared and however the
+    // question names them.
+    for (const char* name : {"Go", "Plan::Go"}) {
+        EXPECT_EQ(sharing(callers(name)), 2) << callers(name).dump(2);
+    }
 }
 
 }  // namespace

@@ -161,6 +161,12 @@ void print_element(const nlohmann::json& e, std::string_view indent) {
             line(names, counted(e[names]));
         }
     }
+    if (e.contains("shared_name")) {
+        const auto& shared = e["shared_name"];
+        line("shared name",
+             std::to_string(shared.at("declarations").get<int>()) +
+                 " declarations; " + shared.at("note").get<std::string>());
+    }
     if (e.contains("types")) line("uses types", joined(e["types"]));
     if (e.contains("type_hierarchy") && e["type_hierarchy"].is_object()) {
         for (const auto& [relation, names] : e["type_hierarchy"].items()) {

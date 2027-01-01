@@ -29,6 +29,7 @@ namespace lci {
 ///     "dynamic_certainty": "probable" | "possible",
 ///     "unresolved_call_sites": [{"caller","file_path","line"}...],
 ///     "other_language_call_sites": N
+///     "shared_name": {"declarations": N, "note": "..."}   (see add_shared_name)
 ///     "lines_with_name": N, "lines_with_name_more": true   (added by callers)
 ///   }
 /// `callers` groups confirmed sites by enclosing symbol, sorted by
@@ -55,6 +56,32 @@ std::string_view last_name(std::string_view name);
 /// Says in the report how many lines hold the name at all. A use that is no
 /// call (a function given as a value, a call in markup) is among them only.
 void add_lines_with_name(nlohmann::json& report, int count, bool more);
+
+/// Says in `shared_name` that the uses in the answer are matched by name, where
+/// the name has several declarations: overloads, a method and a property.
+/// Nothing for one declaration, whose uses can mean no other.
+void add_shared_name(nlohmann::json& out, int declarations);
+
+/// How many declarations of one language family share a name, whatever their
+/// kind and type. Not counted apart: a prototype whose body is in the index, a
+/// constructor or a C typedef of a counted type, locals, modules and
+/// namespaces. Keep one for all rows of an answer. `snap` must outlive it.
+class SharedNameCounter {
+  public:
+    SharedNameCounter(const ReferenceTracker::Snapshot& snap,
+                      std::function<std::string(FileID)> path_of)
+        : snap_(snap), path_of_(std::move(path_of)) {}
+
+    /// Of `A::run` it counts the declarations of `run`.
+    int count(std::string_view name, LangFamily family);
+    /// 1 for a symbol that is not counted itself: a local shares no uses.
+    int count(const EnhancedSymbol& symbol);
+
+  private:
+    const ReferenceTracker::Snapshot& snap_;
+    std::function<std::string(FileID)> path_of_;
+    absl::flat_hash_map<std::pair<std::string, LangFamily>, int> by_name_;
+};
 
 /// Call sites that may call a symbol although no resolved edge says so.
 struct UnattributedCalls {
