@@ -59,6 +59,7 @@ add_library(lci_lib STATIC
     indexing/watcher.cpp
     search/engine.cpp
     search/file_category.cpp
+    search/content_match.cpp
     search/search_coordinator.cpp
     search/engine_context.cpp
     search/element_search.cpp
