@@ -59,7 +59,7 @@ void wait_until(const std::function<bool()>& condition, const char* what) {
 /// A server on a root of its own, with its /reindex held half way. Gone with everything it made.
 class HeldReindex {
   public:
-    HeldReindex() : root_(test::unique_temp_dir("lci_model_")) {
+    HeldReindex() : home_(test::unique_temp_dir("lci_model_")) {
         try {
             start();
         } catch (...) {
@@ -134,8 +134,8 @@ class HeldReindex {
 
   private:
     void start() {
-        std::filesystem::create_directories(root_);
-        root_ = std::filesystem::canonical(root_);
+        std::filesystem::create_directories(home_ / "root");
+        root_ = std::filesystem::canonical(home_ / "root");
         write_file(root_ / "same.go",
                    "package corpus\n\nfunc SameGeneration() {}\n");
         write_file(root_ / "old.go",
@@ -144,7 +144,7 @@ class HeldReindex {
         config.project.root = root_.string();
         config.index.watch_mode = false;
         server_ = std::make_unique<IndexServer>(config);
-        server_->set_socket_path(test::next_test_server_address());
+        server_->set_socket_path((home_ / "server.sock").string());
         if (!server_->start()) throw std::runtime_error("the server did not start");
         wait_until([&] { return server_->is_ready(); }, "the first build");
 
@@ -173,7 +173,7 @@ class HeldReindex {
         parking_.release_all();
         server_.reset();  // joins the build
         std::error_code ignored;
-        std::filesystem::remove_all(root_, ignored);
+        std::filesystem::remove_all(home_, ignored);
     }
 
     void release(const char* point, Parking::Leave leave) {
@@ -182,6 +182,7 @@ class HeldReindex {
         }
     }
 
+    std::filesystem::path home_;  // the root and, beside it, the socket
     std::filesystem::path root_;
     Parking parking_{kLimit};
     std::unique_ptr<IndexServer> server_;

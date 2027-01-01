@@ -22,7 +22,9 @@
 #include <chrono>
 #include <condition_variable>
 #include <map>
+#include <memory>
 #include <mutex>
+#include <stdexcept>
 #include <string>
 
 namespace lci {
@@ -38,10 +40,14 @@ class Parking {
     Parking(const Parking&) = delete;
     Parking& operator=(const Parking&) = delete;
 
-    /// The next thread to reach `point` stops there: one thread, once.
+    /// The next thread to reach `point` stops there: one thread, once. A point can be held again as soon as it was
+    /// released; while a thread stands there it cannot, and this throws.
     void hold(const std::string& point) {
         std::lock_guard lock(mu_);
-        spots_[point] = Spot{};
+        if (stands_at(point)) {
+            throw std::logic_error("a thread is still parked at " + point);
+        }
+        spots_[point] = std::make_shared<Spot>();
     }
 
     /// Called at the point, by the thread to hold. Returns at once where nothing is held, and goes on by itself at
@@ -49,16 +55,17 @@ class Parking {
     Leave park(const std::string& point) noexcept {
         std::unique_lock lock(mu_);
         const auto it = spots_.find(point);
-        if (it == spots_.end() || it->second.state != State::Held) {
+        if (it == spots_.end() || it->second->state != State::Held) {
             return Leave::GoOn;
         }
-        it->second.state = State::Parked;
+        // This thread's own: the next hold() puts another spot in the map.
+        const std::shared_ptr<Spot> spot = it->second;
+        spot->state = State::Parked;
         changed_.notify_all();
-        changed_.wait_for(lock, limit_, [&] {
-            return it->second.state == State::Released;
-        });
-        it->second.state = State::Released;
-        return it->second.leave;
+        changed_.wait_for(lock, limit_,
+                          [&] { return spot->state == State::Released; });
+        spot->state = State::Released;
+        return spot->leave;
     }
 
     /// Waits until a thread stands at `point`. False when none came within the time limit.
@@ -72,15 +79,15 @@ class Parking {
                                Leave leave = Leave::GoOn) {
         std::lock_guard lock(mu_);
         if (!stands_at(point)) return false;
-        spots_[point] = Spot{State::Released, leave};
+        *spots_[point] = Spot{State::Released, leave};
         changed_.notify_all();
         return true;
     }
 
-    /// Lets every thread go on and holds none from here on. Call it before joining a thread that may be parked.
+    /// Lets every thread go on and forgets the points held so far. Call it before joining a thread that may be parked.
     void release_all() {
         std::lock_guard lock(mu_);
-        for (auto& [name, spot] : spots_) spot.state = State::Released;
+        for (auto& [name, spot] : spots_) spot->state = State::Released;
         changed_.notify_all();
     }
 
@@ -93,13 +100,13 @@ class Parking {
 
     bool stands_at(const std::string& point) const {
         const auto it = spots_.find(point);
-        return it != spots_.end() && it->second.state == State::Parked;
+        return it != spots_.end() && it->second->state == State::Parked;
     }
 
     const std::chrono::milliseconds limit_;
     std::mutex mu_;
     std::condition_variable changed_;
-    std::map<std::string, Spot> spots_;  // A parked thread keeps its iterator: nothing is erased.
+    std::map<std::string, std::shared_ptr<Spot>> spots_;
 };
 
 }  // namespace test

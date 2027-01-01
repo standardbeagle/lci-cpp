@@ -223,7 +223,7 @@ with another runtime directory and its registry entry copied. The servers and th
 ## In the driver's own process
 
 The states of most race models are moments between two steps of one thread. Nothing outside the process can hold or
-see them, so `lci_model_driver` (`tests/model_driver/`, built with the tests, Linux only) links lci and runs a real
+see them, so `lci_model_driver` (`tests/model_driver/`, built with the tests, not on Windows) links lci and runs a real
 `IndexServer` itself. It is the exception to the public contract, for those models only.
 
 - It holds a thread at a named point with `tests/helpers/parking.h`, always with a time limit. The points are lci's own

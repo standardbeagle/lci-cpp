@@ -72,8 +72,10 @@ int main() {
         if (line.empty()) continue;
         json request;
         json reply;
+        bool over = false;
         try {
             request = json::parse(line);
+            over = request.at("op") == "bye";
             reply = answer(request, model);
         } catch (const lci::model_driver::Unsupported& e) {
             reply = {{"result", "unsupported"}, {"message", e.what()}};
@@ -82,7 +84,7 @@ int main() {
         }
         reply["id"] = request.is_object() ? request.value("id", json()) : json();
         std::cout << reply.dump() << std::endl;
-        if (request.is_object() && request.value("op", "") == "bye") break;
+        if (over) break;
     }
     return 0;
 }

@@ -247,9 +247,10 @@ endif()
 
 # ---------------------------------------------------------------------------
 # The statewalk driver of the race models (models/README.md). Not a CTest test:
-# testwalk's scenarios tier runs it, on Linux.
+# testwalk's scenarios tier runs it. Not on Windows, where that tier's other
+# driver needs Unix sockets too.
 # ---------------------------------------------------------------------------
-if(NOT WIN32 AND NOT APPLE)
+if(NOT WIN32)
     add_executable(lci_model_driver
         model_driver/main.cpp
         model_driver/half_written_index.cpp
