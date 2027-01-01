@@ -240,6 +240,7 @@ bool MasterIndex::index_directory(const std::string& root,
         // Before the window closes: that publishes the half-written staging.
         if (writing_generation) {
             incomplete_.store(true, std::memory_order_release);
+            if (build_step_hook_) build_step_hook_(BuildStep::Marked);
         }
         if (side_effect_staging_open && side_effect_sink_) {
             side_effect_sink_->abort_staging();
