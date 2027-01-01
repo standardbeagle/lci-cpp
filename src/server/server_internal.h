@@ -2,6 +2,7 @@
 
 // What the files of IndexServer share.
 
+#include <chrono>
 #include <cstdint>
 #include <string>
 
@@ -18,5 +19,11 @@ uint32_t current_user_id();
 /// absolute project root path. Extracted so the default-path branch can
 /// share it with the project-specific branch.
 uint32_t hash_project_root(const std::string& abs_root);
+
+uint32_t current_process_id();
+
+inline int64_t steady_now_ns() {
+    return std::chrono::steady_clock::now().time_since_epoch().count();
+}
 
 }  // namespace lci
