@@ -15,6 +15,7 @@
 #include <lci/core/line_endings.h>
 #include <lci/core/reference_tracker.h>
 #include <lci/indexing/master_index.h>
+#include <lci/indexing/pipeline_scanner.h>
 #include <lci/indexing/pipeline_types.h>
 #include <lci/search/search_engine.h>  // relative_to_root
 
@@ -170,6 +171,27 @@ std::optional<Elsewhere> outside_of_commits(const std::filesystem::path& root,
     }
 }
 
+/// Whether the index holds the text that the file has on the disk now. A file
+/// that is gone, or that the index would no longer take, has none.
+bool is_up_to_date(const MasterIndex& index, const FileSnapshot& files,
+                   FileID id, const FileContent& held) {
+    return same_lines(held.view(), index.reload_evicted_content(files, id));
+}
+
+/// The files on the disk that belong in the index and are not in it yet.
+std::vector<FileTask> missing_files(const MasterIndex& index,
+                                    const FileSnapshot& files) {
+    const Config& config = index.config();
+    const FileScanner scanner(config);
+    // "reject" leaves no file out for the budget: it gives no index at all.
+    ScanResult scan = scanner.scan(config.index.overflow_policy != "reject");
+    std::erase_if(scan.tasks, [&](const FileTask& task) {
+        return task.size <= 0 || files.file_map.contains(task.path);
+    });
+    scanner.leave_out_binary_content(scan);
+    return std::move(scan.tasks);
+}
+
 }  // namespace
 
 ChangedFunctions changed_functions(const MasterIndex& before,
@@ -181,6 +203,13 @@ ChangedFunctions changed_functions(const MasterIndex& before,
     std::set<std::string_view> paths;
     for (const auto& [path, id] : files_before->file_map) paths.insert(path);
     for (const auto& [path, id] : files_after->file_map) paths.insert(path);
+    // The watcher updates the index only some time after a file is written.
+    const std::vector<FileTask> missing =
+        after.is_of_the_disk() ? missing_files(after, *files_after)
+                               : std::vector<FileTask>{};
+    std::set<std::string_view> not_yet_held;
+    for (const FileTask& task : missing) not_yet_held.insert(task.path);
+    paths.insert(not_yet_held.begin(), not_yet_held.end());
 
     for (const std::string_view path : paths) {
         const auto held = [&](const MasterIndex& index, const auto& files) {
@@ -191,7 +220,12 @@ ChangedFunctions changed_functions(const MasterIndex& before,
         };
         const auto [old_id, old_content] = held(before, files_before);
         const auto [new_id, new_content] = held(after, files_after);
-        if (old_content && new_content &&
+        const bool up_to_date =
+            !after.is_of_the_disk() ||
+            (new_content
+                 ? is_up_to_date(after, *files_after, new_id, *new_content)
+                 : !not_yet_held.contains(path));
+        if (up_to_date && old_content && new_content &&
             same_lines(old_content->view(), new_content->view())) {
             continue;
         }
@@ -207,6 +241,10 @@ ChangedFunctions changed_functions(const MasterIndex& before,
                 }
                 continue;
             }
+        }
+        if (!up_to_date) {
+            out.not_compared.push_back({file, "not_up_to_date"});
+            continue;
         }
         std::string unknown =
             unknown_functions(before, old_id, old_content.get());

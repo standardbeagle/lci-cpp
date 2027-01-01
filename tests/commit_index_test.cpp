@@ -341,10 +341,12 @@ TEST_F(CommitIndexTest, OtherLineEndsAreNoChange) {
     EXPECT_EQ(found.value("functions", json()), json::array()) << found;
     EXPECT_EQ(found.value("other_files", json()), json::array()) << found;
 
-    ASSERT_TRUE(index_->update_file(
-        (repo_ / "app/move.go").string(),
+    const std::string edited =
         "package app\r\n\r\nfunc Stop() {\r\n}\r\n\r\n"
-        "func Move() int {\r\n\treturn 7\r\n}\r\n"));
+        "func Move() int {\r\n\treturn 7\r\n}\r\n";
+    write("app/move.go", edited);
+    ASSERT_TRUE(
+        index_->update_file((repo_ / "app/move.go").string(), edited));
     found = changed("two");
     ASSERT_EQ(found.at("functions").size(), 1U) << found;
     EXPECT_EQ(found["functions"][0].at("name"), "Move");
