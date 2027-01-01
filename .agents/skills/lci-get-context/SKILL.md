@@ -71,7 +71,7 @@ Engine notes:
 Handler contracts:
 - Exactly one of `id`/`name`; both or neither is an error (`handlers_get_context.cpp:378-390`). `symbol`+`path` returns the auto-search workflow hint, not context (`:349`). Name path resolves without `mode` since PR #9 (`memory/mcp-real-repo-bug-hunt.md` BUG 2; spec `_rationale` in `get_context/basic.spec.json`).
 - `id` and `name` take the same options; the rich `context` is of the first symbol they resolve to.
-- Callers/callees/call_tree are bare NAMES (`get_caller_names`, `include/lci/core/reference_tracker.h:454`); call_tree follows the targets each node's calls resolved to; an unresolved call is a leaf. This is why `benchmarks/repo-qa/discovery/runner/rendering.py:48-62` routes every citation-graded caller question to `callers` (bench-harness rule 10).
+- Callers/callees/call_tree are bare NAMES (`get_caller_names`, `include/lci/core/reference_tracker.h:320`); call_tree follows the targets each node's calls resolved to; an unresolved call is a leaf. This is why `benchmarks/repo-qa/discovery/runner/rendering.py:48-62` routes every citation-graded caller question to `callers` (bench-harness rule 10).
 - `source_excerpt` is capped at 12 lines with `truncated` (`:244`); purity comes from `SideEffectAnalyzer` only when wired (`GetContextPurityTest`).
 - The handler wires the propagator/annotator it is given into the engine (`McpRuntime` passes its seeded ones).
 - Purity `reasons` on the live probe reported `writes to global 'params'` for a by-reference PARAMETER of `apply_context_lookup_mode` (`handlers_get_context.cpp:100`); the analyzer classifies mutation of a reference parameter as a global write. Owned by lci-side-effects, visible here.
