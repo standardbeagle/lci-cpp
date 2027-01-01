@@ -96,6 +96,7 @@ add_library(lci_lib STATIC
     server/server.cpp
     server/socket_paths.cpp
     server/instance_registry.cpp
+    server/reaper.cpp
     server/server_endpoints.cpp
     server/commit_indexes.cpp
     server/server_endpoints_symbols.cpp
