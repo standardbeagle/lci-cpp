@@ -15,6 +15,7 @@ add_library(lci_lib STATIC
     core/changed_functions.cpp
     core/reference_tracker.cpp
     core/reference_resolver.cpp
+    core/reference_queries.cpp
     core/import_resolver.cpp
     core/portable.cpp
     core/kdl.cpp

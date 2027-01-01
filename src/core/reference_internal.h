@@ -1,7 +1,7 @@
 #pragma once
 
-// What the files of ReferenceTracker share: the tracker (reference_tracker.cpp)
-// and the resolver (reference_resolver.cpp).
+// What the files of ReferenceTracker share: its writes (reference_tracker.cpp),
+// the resolver (reference_resolver.cpp) and its queries (reference_queries.cpp).
 
 #include <cstdint>
 #include <string>
