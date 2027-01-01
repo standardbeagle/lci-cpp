@@ -406,6 +406,7 @@ void IndexServer::handle_inspect_symbol(const httplib::Request& req,
         if (sym->incoming_ref_count != 0) {
             e["incoming_refs"] = static_cast<int>(sym->incoming_ref_count);
         }
+        levels.shared_name(e, *sym);
         levels.lines_with_name(e, *sym);
         levels.unattributed_calls(e, *sym);
         levels.caller_names(e, *sym);

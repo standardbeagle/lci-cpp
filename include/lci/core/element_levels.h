@@ -120,6 +120,8 @@ class ElementLevels {
     void caller_names(nlohmann::json& out, const EnhancedSymbol& sym,
                       const char* field = "callers") const;
     void callee_names(nlohmann::json& out, const EnhancedSymbol& sym) const;
+    /// `shared_name`: belongs beside every count or list of callers or uses.
+    void shared_name(nlohmann::json& out, const EnhancedSymbol& sym);
 
     /// Base types, interfaces and their other direction. `empty_lists` keeps
     /// the lists that have no name in them.
@@ -156,6 +158,7 @@ class ElementLevels {
     int asked_git_{};
     const ReferenceTracker::Snapshot& snap_;
     UnattributedCallCounter unattributed_;
+    SharedNameCounter shared_names_;
     NameLineCounter lines_with_name_;
 };
 

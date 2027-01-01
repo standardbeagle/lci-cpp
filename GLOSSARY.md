@@ -85,6 +85,8 @@ _Avoid_: virtual call, indirect call
 
 **Unresolved call site**: a call by a name that the index can't tie to one definition.
 
+**Shared name**: a name that several declarations of one language have, such as overloads, or a method and a property. Uses are matched by name, so one counted for a declaration may belong to another.
+
 **Call graph**: which functions call which, over the whole corpus, from the confirmed call sites.
 _Avoid_: reference graph
 
