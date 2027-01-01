@@ -136,14 +136,21 @@ bool matches_list_filters(const EnhancedSymbol& sym,
 }
 
 /// Sorts symbol list by the given key.
-/// All paths apply (file_path, line) tiebreakers to keep output deterministic
-/// — input file iteration comes from a hash-keyed structure whose order is
-/// not stable across runs (Karpathy rule 4: determinism non-negotiable).
+/// Every key ends in the same tiebreak, which is a total order: file path,
+/// line, column, then symbol id. Input file iteration comes from a hash-keyed
+/// structure whose order is not stable across runs, and std::sort leaves
+/// equal elements in any order (Karpathy rule 4: determinism non-negotiable).
+/// The id values can differ from run to run, but one file's ids are handed out
+/// in extraction order, so within a file they compare the same on every run.
 void sort_symbols(std::vector<SymbolWithFile>& symbols,
                   const std::string& sort_by) {
     auto tiebreak = [](const SymbolWithFile& a, const SymbolWithFile& b) {
         if (a.file_path != b.file_path) return a.file_path < b.file_path;
-        return a.sym->symbol.line < b.sym->symbol.line;
+        if (a.sym->symbol.line != b.sym->symbol.line)
+            return a.sym->symbol.line < b.sym->symbol.line;
+        if (a.sym->symbol.column != b.sym->symbol.column)
+            return a.sym->symbol.column < b.sym->symbol.column;
+        return a.sym->id < b.sym->id;
     };
     auto low = to_lower(sort_by);
     if (low == "complexity") {
@@ -162,12 +169,7 @@ void sort_symbols(std::vector<SymbolWithFile>& symbols,
                       return tiebreak(a, b);
                   });
     } else if (low == "line") {
-        std::sort(symbols.begin(), symbols.end(),
-                  [](const SymbolWithFile& a, const SymbolWithFile& b) {
-                      if (a.file_path != b.file_path)
-                          return a.file_path < b.file_path;
-                      return a.sym->symbol.line < b.sym->symbol.line;
-                  });
+        std::sort(symbols.begin(), symbols.end(), tiebreak);
     } else if (low == "params") {
         std::sort(symbols.begin(), symbols.end(),
                   [&](const SymbolWithFile& a, const SymbolWithFile& b) {
@@ -177,7 +179,7 @@ void sort_symbols(std::vector<SymbolWithFile>& symbols,
                       return tiebreak(a, b);
                   });
     } else {
-        // Default: sort by name, then file_path, then line.
+        // Default: sort by name.
         std::sort(symbols.begin(), symbols.end(),
                   [&](const SymbolWithFile& a, const SymbolWithFile& b) {
                       if (a.sym->symbol.name != b.sym->symbol.name)
