@@ -143,7 +143,7 @@ jobs:
       - name: Install testwalk and statewalk
         if: matrix.preset == 'release' && matrix.cc == 'gcc-13'
         run: |
-          dotnet tool install -g Testwalk --version 0.8.0
+          dotnet tool install -g Testwalk --version 0.9.1
           dotnet tool install -g Statewalk --version 1.10.0
 
       # The lifecycle models' generated scenarios, driven through the lci just built (models/README.md);
