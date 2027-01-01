@@ -21,7 +21,7 @@ index's consistency under a file watcher and concurrent queries is a hand-writte
 | `statewalk/worktree-lifecycle.kdl` | two worktrees of one repository in one server process: added, edited, checked out, removed, stopped and killed |
 | `statewalk/*.md` | the state page of each model above: its states and moves as a diagram, written by `state_pages.py` |
 | `races/failed-build-race.kdl` | a failing build that a /reindex replaces; application model, not driven yet; its variant in `unprotected/` must break |
-| `races/half-written-index-race.kdl` | a build that breaks off while it writes, against a query; application model, not driven yet; its variant in `unprotected/` must break |
+| `races/half-written-index-race.kdl` | a build that breaks off while it writes, against a query; driven, in the driver's own process; its variant in `unprotected/` must break |
 | `races/late-engine-race.kdl` | an owner that publishes another engine while a /reindex ends; application model, not driven yet; its variant in `unprotected/` must break |
 | `races/lost-events-race.kdl` | a rescan after lost events (or an edited .gitignore) against a change made meanwhile; application model, not driven yet; its variant in `unprotected/` must break |
 | `races/flush-during-rewatch-race.kdl` | a forced flush that waits for a running rebuild, while that rebuild sets the watch up anew; application model, not driven yet; its variant in `unprotected/` must break |
@@ -33,7 +33,8 @@ index's consistency under a file watcher and concurrent queries is a hand-writte
 | `tla/WatchShutdown.tla` | the watch path when the index is published on one thread and the server shut down on another |
 | `tla/MC.tla`, `tla/*.cfg` | the finite instance TLC checks, one configuration per question |
 | `tla/tlc.sh` | runs TLC on one configuration in a container |
-| `driver/lci_driver.py` | the statewalk driver: JSON lines on stdin/stdout, bindings for every model |
+| `driver/lci_driver.py` | the statewalk driver: JSON lines on stdin/stdout, bindings for every model that the public surface can show |
+| `../tests/model_driver/` | the statewalk driver with lci in its own process, for race models: see [In the driver's own process](#in-the-drivers-own-process) |
 | `state_pages.py` | writes the state pages; `--check` fails when one is missing or behind its model |
 | `repro/*.py` | reproductions of every finding (see Findings) against a real server |
 | `expected.tsv` | known results, one line per open finding; anything not listed must pass |
@@ -49,8 +50,8 @@ Every model says on its `model` line what it is about:
   `races/unprotected/`, which must break. The hand-written TLA+ modules count as concepts too, since nothing can drive them.
 
 A new application model without a driver fails the `models` tier. The four in `statewalk/` and
-`races/shutdown-right-root.kdl` are driven, by `driver/lci_driver.py` in the `scenarios` tier; the other seven in `races/`
-are on the list, each with its Worktrack task.
+`races/shutdown-right-root.kdl` are driven by `driver/lci_driver.py`, and `races/half-written-index-race.kdl` by
+`tests/model_driver/`, all in the `scenarios` tier; the other six in `races/` are on the list, each with its Worktrack task.
 
 ## State spaces
 
@@ -66,7 +67,7 @@ can follow each other, and the way to each state that refuses something; the ref
 | `freshness-watched` | 2 | 34 | 80 | driven, every move and pair |
 | `worktree-lifecycle` | 6 | 216 | 795 | driven, every move and pair |
 | `failed-build-race` | 6 | 9 | 20 | the design only; no driver yet |
-| `half-written-index-race` | 8 | 8 | 13 | the design only; no driver yet |
+| `half-written-index-race` | 8 | 8 | 13 | driven, every move and pair of one machine; no scenario asks once the index is marked, so the driver sends a search of its own whenever it reads the index |
 | `late-engine-race` | 11 | 38 | 132 | the design only; no driver yet |
 | `lost-events-race` | 9 | 15 | 40 | the design only; no driver yet |
 | `flush-during-rewatch-race` | 12 | 19 | 59 | the design only; no driver yet |
@@ -88,7 +89,7 @@ can follow each other, and the way to each state that refuses something; the ref
 Under [testwalk](https://github.com/standardbeagle/testwalk) (0.8.0 or later, with statewalk 1.10.0), `testwalk.kdl` at the root runs these
 with the tests: `tman test` (or `testwalk`) builds the release preset and runs ctest likely failures first,
 then the `models` tier (statewalk check on each model, `--expect-violation` on the unprotected variants), the `state-pages` tier (`state_pages.py --check`),
-then the `scenarios` tier (statewalk gen and run on each model in `statewalk/`, through the driver).
+then the `scenarios` tier (statewalk gen and run on each driven model, through its driver).
 `run.sh` below does the same by hand, and is the way to give the upgrade steps their second build. The `tlc` tier is left out of a plain run;
 `testwalk --tier tlc` runs it, and so does the merge: statewalk tlc on each model in `statewalk/`, and TLC on every `tla/*.cfg`
 through `MC.tla` or, for the watch path's three, `WatchShutdown.tla`, the pre-fix ones `--expect-violation`.
@@ -126,7 +127,8 @@ LCI_BIN=build/release/src/lci statewalk run models/statewalk/server-lifecycle.kd
 
 ## The public contract
 
-The driver may only use what a person or a client of lci can use. Every binding below goes
+`driver/lci_driver.py` may only use what a person or a client of lci can use; the one exception is the driver
+[in its own process](#in-the-drivers-own-process). Every binding below goes
 through the CLI or the documented HTTP API over the root's socket (`site/src/content/docs/http-socket-api.mdx`);
 the socket address is the one `lci servers --json` reports.
 
@@ -217,6 +219,39 @@ The driver reads both from what still answers, never from the action asked for. 
 Two situations are set up with files, because a test cannot wait for them: a symbolic link at the derived address leads
 to the neighbour's socket (as if the two roots had the same hash), and the server of `ours` that sits elsewhere is started
 with another runtime directory and its registry entry copied. The servers and the command are the product's own.
+
+## In the driver's own process
+
+The states of most race models are moments between two steps of one thread. Nothing outside the process can hold or
+see them, so `lci_model_driver` (`tests/model_driver/`, built with the tests, Linux only) links lci and runs a real
+`IndexServer` itself. It is the exception to the public contract, for those models only.
+
+- It holds a thread at a named point with `tests/helpers/parking.h`, always with a time limit. The points are lci's own
+  hooks, such as `MasterIndex::set_build_step_hook`; they sit on the build, never on a read.
+- It reads a state from what the index holds and what a search is answered, never from the action asked for.
+- A further model is one more file there with its bindings and one line in the table of `main.cpp`.
+
+### A build that breaks off while it writes (`races/half-written-index-race.kdl`)
+
+The old generation has `old.go`, the new one `new.go`, each with a function of its own. *Marked* below means that the
+index says it is incomplete and that `/search` is refused with 503; when those two disagree, the driver reports a state
+the model does not have.
+
+| instance | state | how it is told apart |
+|---|---|---|
+| index | Writing | files and symbols of the old generation, not marked |
+| index | Marked | files and symbols of the old generation, marked |
+| index | Visible, Broken | files and symbols of different generations; Broken when marked |
+| index | New | files and symbols of the new generation, not marked |
+| query | Waiting | no search was answered |
+| query | OnOneGeneration, OnTheMix | `/search` answered with the functions of one generation, or with anything else |
+
+| action | performed by |
+|---|---|
+| `commit` | the held `/reindex` goes on and ends well |
+| `mark` | the held `/reindex` throws; it is held again once the index is marked (`BuildStep::Marked`) |
+| `publish-mix` | it goes on, closes its window and reports the failure |
+| `ask` | `POST /search` |
 
 ## The TLA+ module
 

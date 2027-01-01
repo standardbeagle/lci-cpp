@@ -246,6 +246,27 @@ if(NOT WIN32 AND NOT APPLE)
 endif()
 
 # ---------------------------------------------------------------------------
+# The statewalk driver of the race models (models/README.md). Not a CTest test:
+# testwalk's scenarios tier runs it, on Linux.
+# ---------------------------------------------------------------------------
+if(NOT WIN32 AND NOT APPLE)
+    add_executable(lci_model_driver
+        model_driver/main.cpp
+        model_driver/half_written_index.cpp
+    )
+    target_include_directories(lci_model_driver PRIVATE
+        "${CMAKE_SOURCE_DIR}/include"
+        "${CMAKE_BINARY_DIR}/generated"
+        "${CMAKE_CURRENT_SOURCE_DIR}/helpers"
+    )
+    target_link_libraries(lci_model_driver PRIVATE lci_lib)
+    # Same allocator as the shipped binary, as for lci_tests.
+    if(LCI_TCMALLOC_LIB)
+        target_link_libraries(lci_model_driver PRIVATE "${LCI_TCMALLOC_LIB}")
+    endif()
+endif()
+
+# ---------------------------------------------------------------------------
 # Index-size smoke tests (large long-tail repos across languages)
 # ---------------------------------------------------------------------------
 # Indexes real oversized repos (next.js, dotnet/runtime, kubernetes, ...)
@@ -522,7 +543,7 @@ endif()
 # Project warning flags applied per-test-target (matches src/CMakeLists.txt
 # rationale: keep -Werror out of FetchContent vendored libs). Fuzz targets get
 # the warning flags inside lci_add_fuzz_target above.
-foreach(_t IN ITEMS lci_tests lci_allocation_tests lci_helpers_tests lci_integration_tests lci_benchmarks)
+foreach(_t IN ITEMS lci_tests lci_allocation_tests lci_helpers_tests lci_integration_tests lci_benchmarks lci_model_driver)
     if(TARGET ${_t})
         target_compile_options(${_t} PRIVATE ${LCI_WARNING_FLAGS})
     endif()
