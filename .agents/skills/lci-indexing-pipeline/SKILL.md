@@ -76,12 +76,12 @@ All in `.lci.kdl`; struct fields in `include/lci/config.h`. No `LCI_*` environme
 
 ## Invariants and traps
 
-- Bulk window opens before any sub-index is touched; readers keep the old generation until `publish_snapshot`. Clearing before the window published four empty snapshots and made the live server answer "not found" for the whole reindex (`src/indexing/master_index.cpp:286-303`; `docs/reviews/2026-09-03-review.md` S1).
+- Bulk window opens before any sub-index is touched; readers keep the old generation until `publish_snapshot`. Clearing before the window published four empty snapshots and made the live server answer "not found" for the whole reindex (`src/indexing/master_index.cpp:287-304`; `docs/reviews/2026-09-03-review.md` S1).
 - Lock order is `bulk_mu_ -> snapshot_mu_` everywhere. Incremental writers take `bulk_mu_` first and wait out the whole bulk run; a liveness check instead of the lock was a TOCTOU (`.claude/rules/karpathy-principles.md` rule 3, `master_index.h:103-108`).
 - `clear()` on any RCU store publishes an empty generation immediately. Never call `MasterIndex::clear()` before `index_directory` on a live server; `handle_reindex` used to and no longer does (`server_endpoints.cpp:393`).
-- Cancellation is failure: `request_stop` discards the buffered parse and returns false, the prior generation survives. A thrown exception unwinds `is_indexing_` via the guard (`master_index.cpp:239-253`).
+- Cancellation is failure: `request_stop` discards the buffered parse and returns false, the prior generation survives. A thrown exception unwinds `is_indexing_` via the guard (`master_index.cpp:239-254`).
 - The efsw callback thread must never write to the index; every event goes through `DebouncedRebuilder`'s timer thread (`watcher.h:109-125`, karpathy rule 3 corollary).
-- FileIDs are path-stable across a reindex; the content store is pruned with `retain_only` only after publish so a stale id never aliases another file (`master_index.cpp:299-302`, `:471-474`).
+- FileIDs are path-stable across a reindex; the content store is pruned with `retain_only` only after publish so a stale id never aliases another file (`master_index.cpp:300-303`, `:472-475`).
 - FileID assignment is deterministic because the producer pre-loads in scan order (priority desc, path asc). Do not let workers call `load_file_from_disk` first (`pipeline.cpp:38-50`; karpathy rule 4).
 - Content is COPIED out of a transient mmap at index time (`file_content_store.h:26-43`, `file_service.h:32-44`). The RssAnon cap counts these bytes (`read_own_rss_mb` in `src/server/reaper.cpp`; `docs/reviews/2026-09-03-review.md:141-146`, filed `01M1PE7698726F1P9QQMTQ5FT1`).
 - Per-occurrence trigram bucketing and `TrigramMergerPipeline` have no production caller: `FileIntegrator::enable_merger_pipeline` is called only from headers/tests, and the processor comment records the removal (`pipeline_processor.cpp:301-320`). The live prefilter is the per-file `TrigramBloom`.
