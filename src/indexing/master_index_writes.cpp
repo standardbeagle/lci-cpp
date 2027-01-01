@@ -81,8 +81,8 @@ FileID MasterIndex::draft_lookup(const std::shared_ptr<FileSnapshot>& work,
 
 bool MasterIndex::index_file(const std::string& path_arg) {
     // bulk_mu_ first: the bulk clear->publish span in index_directory must
-    // never observe a concurrent incremental write (see the INVARIANT at
-    // publish_snapshot below). An incremental write waits out the whole
+    // never observe a concurrent incremental write (see the INVARIANT in
+    // index_directory). An incremental write waits out the whole
     // bulk window; callers that cannot block (the efsw callback thread)
     // must route through a debouncer instead of calling this directly.
     std::lock_guard<std::mutex> bulk_lock(bulk_mu_);

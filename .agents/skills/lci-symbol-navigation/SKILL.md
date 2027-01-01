@@ -26,15 +26,15 @@ Symbol navigation answers "where is X defined, who references it, who calls it, 
 | MCP `browse_file` | `src/mcp/handlers_explore.cpp:1134` (handler `:861`) | `file` glob or `file_id`; `show_stats`; `ambiguous[]` on basename collision |
 | MCP `callers` | `src/mcp/handlers_explore.cpp:1169` (handler `:832`) | `name`; `max` clamp [1,1000]; shared report builder |
 | MCP `find_files` | `src/mcp/handlers_core.cpp:329` -> `handle_find_files` `src/mcp/handlers_find_files.cpp` | fuzzy + glob; `filter`, `flags` (`ci`,`exact`), `directory`, `include_hidden`; `max` clamp [1,200] |
-| HTTP POST `/definition` | `src/server/server.cpp:1201` -> `handle_definition` `src/server/handlers_search.cpp:141` | `search_definitions` looks the name up in the symbol table; each row carries its `symbol_id`, and that symbol supplies kind, signature line and `declaration` |
-| HTTP POST `/references` | `src/server/server.cpp:1205` -> `handle_references` `src/server/handlers_search.cpp:235` | `search_with_options` text search, 5 context lines |
-| HTTP POST `/callers` | `src/server/server.cpp:1209` -> `handle_callers` `src/server/handlers_search.cpp:301` | `max_callers` default 50, cap 1000 |
-| HTTP POST `/tree` | `src/server/server.cpp:1213` -> `handle_tree` `src/server/server_endpoints.cpp:469` | `function_name`, `max_depth` (0 -> 10); `build_function_tree` |
-| HTTP POST `/list-symbols` | `src/server/server.cpp:1221` -> `src/server/server_endpoints_symbols.cpp:124` | Same filter set as MCP; `object_id` base-63 |
-| HTTP POST `/inspect-symbol` | `src/server/server.cpp:1225` -> `src/server/server_endpoints_symbols.cpp:338` | |
-| HTTP POST `/browse-file` | `src/server/server.cpp:1229` -> `src/server/server_endpoints_symbols.cpp:538` | |
-| HTTP POST `/symbol` | `src/server/server.cpp:1181` -> `handle_symbol` `src/server/server_endpoints.cpp:157` | Lookup by numeric `symbol_id` |
-| HTTP POST `/fileinfo` | `src/server/server.cpp:1185` -> `handle_fileinfo` `src/server/server_endpoints.cpp:202` | Lookup by numeric `file_id`; symbol count |
+| HTTP POST `/definition` | `src/server/routes.cpp:94` -> `handle_definition` `src/server/handlers_search.cpp:141` | `search_definitions` looks the name up in the symbol table; each row carries its `symbol_id`, and that symbol supplies kind, signature line and `declaration` |
+| HTTP POST `/references` | `src/server/routes.cpp:98` -> `handle_references` `src/server/handlers_search.cpp:235` | `search_with_options` text search, 5 context lines |
+| HTTP POST `/callers` | `src/server/routes.cpp:102` -> `handle_callers` `src/server/handlers_search.cpp:301` | `max_callers` default 50, cap 1000 |
+| HTTP POST `/tree` | `src/server/routes.cpp:106` -> `handle_tree` `src/server/server_endpoints.cpp:469` | `function_name`, `max_depth` (0 -> 10); `build_function_tree` |
+| HTTP POST `/list-symbols` | `src/server/routes.cpp:122` -> `src/server/server_endpoints_symbols.cpp:124` | Same filter set as MCP; `object_id` base-63 |
+| HTTP POST `/inspect-symbol` | `src/server/routes.cpp:126` -> `src/server/server_endpoints_symbols.cpp:338` | |
+| HTTP POST `/browse-file` | `src/server/routes.cpp:130` -> `src/server/server_endpoints_symbols.cpp:538` | |
+| HTTP POST `/symbol` | `src/server/routes.cpp:70` -> `handle_symbol` `src/server/server_endpoints.cpp:157` | Lookup by numeric `symbol_id` |
+| HTTP POST `/fileinfo` | `src/server/routes.cpp:74` -> `handle_fileinfo` `src/server/server_endpoints.cpp:202` | Lookup by numeric `file_id`; symbol count |
 | Client wrappers | `src/server/client.cpp:148` (`get_definition`), `:176` (`get_callers`), `:190` (`get_references`), `:216` (`get_tree`), `:331` (`list_symbols`), `:362` (`inspect_symbol`), `:382` (`browse_file`) | Unix-socket HTTP |
 
 There is no MCP `tree` tool; `tests/integration/goldens/mcp/tree/basic.json` pins the `unknown tool "tree"` error. Call trees over MCP come from `get_context` (`include_call_hierarchy`, see lci-get-context).

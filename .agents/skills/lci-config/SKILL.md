@@ -38,7 +38,7 @@ description: "Use when: a question names .lci.kdl, a config key, ~/.config/lci/c
 - `include/lci/config/gitignore.h`, `src/config/gitignore.cpp` — `GitignoreParser` (`load_dir`, `add_pattern`, `parse_pattern:86`, `should_ignore:179`, `glob_match:386`). Nested files, negation, anchoring, directory-only, last-match-wins.
 - `include/lci/path_classifier.h`, `src/core/path_classifier.cpp` — `PathAttrRegistry`, `PathClassifier`, `AttrDef`, `PathAttrRule`, `Capability`; shipped ruleset `kBuiltinAttributeRuleset:21` (vendored 0, generated 1, test 2, benchmark 3, example 4, docs 5, production 99); `parse_attributes_block:293`, `with_config:456`.
 - `include/lci/semantic/synonym_table.h` — `SynonymOp{Group,Clear,ClearAll}`, `SynonymTable::build_default`, `build_from_ops`.
-- Consumers: `src/indexing/pipeline_scanner.cpp:47` `FileScanner` ctor (exclude, include, derived excludes, gitignore, attribute registry), `should_include:254`, `should_process_file:262`, budget cut `:96-127`; `src/indexing/watcher.cpp:140` mirrors the filters for live events; `src/indexing/master_index.cpp:49,58,73,75` (token cap, attributes, memory cap, file size); `src/indexing/pipeline.cpp:125` workers; `src/server/server.cpp:928,1056,1087` (max_instances, idle, RSS); `src/mcp/handlers_analysis.cpp:1006,436` (entry_points, synonyms); `src/cli/mcp.cpp:100` (local overrides keep MCP in-process).
+- Consumers: `src/indexing/pipeline_scanner.cpp:47` `FileScanner` ctor (exclude, include, derived excludes, gitignore, attribute registry), `should_include:254`, `should_process_file:262`, budget cut `:96-127`; `src/indexing/watcher.cpp:140` mirrors the filters for live events; `src/indexing/master_index.cpp:26,41,43` (attributes, memory cap, file size) and `src/indexing/master_index_writes.cpp:46` (token cap); `src/indexing/pipeline.cpp:125` workers; `src/server/instance_registry.cpp:83` (max_instances), `src/server/reaper.cpp:102,167` (idle, RSS); `src/mcp/handlers_analysis.cpp:1006,436` (entry_points, synonyms); `src/cli/mcp.cpp:100` (local overrides keep MCP in-process).
 - Tests: `tests/config_test.cpp` (101 tests: `KdlConfigTest`, `UserConfigTest`, `LoadConfigTest`, `ValidateConfigTest`, `DefaultConfigTest`, `DefaultExcludeContract`, `DefaultExcludeMatchGlob`), `tests/kdl_test.cpp` (`KdlTest`), `tests/gitignore_test.cpp` (`GitignoreParser`, `GitignoreGitParity` runs real `git check-ignore`, `GlobMatch`), `tests/path_classifier_test.cpp` (`PathClassifierTest`), `tests/cli_test.cpp:43-90,312-490,2731,2773,2873` (`CliConfigTest`, `CliConfigFlagTest`, `CliConfigInitTest`, `CliConfigValidateTest`, `CliConfigShowTest`, `CliConfigGuardTest`, `CliServerSpawnTest`), `tests/fuzz/fuzz_config_kdl.cpp` (libFuzzer over `parse_kdl_content`).
 - Goldens: `tests/integration/cli/config/{show,validate}.spec.json`, `tests/integration/cli/config/corpus/.lci.kdl`, `tests/integration/goldens/cli/config/{show,validate}.txt`.
 - Docs: `README.md:136` (server block), `site/src/content/docs/cli-usage.mdx:8` (global flags), `site/src/content/docs/mcp-server.mdx:106` (attributes block), `site/src/content/docs/error-handling-score.mdx:40-60` (insight.error_report, user config file, env var), `docs/TOOLS.md:450` (entry_points), `docs/superpowers/specs/2026-05-31-synonym-matching-design.md` (synonyms), `docs/reviews/2026-09-03-review.md:255-280` (S12/S13 findings that drove the latest fixes).
@@ -51,24 +51,24 @@ Key table. "Consumer" is the production read site; "none" means parsed and store
 |---|---|---|---|---|
 | `project.root` | string | cwd (no file) / `<root>` | `project.root` | everything; `~` expanded, relative made canonical |
 | `project.name` | string | "" | `project.name` | `config show` only |
-| `index.max_file_size` | int or "10MB" | 10 MB; validate: 1..100 MB | `index.max_file_size` | `pipeline_scanner.cpp:285`, `master_index.cpp:75,569`, `watcher.cpp:230` |
+| `index.max_file_size` | int or "10MB" | 10 MB; validate: 1..100 MB | `index.max_file_size` | `pipeline_scanner.cpp:285`, `master_index.cpp:43`, `master_index_writes.cpp:184`, `watcher.cpp:230` |
 | `index.max_parse_file_size` | int or size string | 2 MB (0 disables) | `index.max_parse_file_size` | `pipeline_processor.cpp:298` |
-| `index.data_file_token_cap` | int | 4096 (0 disables) | `index.data_file_token_cap` | `pipeline_processor.cpp:334`, `master_index.cpp:49` |
+| `index.data_file_token_cap` | int | 4096 (0 disables) | `index.data_file_token_cap` | `pipeline_processor.cpp:334`, `master_index_writes.cpp:46` |
 | `index.max_total_size_mb` | int | 500 | `index.max_total_size_mb` | `pipeline_scanner.cpp:98` |
 | `index.max_file_count` | int | 50000 | `index.max_file_count` | `pipeline_scanner.cpp:100` |
 | `index.overflow_policy` | "reduced"/"reject" | "reduced" | `index.overflow_policy` | `pipeline_scanner.cpp:116` |
 | `index.follow_symlinks` | bool | false | `index.follow_symlinks` | `pipeline_scanner.cpp:175` |
 | `index.respect_gitignore` | bool | true | `index.respect_gitignore` | `pipeline_scanner.cpp:67,167,269`, `watcher.cpp:133,152` |
-| `index.watch_mode` | bool | true (no file) / false (file present) | `index.watch_mode` | `server.cpp:237`, `watcher.cpp:81` |
+| `index.watch_mode` | bool | true (no file) / false (file present) | `index.watch_mode` | `server.cpp:115`, `watcher.cpp:81` |
 | `index.watch_debounce_ms` | int | 300 (no file) / 0 (file present) | `index.watch_debounce_ms` | `watcher.cpp:255` |
-| `performance.max_memory_mb` | int | 500; 0=auto 1024; min 100 | `performance.max_memory_mb` | content-store cap `master_index.cpp:73` |
+| `performance.max_memory_mb` | int | 500; 0=auto 1024; min 100 | `performance.max_memory_mb` | content-store cap `master_index.cpp:41` |
 | `performance.max_goroutines` | int | 0=hw threads (no file) / 4 (file present) | `performance.max_goroutines` | `pipeline.cpp:126` fallback worker count |
 | `performance.startup_delay_ms` | int | 1500 / 0 | `performance.startup_delay_ms` | none |
 | (not parseable) | int | 0=hw threads | `performance.parallel_file_workers` | `pipeline.cpp:125`; no KDL key reads it |
 | (not parseable) | int | 120 / 0 | `performance.indexing_timeout_sec` | `cli/server.cpp:267`; no KDL key reads it |
-| `server.idle_timeout_sec` | int | 1800 (0 disables) | `server.idle_timeout_sec` | `server.cpp:1056` |
-| `server.max_instances` | int | 8 (0 disables) | `server.max_instances` | `server.cpp:928` |
-| `server.max_rss_mb` | int | 4096 (0 disables; Linux only) | `server.max_rss_mb` | `server.cpp:1087` |
+| `server.idle_timeout_sec` | int | 1800 (0 disables) | `server.idle_timeout_sec` | `reaper.cpp:102` |
+| `server.max_instances` | int | 8 (0 disables) | `server.max_instances` | `instance_registry.cpp:83` |
+| `server.max_rss_mb` | int | 4096 (0 disables; Linux only) | `server.max_rss_mb` | `reaper.cpp:167` |
 | `search.include_leading_comments` | bool | true | `search.include_leading_comments` | none |
 | `search.ranking.enabled` | bool | true | `search.ranking.enabled` | none |
 | `search.ranking.code_file_boost` | double | 50.0 | `search.ranking.code_file_boost` | none |
@@ -83,7 +83,7 @@ Key table. "Consumer" is the production read site; "none" means parsed and store
 | `exclude` | string args or block | ~110 globs (`config.cpp:731-850`) | `exclude` | `pipeline_scanner.cpp:53`, `watcher.cpp:124,147`; a project file REPLACES the defaults |
 | `propagation_config_dir` | string | "" | `propagation_config_dir` | none |
 | `synonyms { group ...; clear <w>; clear-all }` | block | curated dev-verb set | `synonyms` | `SearchEngine` (`cli/mcp.cpp:118`, `cli/server.cpp:351`), `NamingAnalyzer` (`handlers_analysis.cpp:436`, `git/analyzer.cpp:587`) |
-| `attributes { <attr> "<pat>"; <attr> rank=N { activates; dir; glob; content } }` | block | shipped ruleset | `attribute_defs`, `attributes` | `pipeline_scanner.cpp:49`, `master_index.cpp:58` |
+| `attributes { <attr> "<pat>"; <attr> rank=N { activates; dir; glob; content } }` | block | shipped ruleset | `attribute_defs`, `attributes` | `pipeline_scanner.cpp:49`, `master_index.cpp:26` |
 | `version` | int | 1 | `version` | not parsed from KDL; emitted by `config init -f json` only |
 | (no keys) | | | `semantic`, `semantic_scoring`, `feature_flags` | no `apply_*`, no consumer: dead structs |
 

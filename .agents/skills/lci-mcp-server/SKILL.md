@@ -24,7 +24,7 @@ Individual tool semantics live in the sibling skills listed at the end.
 | tools/list wire | `src/mcp/server.cpp:482` (`tools_list_wire`) | ordered_json, tools sorted by name, schema key order type/properties/required (Go jsonschema-go parity) |
 | tools/call dispatch | `src/mcp/server.cpp:299` (`handle_tools_call`), `:522` (`execute_tool_call`), `:677` (`drain_calls`) | worker thread per server; readiness gate waited here; `concurrent_ok` tools share `tool_mu_`, others exclusive |
 | Unknown-param guard | `src/mcp/server.cpp:308-345` | rejects keys not in `properties` or `aliases`; `search` exempt (own JSON-Schema validator) |
-| HTTP `/mcp` bridge | `src/server/server.cpp:1239` (`svr_.Post("/mcp")`), `:378` (`set_mcp_dispatcher`) | 501 when no dispatcher, 204 for notifications; body cap 16 MiB (`server.cpp:1140`) |
+| HTTP `/mcp` bridge | `src/server/routes.cpp:152` (`svr_.Post("/mcp")`), `src/server/server.cpp:338` (`set_mcp_dispatcher`) | 501 when no dispatcher, 204 for notifications; body cap 16 MiB (`routes.cpp:30`) |
 | Bridge client | `src/server/client.cpp:409` (`Client::mcp_dispatch`) | 15 min read timeout so a first index build can finish behind one call |
 | Wire entry shared by bridge | `src/mcp/server.cpp:560` (`dispatch_wire`) | same dispatch as stdio, returns the frame string; used by `lci mcp` host and `lci server` |
 | Standalone server hosting MCP | `src/cli/server.cpp:345-364` | `lci server` also registers all handlers and installs the dispatcher |
@@ -53,7 +53,7 @@ Entry to core to storage:
 - `src/mcp/formatter_compact.cpp` + `include/lci/mcp/formatter_compact.h` `CompactFormatter` (o=/t=/n= field codes). No production caller; only `tests/mcp_validation_pagination_test.cpp` uses it. The LCF that ships is `code_insight`'s `LCF/1.0` header emitted from `src/mcp/handlers_analysis.cpp` / `src/mcp/insight_sections.cpp`.
 - `include/lci/mcp/time_format.h` RFC3339Nano timestamps (Go parity) used by `index_stats`.
 - `src/mcp/handlers_index.cpp` `info`-adjacent diagnostics: `handle_index_stats`, `handle_debug_info`, `handle_git_analysis`.
-- `src/server/server.cpp:1239` POST /mcp; `include/lci/server/server.h:294-307` pool sizing rationale (`kMaxQueuedRequests=32`, workers = 2x) because bridge calls park on the latch.
+- `src/server/routes.cpp:152` POST /mcp; `include/lci/server/server.h:349-357` pool sizing rationale (`kMaxQueuedRequests=32`, workers = 2x) because bridge calls park on the latch.
 - `src/server/client.cpp:409` `Client::mcp_dispatch`.
 - Tests: `tests/mcp_server_test.cpp` (36 tests: handshake, version negotiation, batch rejection, concurrent_ok locking, readiness gate, unknown param, UTF-8 lossy dump, `RegistersAll15Tools`, `EverySchemaParameterHasAReader`), `tests/mcp_validation_pagination_test.cpp` (30: validation shapes, CompactFormatter, PageWindow), `tests/json_schema_smoketest.cpp` (4), `tests/mcp_handlers_core_test.cpp` (`InfoHandler.*`, `InfoRegistryFixture.*`), `tests/mcp_handlers_explore_index_test.cpp`, `tests/server_test.cpp:1846` (/mcp dispatcher).
 - Integration: `tests/integration/spec_migration_test.cpp:420-440` (`IntegrationMcpSpec` walks `tests/integration/mcp/<tool>/<name>.spec.json`), goldens under `tests/integration/goldens/mcp/<tool>/` (27 json files, 19 tool dirs incl. `info`, `index_stats`, `debug_info`). `tests/integration/mcp/KNOWN_DIVERGENCE.md` records accepted divergences.
