@@ -500,6 +500,23 @@ TEST_F(CommitIndexBehindTheDiskTest, ADeletedFileIsNamed) {
     expect_only_behind(changed("HEAD~1"), {"same.go"});
 }
 
+TEST_F(CommitIndexBehindTheDiskTest, AFileThatIsNowIgnoredIsNamed) {
+    write("app/.gitignore", "left_out.go\nsame.go\n");
+    commit_all();
+    // The index of the commit is made by the new rules, without the file.
+    expect_only_behind(changed("HEAD~1"), {".gitignore", "same.go"});
+}
+
+TEST_F(CommitIndexBehindTheDiskTest, AFileThatCannotBeReadIsNamedAsThat) {
+    write("app/locked.go", "package app\n\nfunc Locked() {\n}\n");
+    fs::permissions(repo_ / "app/locked.go", fs::perms::none);
+    if (std::ifstream(repo_ / "app/locked.go")) {
+        GTEST_SKIP() << "this user reads every file";
+    }
+    EXPECT_EQ(changed("HEAD").value("not_compared", json()),
+              json::array({{{"file", "locked.go"}, {"reason", "unreadable"}}}));
+}
+
 TEST_F(CommitIndexBehindTheDiskTest, AFileThatIsBackAtTheCommitIsNamed) {
     ASSERT_TRUE(index_->update_file(
         (repo_ / "app/same.go").string(),

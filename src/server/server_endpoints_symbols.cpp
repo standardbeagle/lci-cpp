@@ -632,8 +632,7 @@ void IndexServer::handle_changed(const httplib::Request& req,
     }
 
     const MasterIndex& now = after ? after->index : *indexer_;
-    const ChangedFunctions found = now.read_one_generation(
-        [&] { return changed_functions(before->index, now); });
+    const ChangedFunctions found = changed_functions(before->index, now);
     auto functions = nlohmann::json::array();
     for (const ChangedFunction& f : found.functions) {
         const bool added = f.kind == ChangedFunction::Kind::Added;
