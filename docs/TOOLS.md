@@ -71,7 +71,7 @@ The options that say how much an answer holds have other words elsewhere:
 |------|--------|-----------------------------|
 | `list_symbols`, `inspect_symbol`, `browse_file`, `show`, `dict`, `elements` of `search` | `levels` | the table above |
 | `search` | `output` | `count`, `files`, `line` (default), `ctx`, `ctx:N`, `full`; `graph` is another form |
-| `search` | `include` | adds to strong matches: `object_ids`, `breadcrumbs`, `refs`, `signature`. `safety` and `deps` are accepted and add nothing: only designed |
+| `search` | `include` | adds to strong matches: `object_ids`, `breadcrumbs`, `refs`, `signature` |
 | `get_context` | `mode` | `quick`, none (default), `full`; `relationships`, `semantic`, `usage`, `variables` pick one part |
 | `get_context` | `include_sections` | `relationships`, `variables`, `semantic`, `structure`, `usage`, `ai` |
 | `context` (load) | `format` | `outline`, `signatures`, `full` (default) |
@@ -84,13 +84,14 @@ The options that say how much an answer holds have other words elsewhere:
 |----------|---------|----------|------------|
 | Search by one word | `lci search` | `search` | The command finds the text as it is written. MCP also tries synonyms, unless `semantic` is false. |
 | Search by several words | `lci search` | `search` | Both name the functions and types meant (`elements`). For the lines, the command wants the whole text; MCP also takes lines with one of the words. |
-| Case | `lci search` | `search` | The command heeds it unless `-i`; MCP ignores it unless `flags=cs`. |
-| Regex | `lci search -E` | `search` with `flags=rx` | MCP also tries a pattern that looks like one. |
+| Case | `lci search` | `search` | The command heeds it unless `-i`, and names `-i` when it finds nothing; MCP ignores it unless `flags=cs`. Meant so. |
+| Regex | `lci search -E` | `search` with `flags=rx` | MCP also tries a pattern that looks like one. The command takes it as literal text, and names `-E` when it finds nothing. Meant so. |
 | Check a name | `lci name-check NAME` | `dict` with `name` | None in the answer; the command exits with 1 on a finding. |
 | Faults in a change | `lci git-analyze` | `git_analysis` | None: both look at staged changes unless given a scope. |
-| What a change affects | none | `code_insight`, `analysis=impact` | Starts from all uncommitted changes. |
+| What a change affects | none | `code_insight`, `analysis=impact` | Only through MCP, on purpose. Starts from all uncommitted changes. |
 | Changed functions, code at a commit | `lci changed`, `--at` | none | |
-| Side effects, labels, the report on the project | none | `side_effects`, `semantic_annotations`, `code_insight` | |
+| Functions by label | none | `semantic_annotations` | Only through MCP, on purpose. |
+| Side effects, the report on the project | none | `side_effects`, `code_insight` | |
 | Files by path | `lci list` (all of them) | `find_files` | |
 
 ## Tool index
@@ -151,7 +152,7 @@ metadata.
 | `max` | integer | 15 | Max results, clamped [1, 100]. |
 | `output` | string | `line` | `line` (1 ctx line), `ctx` (5), `ctx:N`, `full` (10), `files`, `count`, `graph` (compact Graphify-style nodes). |
 | `flags` | string | (empty) | Comma list: `cs` case-sensitive, `wb` word-boundary, `nt` no-tests, `nc` no-comments, `iv` invert, `rx` regex. |
-| `include` | string | (empty) | Add-ons for strong matches (score ≥ 0.5): `breadcrumbs`, `refs`, `object_ids`/`ids`, `signature`. `safety` and `deps` are accepted and add nothing. Unknown token → error. |
+| `include` | string | (empty) | Add-ons for strong matches (score ≥ 0.5): `breadcrumbs`, `refs`, `object_ids`/`ids`, `signature`. Unknown token → error. |
 | `symbol_types` | string | (empty) | Comma list filter, e.g. `function,class`. |
 | `max_per_file` | integer | 0 | Cap matches per file (0 = no cap). |
 | `semantic` | boolean | true | Split-term and synonym fan-out when `patterns` is empty. Split terms match case-insensitively so `export dialog` finds `ExportDialog`. |

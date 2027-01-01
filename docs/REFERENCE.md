@@ -679,7 +679,7 @@ Sub-millisecond in-memory semantic code search. Use instead of grep, rg, find. R
 |---|---|---|
 | `filter` | string | Include ONLY matching files: comma-separated languages, extensions or globs, e.g. 'go', 'md,*.yml', 'src/**/*.py' |
 | `flags` | string | Comma-separated: cs (case-sensitive), rx (regex), wb (word-boundary), nt (skip tests), nc (skip comments), iv (invert) |
-| `include` | string | Result add-ons, comma-separated. ONLY: object_ids, breadcrumbs, refs, safety, deps. NOT a file filter (use 'filter'). |
+| `include` | string | Result add-ons, comma-separated. ONLY: object_ids, breadcrumbs, refs, signature. NOT a file filter (use 'filter'). |
 | `languages` | array | Filter by programming languages (e.g., ["go"], ["typescript", "javascript"], ["csharp"]). Case-insensitive with aliases (e.g., 'ts' for TypeScript, 'cs' for C#). |
 | `levels` | string | What to say of each of `elements`: tags, name, signature, summary, body, parent, related, meta, all (default: tags,name,signature) |
 | `max` | integer | Maximum results (default: 15, max: 100) |

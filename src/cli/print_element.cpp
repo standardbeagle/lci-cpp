@@ -112,6 +112,27 @@ std::string meta_of(const nlohmann::json& e) {
     return line;
 }
 
+/// Whether the signature itself says that this is a function: a keyword such
+/// as `func`, alone or after modifiers (`pub fn`), stands before the name.
+bool signature_says_function(std::string_view signature,
+                             std::string_view name) {
+    while (!signature.empty()) {
+        const size_t space = signature.find(' ');
+        const std::string_view word = signature.substr(0, space);
+        for (const std::string_view keyword :
+             {"func", "def", "fn", "fun", "function", "function*"}) {
+            if (word == keyword) return true;
+        }
+        const bool is_the_name =
+            word.substr(0, name.size()) == name &&
+            (word.size() == name.size() || word[name.size()] == '(' ||
+             word[name.size()] == '<');
+        if (is_the_name || space == std::string_view::npos) break;
+        signature.remove_prefix(space + 1);
+    }
+    return false;
+}
+
 }  // namespace
 
 void print_element(const nlohmann::json& e, std::string_view indent) {
@@ -121,16 +142,21 @@ void print_element(const nlohmann::json& e, std::string_view indent) {
             std::printf("%s  %s: %s\n", before.c_str(), label, text.c_str());
         }
     };
+    const std::string signature = e.value("signature", "");
     std::string head;
     if (e.contains("name")) {
         if (e.contains("file")) head = e["file"].get<std::string>() + ":";
-        head += std::to_string(e.at("line").get<int>()) + ": " +
-                e.at("type").get<std::string>() +
-                (e.value("declaration", false) ? " declaration " : " ");
+        head += std::to_string(e.at("line").get<int>()) + ": ";
+        const std::string type = e.at("type");
+        if (type != "function" ||
+            !signature_says_function(signature,
+                                     e["name"].get_ref<const std::string&>())) {
+            head += type + " ";
+        }
+        if (e.value("declaration", false)) head += "declaration ";
     } else {
         head = e.at("object_id").get<std::string>() + " ";
     }
-    const std::string signature = e.value("signature", "");
     head += !signature.empty() ? signature : e.value("name", "");
     std::printf("%s%s\n", before.c_str(), head.c_str());
 

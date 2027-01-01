@@ -323,12 +323,11 @@ TEST_F(HandlersFixture, SearchCountOutput) {
     EXPECT_TRUE(json.contains("unique_files"));
 }
 
-// -- include= add-ons (breadcrumbs / refs / safety / deps) --------------------
+// -- include= add-ons (breadcrumbs / refs) -----------------------------------
 // Go parity: handleSearch accepts these tokens and, for strong matches
 // (normalizedScore >= 0.5), attaches `references` {incoming_count,
-// outgoing_count} and `breadcrumbs` (scope chain). `safety`/`deps` are
-// accepted but never populated in compact results (matches Go server.go
-// CompactSearchResult: only Breadcrumbs + References are filled).
+// outgoing_count} and `breadcrumbs` (scope chain). Go also accepted
+// `safety` and `deps` and filled neither; here they are unknown add-ons.
 
 TEST_F(HandlersFixture, SearchIncludeRefsEmitsReferenceCounts) {
     nlohmann::json params;
@@ -376,12 +375,21 @@ TEST_F(HandlersFixture, SearchIncludeBreadcrumbsAcceptedAndWellFormed) {
     }
 }
 
-TEST_F(HandlersFixture, SearchIncludeSafetyAndDepsAcceptedNotErrored) {
-    nlohmann::json params;
-    params["pattern"] = "main";
-    params["include"] = "safety,deps";
-    auto result = handle_search(params, *indexer_, search_engine_.get());
-    EXPECT_FALSE(result.is_error) << result.text;
+TEST_F(HandlersFixture, SearchIncludeSafetyAndDepsAreRefused) {
+    for (const std::string addon : {"safety", "deps"}) {
+        nlohmann::json params;
+        params["pattern"] = "main";
+        params["include"] = "refs," + addon;
+        auto result = handle_search(params, *indexer_, search_engine_.get());
+        EXPECT_TRUE(result.is_error) << result.text;
+        EXPECT_NE(result.text.find("include='" + addon + "'"),
+                  std::string::npos)
+            << result.text;
+        const auto allowed = result.text.find("Allowed:");
+        ASSERT_NE(allowed, std::string::npos) << result.text;
+        EXPECT_EQ(result.text.find(addon, allowed), std::string::npos)
+            << result.text;
+    }
 }
 
 // A match inside a nested scope (method body) must carry a non-empty

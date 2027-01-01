@@ -3592,6 +3592,40 @@ TEST_F(SearchFlagEffectTest, GitAnalyzeWithoutARepositoryFails) {
         << out;
 }
 
+// The signature of a function mostly says what it is: `func`, `def`, `pub fn`.
+TEST_F(SearchFlagEffectTest, TheWordForAFunctionIsPrintedOnce) {
+    write_corpus_file(root, "a.go",
+                      "package a\n\nfunc signinUser(name string) {}\n");
+    write_corpus_file(root, "b.ts",
+                      "export function signinUser(name: string) {}\n");
+    write_corpus_file(root, "c.rs", "pub fn signin_user(name: i32) {}\n");
+    write_corpus_file(root, "d.cpp", "int signinUser(int name) { return 1; }\n");
+    // A name that is also a part of the keyword.
+    write_corpus_file(root, "e.go", "package a\n\nfunc un() {}\n");
+    for (const auto& command : std::vector<std::vector<std::string>>{
+             {"search", "signin user"},
+             {"dict", "signin user"},
+             {"name-check", "signinUser"}}) {
+        std::vector<std::string> args = {lci_bin.string()};
+        args.insert(args.end(), command.begin(), command.end());
+        std::string out;
+        // name-check exits with 1 on a finding; only the text matters here.
+        run_lci_search(lci_bin, root, args, out);
+        EXPECT_NE(out.find("a.go:3: func signinUser("), std::string::npos)
+            << command.front() << "\n" << out;
+        EXPECT_NE(out.find("c.rs:1: pub fn signin_user("), std::string::npos)
+            << command.front() << "\n" << out;
+        EXPECT_NE(out.find("d.cpp:1: function int signinUser("),
+                  std::string::npos)
+            << command.front() << "\n" << out;
+        EXPECT_EQ(out.find("function function"), std::string::npos)
+            << command.front() << "\n" << out;
+    }
+    std::string out;
+    run_lci_search(lci_bin, root, {lci_bin.string(), "inspect", "un"}, out);
+    EXPECT_NE(out.find("e.go:3: func un("), std::string::npos) << out;
+}
+
 TEST_F(SearchFlagEffectTest, UnknownRankByOrContextFilterFails) {
     for (const auto& [flag, value] :
          {std::pair<std::string, std::string>{"--rank-by", "recencey"},
@@ -4564,6 +4598,46 @@ TEST_F(SearchFlagEffectTest, UnknownRankByNamesTheValuesThatWork) {
                   std::string::npos)
             << out;
     }
+}
+
+TEST_F(SearchFlagEffectTest, AnEmptyAnswerNamesTheOptionThatMayHelp) {
+    const auto run = [&](std::vector<std::string> args, bool with_stderr) {
+        args.insert(args.begin(), "search");
+        args.insert(args.end(), {"-r", root.string()});
+        std::string out;
+        if (with_stderr) {
+            EXPECT_EQ(run_cli_merged(lci_bin, args, out), 0) << out;
+        } else {
+            args.insert(args.begin(), lci_bin.string());
+            EXPECT_TRUE(subprocess::run_capture(args, "", out)) << out;
+        }
+        return out;
+    };
+    const auto names = [](const std::string& out, const char* option) {
+        return out.find(option) != std::string::npos;
+    };
+    const std::string regex = "; -E reads", fold = "; -i ignores";
+
+    auto out = run({"token\\w+"}, true);
+    EXPECT_TRUE(names(out, regex.c_str())) << out;
+    out = run({"TOKEN"}, true);
+    EXPECT_TRUE(names(out, fold.c_str())) << out;
+    EXPECT_FALSE(names(out, regex.c_str())) << out;
+
+    // Nothing to advise: the option is given, or there are results.
+    out = run({"absent", "-i"}, true);
+    EXPECT_FALSE(names(out, "Note:")) << out;
+    out = run({"TOKEN\\w+", "-E"}, true);
+    EXPECT_FALSE(names(out, regex.c_str())) << out;
+    EXPECT_TRUE(names(out, fold.c_str())) << out;
+    out = run({"token"}, true);
+    EXPECT_FALSE(names(out, "Note:")) << out;
+
+    // The answer itself stays as it was.
+    out = run({"TOKEN\\w+"}, false);
+    EXPECT_FALSE(names(out, "Note:")) << out;
+    out = run({"TOKEN\\w+", "--json"}, true);
+    EXPECT_FALSE(names(out, "Note:")) << out;
 }
 
 // An option that lci does not have is refused by name, before anything runs.

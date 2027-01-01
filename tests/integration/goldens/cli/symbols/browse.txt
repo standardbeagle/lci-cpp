@@ -1,5 +1,5 @@
 File: ${CORPUS}/a.go (go)
 
 Symbols (1):
-  3: function func Add(a, b int) int
+  3: func Add(a, b int) int
 ... more with --levels, in characters: body 50, meta 89, parent 41, related 25, summary 25

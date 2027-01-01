@@ -254,7 +254,7 @@ void register_core_handlers(McpServer& server, MasterIndex* indexer,
            ""},
           {"include", "string",
            "Result add-ons, comma-separated. ONLY: object_ids, breadcrumbs, "
-           "refs, safety, deps. NOT a file filter (use 'filter').",
+           "refs, signature. NOT a file filter (use 'filter').",
            ""},
           {"levels", "string",
            "What to say of each of `elements`: tags, name, signature, "
