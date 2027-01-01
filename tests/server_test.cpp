@@ -419,7 +419,7 @@ TEST(ServerLifecycleTest, SelfStopWhenRssCapExceeded) {
     // Pins the RSS self-cap's ACTUAL behaviour at a threshold crossing so the
     // control cannot silently stop working: each reaper tick measures this
     // process's own ANONYMOUS RSS (RssAnon, per read_own_rss_mb in
-    // src/server/server.cpp) against server.max_rss_mb and, if it stays over
+    // src/server/reaper.cpp) against server.max_rss_mb and, if it stays over
     // the cap after malloc_trim, self-stops with reason "rss cap exceeded".
     //
     // We cannot allocate a multi-GB index inside a unit test, so we drive the
