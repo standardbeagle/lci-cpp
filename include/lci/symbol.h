@@ -142,8 +142,8 @@ struct EnhancedSymbol {
     // Function-specific metadata (compact bitfield representation)
     uint8_t parameter_count{};
     uint8_t function_flags{};
-    // NOTE: receiver_type is written by ReferenceTracker::derive_receiver_type
-    // (src/core/reference_tracker.cpp), which backfills it for every method
+    // NOTE: receiver_type is written by derive_receiver_type
+    // (src/core/reference_resolver.cpp), which backfills it for every method
     // symbol during reference resolution. The /list-symbols receiver filter
     // (server.cpp, handlers_explore.cpp) compares against it.
     std::string receiver_type;
