@@ -341,10 +341,12 @@ TEST_F(CommitIndexTest, OtherLineEndsAreNoChange) {
     EXPECT_EQ(found.value("functions", json()), json::array()) << found;
     EXPECT_EQ(found.value("other_files", json()), json::array()) << found;
 
-    ASSERT_TRUE(index_->update_file(
-        (repo_ / "app/move.go").string(),
+    const std::string edited =
         "package app\r\n\r\nfunc Stop() {\r\n}\r\n\r\n"
-        "func Move() int {\r\n\treturn 7\r\n}\r\n"));
+        "func Move() int {\r\n\treturn 7\r\n}\r\n";
+    write("app/move.go", edited);
+    ASSERT_TRUE(
+        index_->update_file((repo_ / "app/move.go").string(), edited));
     found = changed("two");
     ASSERT_EQ(found.at("functions").size(), 1U) << found;
     EXPECT_EQ(found["functions"][0].at("name"), "Move");
@@ -431,6 +433,100 @@ TEST_F(CommitIndexTest, FilesBehindASymbolicLinkAreNotAdded) {
     EXPECT_EQ(found.value("functions", json()), json::array());
     EXPECT_EQ(found.value("not_compared", json()),
               json::array({{{"file", "link.go"}, {"reason", "symlink"}}}));
+}
+
+/// The time between a save and the watcher's update of the index, held open:
+/// this server has no watcher.
+class CommitIndexBehindTheDiskTest : public CommitIndexTest {
+  protected:
+    void SetUp() override {
+        CommitIndexTest::SetUp();
+        git({"checkout", "-q", "app/move.go"});
+        config_.index.watch_mode = false;
+        ASSERT_NO_FATAL_FAILURE(serve("app"));
+    }
+    void commit_all() const {
+        git({"add", "-A", "."});
+        commit("after the index was made");
+    }
+    static json not_up_to_date(const std::vector<std::string>& files) {
+        json rows = json::array();
+        for (const auto& file : files) {
+            rows.push_back({{"file", file}, {"reason", "not_up_to_date"}});
+        }
+        return rows;
+    }
+    /// The answer names these files, and claims nothing of any other.
+    void expect_only_behind(const json& found,
+                            const std::vector<std::string>& files) const {
+        EXPECT_EQ(found.value("not_compared", json()), not_up_to_date(files))
+            << found;
+        EXPECT_EQ(found.value("functions", json()), json::array()) << found;
+        EXPECT_EQ(found.value("other_files", json()), json::array()) << found;
+    }
+};
+
+TEST_F(CommitIndexBehindTheDiskTest, AnEditedFileIsNamed) {
+    const std::string text = "package app\n\nfunc Same() {\n\tStop()\n}\n";
+    write("app/same.go", text);
+    commit_all();
+    expect_only_behind(changed("HEAD~1"), {"same.go"});
+    // A range with a head reads no file of the disk.
+    const json between = changed("HEAD~1..HEAD");
+    ASSERT_EQ(between.at("functions").size(), 1U) << between;
+    EXPECT_EQ(between["functions"][0].at("name"), "Same");
+    EXPECT_EQ(between.value("not_compared", json()), json::array());
+
+    ASSERT_TRUE(index_->update_file((repo_ / "app/same.go").string(), text));
+    const json found = changed("HEAD~1");
+    ASSERT_EQ(found.at("functions").size(), 1U) << found;
+    EXPECT_EQ(found["functions"][0].at("name"), "Same");
+    EXPECT_EQ(found.value("not_compared", json()), json::array());
+}
+
+TEST_F(CommitIndexBehindTheDiskTest, AnAddedFileIsNamed) {
+    write("app/deep/added.go", "package deep\n\nfunc Added() {\n}\n");
+    // The index leaves these out also when it is up to date.
+    write("app/left_out.go", "package app\n\nfunc Other() {\n}\n");
+    write("app/empty.go", "");
+    write("app/data.go", std::string("\x7f""ELF\0\0\0\0", 8));
+    commit_all();
+    expect_only_behind(changed("HEAD~1"), {"deep/added.go"});
+}
+
+TEST_F(CommitIndexBehindTheDiskTest, ADeletedFileIsNamed) {
+    fs::remove(repo_ / "app/same.go");
+    commit_all();
+    expect_only_behind(changed("HEAD~1"), {"same.go"});
+}
+
+TEST_F(CommitIndexBehindTheDiskTest, AFileThatIsNowIgnoredIsNamed) {
+    write("app/.gitignore", "left_out.go\nsame.go\n");
+    commit_all();
+    // The index of the commit is made by the new rules, without the file.
+    expect_only_behind(changed("HEAD~1"), {".gitignore", "same.go"});
+}
+
+TEST_F(CommitIndexBehindTheDiskTest, AFileThatCannotBeReadIsNamedAsThat) {
+    write("app/locked.go", "package app\n\nfunc Locked() {\n}\n");
+    fs::permissions(repo_ / "app/locked.go", fs::perms::none);
+    if (std::ifstream(repo_ / "app/locked.go")) {
+        GTEST_SKIP() << "this user reads every file";
+    }
+    EXPECT_EQ(changed("HEAD").value("not_compared", json()),
+              json::array({{{"file", "locked.go"}, {"reason", "unreadable"}}}));
+}
+
+TEST_F(CommitIndexBehindTheDiskTest, AFileThatIsBackAtTheCommitIsNamed) {
+    ASSERT_TRUE(index_->update_file(
+        (repo_ / "app/same.go").string(),
+        "package app\n\nfunc Same() {\n\tStop()\n}\n"));
+    expect_only_behind(changed("HEAD"), {"same.go"});
+}
+
+TEST_F(CommitIndexBehindTheDiskTest, OtherLineEndsAreUpToDate) {
+    write("app/same.go", "package app\r\n\r\nfunc Same() {\r\n\tMove()\r\n}\r\n");
+    expect_only_behind(changed("HEAD"), {});
 }
 
 TEST_F(CommitIndexTest, FunctionsWithOneNameAreEachComparedOnce) {

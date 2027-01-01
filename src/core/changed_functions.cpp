@@ -2,6 +2,8 @@
 
 #include <algorithm>
 #include <filesystem>
+#include <fstream>
+#include <functional>
 #include <map>
 #include <optional>
 #include <set>
@@ -15,6 +17,7 @@
 #include <lci/core/line_endings.h>
 #include <lci/core/reference_tracker.h>
 #include <lci/indexing/master_index.h>
+#include <lci/indexing/pipeline_scanner.h>
 #include <lci/indexing/pipeline_types.h>
 #include <lci/search/search_engine.h>  // relative_to_root
 
@@ -170,10 +173,46 @@ std::optional<Elsewhere> outside_of_commits(const std::filesystem::path& root,
     }
 }
 
-}  // namespace
+/// By path, why the index cannot be trusted to hold a file as it is.
+using BehindTheDisk = std::map<std::string, std::string_view, std::less<>>;
 
-ChangedFunctions changed_functions(const MasterIndex& before,
-                                   const MasterIndex& after) {
+/// The files that the index holds not as they are on the disk, or holds and
+/// should not, or should hold and does not. The watcher updates the index only
+/// some time after a file is written.
+BehindTheDisk behind_the_disk(const MasterIndex& index) {
+    const Config& config = index.config();
+    const auto files = index.load_snapshot();
+    const FileScanner scanner(config);
+    BehindTheDisk out;
+    const auto add = [&](const std::string& path) {
+        std::error_code ec;
+        const bool unreadable = std::filesystem::is_regular_file(path, ec) &&
+                                !std::ifstream(path, std::ios::binary);
+        out.emplace(path, unreadable ? "unreadable" : "not_up_to_date");
+    };
+    for (const auto& [path, id] : files->file_map) {
+        const auto held = index.file_content_store().get_file(id);
+        if (held == nullptr) continue;  // not_in_memory says so
+        if (!scanner.file_admitted(
+                path, relative_to_root(path, config.project.root)) ||
+            !same_lines(held->view(),
+                        index.reload_evicted_content(*files, id))) {
+            add(path);
+        }
+    }
+    // "reject" leaves no file out for the budget: it gives no index at all.
+    ScanResult scan = scanner.scan(config.index.overflow_policy != "reject");
+    std::erase_if(scan.tasks, [&](const FileTask& task) {
+        return task.size <= 0 || files->file_map.contains(task.path);
+    });
+    scanner.leave_out_binary_content(scan);
+    for (const FileTask& task : scan.tasks) add(task.path);
+    return out;
+}
+
+/// `behind` is of `after`.
+ChangedFunctions compare(const MasterIndex& before, const MasterIndex& after,
+                         const BehindTheDisk& behind) {
     using Kind = ChangedFunction::Kind;
     ChangedFunctions out;
     const auto files_before = before.load_snapshot();
@@ -181,6 +220,7 @@ ChangedFunctions changed_functions(const MasterIndex& before,
     std::set<std::string_view> paths;
     for (const auto& [path, id] : files_before->file_map) paths.insert(path);
     for (const auto& [path, id] : files_after->file_map) paths.insert(path);
+    for (const auto& [path, reason] : behind) paths.insert(path);
 
     for (const std::string_view path : paths) {
         const auto held = [&](const MasterIndex& index, const auto& files) {
@@ -191,7 +231,9 @@ ChangedFunctions changed_functions(const MasterIndex& before,
         };
         const auto [old_id, old_content] = held(before, files_before);
         const auto [new_id, new_content] = held(after, files_after);
-        if (old_content && new_content &&
+        const auto stale = behind.find(path);
+        const bool up_to_date = stale == behind.end();
+        if (up_to_date && old_content && new_content &&
             same_lines(old_content->view(), new_content->view())) {
             continue;
         }
@@ -207,6 +249,10 @@ ChangedFunctions changed_functions(const MasterIndex& before,
                 }
                 continue;
             }
+        }
+        if (!up_to_date) {
+            out.not_compared.push_back({file, std::string(stale->second)});
+            continue;
         }
         std::string unknown =
             unknown_functions(before, old_id, old_content.get());
@@ -252,6 +298,19 @@ ChangedFunctions changed_functions(const MasterIndex& before,
                   });
     }
     return out;
+}
+
+}  // namespace
+
+ChangedFunctions changed_functions(const MasterIndex& before,
+                                   const MasterIndex& after) {
+    // Once, and before the comparison: that one starts again when the index
+    // changes meanwhile. What the index catches up on in between is named
+    // although it need not be.
+    const BehindTheDisk behind =
+        after.is_of_the_disk() ? behind_the_disk(after) : BehindTheDisk{};
+    return after.read_one_generation(
+        [&] { return compare(before, after, behind); });
 }
 
 }  // namespace lci
