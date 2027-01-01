@@ -2,6 +2,7 @@
 
 #include "concurrent_helpers.h"
 #include "isolated_test_env.h"
+#include "parking.h"
 #include "performance_guards.h"
 
 #include <atomic>
@@ -166,6 +167,56 @@ TEST(ThroughputGuardTest, MeasuresOps) {
     });
     EXPECT_GT(throughput, 0.0);
     EXPECT_GT(guard.average_throughput(), 0.0);
+}
+
+// ---------------------------------------------------------------------------
+// Parking
+// ---------------------------------------------------------------------------
+TEST(ParkingTest, APointNobodyHoldsStopsNobody) {
+    test::Parking parking;
+    EXPECT_EQ(parking.park("here"), test::Parking::Leave::GoOn);
+}
+
+TEST(ParkingTest, AHeldThreadLeavesAsItIsTold) {
+    test::Parking parking;
+    parking.hold("here");
+    auto leave = test::Parking::Leave::GoOn;
+    std::thread visitor([&] { leave = parking.park("here"); });
+    const bool parked = parking.wait_parked("here");
+    const bool released =
+        parking.release("here", test::Parking::Leave::BreakOff);
+    parking.release_all();
+    visitor.join();
+    EXPECT_TRUE(parked);
+    EXPECT_TRUE(released);
+    EXPECT_EQ(leave, test::Parking::Leave::BreakOff);
+    EXPECT_FALSE(parking.release("here"));
+}
+
+// Held again before the released thread has woken, the point keeps the next
+// thread and does not take the first one back.
+TEST(ParkingTest, APointCanBeHeldAgainAtOnce) {
+    test::Parking parking;
+    for (int round = 0; round < 100; ++round) {
+        parking.hold("here");
+        auto leave = test::Parking::Leave::GoOn;
+        std::thread visitor([&] { leave = parking.park("here"); });
+        const bool parked = parking.wait_parked("here");
+        const bool released =
+            parking.release("here", test::Parking::Leave::BreakOff);
+        parking.hold("here");
+        visitor.join();
+        ASSERT_TRUE(parked);
+        ASSERT_TRUE(released);
+        ASSERT_EQ(leave, test::Parking::Leave::BreakOff);
+    }
+}
+
+TEST(ParkingTest, EveryWaitEndsAtTheLimit) {
+    test::Parking parking(std::chrono::milliseconds(20));
+    parking.hold("here");
+    EXPECT_FALSE(parking.wait_parked("here"));
+    EXPECT_EQ(parking.park("here"), test::Parking::Leave::GoOn);
 }
 
 }  // namespace
