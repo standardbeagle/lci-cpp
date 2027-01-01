@@ -261,7 +261,7 @@ Write it above the function, or in `.lci-annotations.json` at the root when the 
 $ lci search "morning round"
 Found 1 elements for these words, best first
 
-src/van.ts:11: function function deliverAll(depot: Depot, routes: string[]): number
+src/van.ts:11: function deliverAll(depot: Depot, routes: string[]): number
   called by its author: Morning round
   tags: author: critical
 ... more with --levels, in characters: body 266, meta 121, parent 43, related 34, summary 25

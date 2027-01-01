@@ -3592,6 +3592,40 @@ TEST_F(SearchFlagEffectTest, GitAnalyzeWithoutARepositoryFails) {
         << out;
 }
 
+// The signature of a function mostly says what it is: `func`, `def`, `pub fn`.
+TEST_F(SearchFlagEffectTest, TheWordForAFunctionIsPrintedOnce) {
+    write_corpus_file(root, "a.go",
+                      "package a\n\nfunc signinUser(name string) {}\n");
+    write_corpus_file(root, "b.ts",
+                      "export function signinUser(name: string) {}\n");
+    write_corpus_file(root, "c.rs", "pub fn signin_user(name: i32) {}\n");
+    write_corpus_file(root, "d.cpp", "int signinUser(int name) { return 1; }\n");
+    // A name that is also a part of the keyword.
+    write_corpus_file(root, "e.go", "package a\n\nfunc un() {}\n");
+    for (const auto& command : std::vector<std::vector<std::string>>{
+             {"search", "signin user"},
+             {"dict", "signin user"},
+             {"name-check", "signinUser"}}) {
+        std::vector<std::string> args = {lci_bin.string()};
+        args.insert(args.end(), command.begin(), command.end());
+        std::string out;
+        // name-check exits with 1 on a finding; only the text matters here.
+        run_lci_search(lci_bin, root, args, out);
+        EXPECT_NE(out.find("a.go:3: func signinUser("), std::string::npos)
+            << command.front() << "\n" << out;
+        EXPECT_NE(out.find("c.rs:1: pub fn signin_user("), std::string::npos)
+            << command.front() << "\n" << out;
+        EXPECT_NE(out.find("d.cpp:1: function int signinUser("),
+                  std::string::npos)
+            << command.front() << "\n" << out;
+        EXPECT_EQ(out.find("function function"), std::string::npos)
+            << command.front() << "\n" << out;
+    }
+    std::string out;
+    run_lci_search(lci_bin, root, {lci_bin.string(), "inspect", "un"}, out);
+    EXPECT_NE(out.find("e.go:3: func un("), std::string::npos) << out;
+}
+
 TEST_F(SearchFlagEffectTest, UnknownRankByOrContextFilterFails) {
     for (const auto& [flag, value] :
          {std::pair<std::string, std::string>{"--rank-by", "recencey"},
