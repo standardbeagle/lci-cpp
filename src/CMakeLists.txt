@@ -8,6 +8,7 @@ add_library(lci_lib STATIC
     core/symbol_store.cpp
     core/callers_report.cpp
     core/element_levels.cpp
+    core/glossary.cpp
     core/project_dictionary.cpp
     core/file_outline.cpp
     core/symbol_filter.cpp
