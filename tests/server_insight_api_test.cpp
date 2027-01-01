@@ -271,7 +271,7 @@ TEST_F(InsightApiServerTest, StatusRoutesAreAllRegistered) {
 // invisible to a client that reads `routes`.
 TEST(HttpRoutesTest, EveryRegisteredPostRouteIsAdvertised) {
     const auto source = std::filesystem::path(LCI_TESTS_SOURCE_DIR).parent_path() /
-                        "src" / "server" / "server.cpp";
+                        "src" / "server" / "routes.cpp";
     std::ifstream in(source, std::ios::binary);
     ASSERT_TRUE(in.good()) << source;
     const std::string text{std::istreambuf_iterator<char>(in), {}};

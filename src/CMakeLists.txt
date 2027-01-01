@@ -8,6 +8,7 @@ add_library(lci_lib STATIC
     core/symbol_store.cpp
     core/callers_report.cpp
     core/element_levels.cpp
+    core/glossary.cpp
     core/project_dictionary.cpp
     core/file_outline.cpp
     core/symbol_filter.cpp
@@ -50,12 +51,17 @@ add_library(lci_lib STATIC
     indexing/pipeline_progress.cpp
     indexing/pipeline.cpp
     indexing/master_index.cpp
+    indexing/master_index_writes.cpp
+    indexing/master_index_copy.cpp
     indexing/master_index_search.cpp
     indexing/index_consistency.cpp
     indexing/deleted_file_tracker.cpp
     indexing/debounced_rebuilder.cpp
     indexing/watcher.cpp
     search/engine.cpp
+    search/file_category.cpp
+    search/content_match.cpp
+    search/ranking.cpp
     search/search_coordinator.cpp
     search/engine_context.cpp
     search/element_search.cpp
@@ -94,6 +100,10 @@ add_library(lci_lib STATIC
     core/context_lookup_usage.cpp
     core/context_lookup_ai.cpp
     server/server.cpp
+    server/socket_paths.cpp
+    server/instance_registry.cpp
+    server/reaper.cpp
+    server/routes.cpp
     server/server_endpoints.cpp
     server/commit_indexes.cpp
     server/server_endpoints_symbols.cpp

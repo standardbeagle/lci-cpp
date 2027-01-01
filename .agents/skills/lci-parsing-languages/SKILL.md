@@ -20,7 +20,7 @@ index holds only the extracted records. 13 grammars plus Svelte via script maski
 | `.lci.kdl` `index { max_parse_file_size }` | `src/config/config.cpp:225` | files above it are trigram-only, no symbols |
 | MCP `index_stats` `overview.language_breakdown` / `files_by_language` | `src/mcp/handlers_index.cpp:82` `get_files_by_language`, `:223`, `:278` | language names come from `to_string(LangId)` |
 | MCP `debug_info mode=files` | `src/mcp/handlers_index.cpp:277` | per-file symbol list |
-| HTTP `POST /fileinfo` | `src/server/server.cpp:1185`, handler `src/server/server_endpoints.cpp:202` | file_id, path, symbol_count |
+| HTTP `POST /fileinfo` | `src/server/routes.cpp:74`, handler `src/server/server_endpoints.cpp:202` | file_id, path, symbol_count |
 | MCP `search`/`grep` `languages` filter | `src/mcp/handlers_search.cpp:109-128` | separate name->extension alias table (see traps) |
 | MCP `semantic_annotations` (`@lci:` comments) | `src/mcp/handlers_side_effects.cpp:250`; engine `src/core/semantic_annotator.cpp:97` `extract_annotations`, `:202` `populate_from_index` | RE2 patterns at `semantic_annotator.cpp:80-89` |
 | MCP `side_effects` / `code_insight` error-handling (extractor sink) | `src/cli/mcp.cpp:122`, `src/cli/server.cpp:355` `set_side_effect_sink` | sink only attached for MCP/server runtimes; plain indexing pays nothing |

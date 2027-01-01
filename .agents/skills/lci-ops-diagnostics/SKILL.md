@@ -27,8 +27,8 @@ for footprint comparisons with other tools.
 | `lci debug deps` / `lci debug graph` | `src/cli/main.cpp:754`, `:792` -> `src/cli/debug.cpp:170`, `:174` | Fail-fast stubs, exit 1: symbol-linker engine deleted (S9). |
 | `lci debug export -o FILE` | `src/cli/main.cpp:767` -> `src/cli/debug.cpp:180` | Writes status+stats JSON to a file. |
 | `lci debug memprofile [--ratio] [--floor-mb] [--top]` (alias `mem`) | `src/cli/main.cpp:806` -> `src/cli/memprofile.cpp:93` | Indexes one file at a time, reports VmRSS delta offenders. |
-| HTTP `/stats`, `/status`, `/ping` | `src/server/server.cpp:1197`, `:1173`, `:1169` (POST), `:1256`, `:1264` (GET) | What `status` and `debug info` read. |
-| RSS self-cap reaper | `src/server/server.cpp:105` (`read_own_rss_mb`), `:1077-1107` | `server.max_rss_mb`; malloc_trim then loud exit. |
+| HTTP `/stats`, `/status`, `/ping` | `src/server/routes.cpp:86`, `:62`, `:58` (POST), `:183`-`:191` (GET) | What `status` and `debug info` read. |
+| RSS self-cap reaper | `src/server/reaper.cpp:32` (`read_own_rss_mb`), `:167-188` | `server.max_rss_mb`; malloc_trim then loud exit. |
 | `install.sh` / `install.ps1` | repo root | curl-or-irm one-liners; repo `standardbeagle/lci-cpp`; `LCI_VERSION`, `LCI_PREFIX`. |
 | `packaging/npm` (`@standardbeagle/lci`) | `packaging/npm/package.json`, `postinstall.js`, `bin/lci.js` | Postinstall downloads the release tarball for the package version. |
 | `packaging/python` (`lci-cli`) | `packaging/python/pyproject.toml`, `lci_cli/installer.py` | First run downloads and caches the binary. |
@@ -47,7 +47,7 @@ Entry -> core -> storage/build:
 - `src/cli/profiling.cpp` / `profiling.h` — `ProfilerGuard` start/stop around gperftools `ProfilerStart` / `HeapProfilerStart`; compiled behind `LCI_HAVE_GPERFTOOLS`.
 - `src/cli/commands.cpp:816` — `run_list`.
 - `include/lci/cli/commands.h` — `GlobalFlags` (`:16`), declarations `run_status:160`, `run_list:259`, `run_debug_*:305-341`, `run_update:348`.
-- `src/server/server.cpp` — `/ping`, `/status`, `/stats` routes; `read_own_rss_mb` reads `RssAnon` with `VmRSS` fallback; reaper tick enforces `max_rss_mb`.
+- `src/server/routes.cpp` — `/ping`, `/status`, `/stats` routes. `src/server/reaper.cpp` — `read_own_rss_mb` reads `RssAnon` with `VmRSS` fallback; reaper tick enforces `max_rss_mb`.
 - `src/server/client.cpp:235` — `get_stats` posts `/stats`.
 - Build and packaging: `CMakeLists.txt:3-12` (ccache launcher), `:111-112` (version.h generation), `:193-198` (`BUILD_SHARED_LIBS OFF` so the tarball is self-contained), `:481-530` (CPack; DEB depends `libc6 (>= 2.35)`, RPM `glibc >= 2.35`); `src/CMakeLists.txt:176` (`LCI_ENABLE_GPERFTOOLS`, default OFF); `CMakePresets.json:15` (`FETCHCONTENT_BASE_DIR=$HOME/.cache/lci-cpp-deps/<preset>`), presets `profile:35`, `sanitizer:47`, `tsan:57`, `msan:67`, `fuzz:77`, `ci:91`, `vcpkg:99`, `macos-universal:107`; `vcpkg.json` (deps for CI/Windows/macOS legs).
 - CI: `.github/workflows/quick.yml` builds and tests every push to a pull request; `merge.yml` runs the long jobs of `suite.yml` (`linux`, `windows`, `macos`, `models`) once, on the label `merge-ready`; `benchmarks.yml` runs `scripts/bench_compare.py` once a night. `.github/workflows/release.yml`: `build-linux:15` (cpack TGZ/DEB/RPM `:84-86`), `build-windows:107` (`x64-windows-static-md` triplet `:141`), `build-macos:182` (arm64), `publish` job generates `SHA256SUMS` and creates the GitHub release. No npm or PyPI publish step exists in any workflow.
@@ -62,7 +62,7 @@ Entry -> core -> storage/build:
 | Knob | Default | Where |
 |---|---|---|
 | `server.idle_timeout_sec` | 1800 (0 disables) | `include/lci/config.h:66`, `ServerConfig` |
-| `server.max_rss_mb` | 4096 (0 disables; Linux-only enforcement) | `include/lci/config.h:80`; enforced `src/server/server.cpp:1087` |
+| `server.max_rss_mb` | 4096 (0 disables; Linux-only enforcement) | `include/lci/config.h:80`; enforced `src/server/reaper.cpp:167` |
 | `insight.error_report` | `"off"` (`off|capture|on`) | `include/lci/config.h:155`; env `LCI_ERROR_REPORT` overrides (`:153`) |
 | `LCI_VERSION` env | unset = latest | `install.sh:7,52`, `install.ps1:33` |
 | `LCI_PREFIX` env | `~/.local/bin` (sh), `%LOCALAPPDATA%\Programs\lci` (ps1) | `install.sh`, `install.ps1:8,60` |

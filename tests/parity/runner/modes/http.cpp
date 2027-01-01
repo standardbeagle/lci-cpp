@@ -27,7 +27,7 @@ namespace lci::parity {
 namespace {
 
 // Replicates the identical socket-path scheme the C++ lci binary computes
-// in src/server/server.cpp: `lci-<uid>-<8hex>.sock` where the hash is the
+// in src/server/socket_paths.cpp: `lci-<uid>-<8hex>.sock` where the hash is the
 // 32-bit polynomial hash (h = h*31 + c) of the absolute project root.
 // The Go binary follows the same format so both servers bind the same
 // socket when given the same --root.
@@ -47,7 +47,7 @@ uint32_t hash_corpus(const std::string& abs_corpus) {
 //   drop the second candidate, restore a single compute_socket_path()
 //   helper, and delete this comment. Behaviour locked by
 //   tests/parity/unit_tests/socket_path_test.cpp.
-// Mirrors lci::user_runtime_dir() (src/server/server.cpp): the runner drives
+// Mirrors lci::user_runtime_dir() (src/server/socket_paths.cpp): the runner drives
 // the binaries as black boxes and does not link lci_lib, so the rule is
 // restated here and pinned by SocketPath.FirstCandidateIsInTheUserRuntimeDir.
 // $XDG_RUNTIME_DIR/lci when that prefix is at most 64 bytes and ours, else a

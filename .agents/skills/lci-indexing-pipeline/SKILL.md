@@ -11,9 +11,9 @@ lci builds an in-memory code index per project root: a scanner walks the tree ho
 
 | Surface | Entry point | Notes |
 |---|---|---|
-| `lci server` / `lci mcp` startup build | `src/server/server.cpp:505` (`indexer_->index_directory`) | Runs in a swapped indexing thread; on success starts the watch pipeline (`server.cpp:528`) |
+| `lci server` / `lci mcp` startup build | `src/server/server.cpp:503` (`indexer_->index_directory`) | Runs in a swapped indexing thread; the watch pipeline starts before it reads a file (`server.cpp:482`) |
 | `POST /reindex` | `src/server/server_endpoints.cpp:301` (`IndexServer::handle_reindex`) | Validates `path` inside project root, 503 while shutting down; calls `index_directory` at `:397` without a pre-`clear()` |
-| `GET/POST /status`, `/stats` | `src/server/server_endpoints.cpp:106` (`handle_status`); routes `src/server/server.cpp:1173`, `:1197`, `:1260`, `:1264` | Reports `IndexingPhase` (`idle`/`scanning`/`indexing`/`merging`) and progress |
+| `GET/POST /status`, `/stats` | `src/server/server_endpoints.cpp:106` (`handle_status`); routes `src/server/routes.cpp:62`, `:86`, `:187`, `:191` | Reports `IndexingPhase` (`idle`/`scanning`/`indexing`/`merging`) and progress |
 | `lci status [-j] [-v]` | `src/cli/main.cpp:410`; impl `src/cli/status.cpp` | Client view of `/status` |
 | `lci list [-v]` (alias `ls`) | `src/cli/main.cpp:650`; `src/cli/commands.cpp:816` (`run_list`) | Prints what the scanner would index; cheapest way to audit excludes |
 | `lci debug info` | `src/cli/main.cpp:722` | Server-side numbers only |
@@ -21,7 +21,7 @@ lci builds an in-memory code index per project root: a scanner walks the tree ho
 | MCP `index_stats` | `src/mcp/handlers_index.cpp:431` (registration), `:102` (`handle_index_stats`) | `status`, `progress`, readiness flags; documented in `docs/TOOLS.md` |
 | MCP `debug_info` | `src/mcp/handlers_index.cpp:462`, `:183` (`handle_debug_info`) | Index internals |
 | `.lci.kdl` `index {}` / `performance {}` / `server {}` / `include` / `exclude` / `attributes` | `src/config/config.cpp:214-320`, `:593-625` | See Config knobs |
-| Watch mode (no verb) | `src/server/server.cpp:236` (`start_watch_pipeline`), `src/indexing/watcher.cpp:251` (`WatchPipeline`) | Runs automatically when `index.watch_mode` is true and the bulk build succeeded |
+| Watch mode (no verb) | `src/server/server.cpp:114` (`start_watch_pipeline`), `src/indexing/watcher.cpp:251` (`WatchPipeline`) | Runs automatically when `index.watch_mode` is true and the bulk build succeeded |
 
 No MCP tool triggers a reindex; only the HTTP route does.
 
@@ -29,7 +29,7 @@ No MCP tool triggers a reindex; only the HTTP route does.
 
 Entry -> core -> storage, in the order a bulk build runs.
 
-- `src/indexing/master_index.cpp` / `include/lci/indexing/master_index.h` - `MasterIndex::index_directory` (`:157`) owns the bulk window: `bulk_mu_`, `set_bulk_indexing(true)` before any sub-index is touched, buffered scan+parse, commit path clears staging generations (`:265-268`), `publish_snapshot` (`:776`), `retain_only` prune. `index_file` (`:511`), `update_file` (`:561`), `remove_file` (`:605`) are the incremental writers; `clear()` (`:635`). `FileSnapshot` (header `:31`) carries path<->FileID maps plus per-file `PathAttrId` and the precomputed searchable id list. `IndexingPhase` enum at header `:175`.
+- `src/indexing/master_index.cpp` / `include/lci/indexing/master_index.h` - `MasterIndex::index_directory` (`:211`) owns the bulk window: `bulk_mu_`, `set_bulk_indexing(true)` before any sub-index is touched, buffered scan+parse, commit path clears staging generations (`:388-391`), `publish_snapshot` (`:802`), `retain_only` prune; `clear()` (`:655`). The incremental writers `index_file` (`:82`), `update_file` (`:157`), `remove_file` (`:220`) and `apply_file_changes` are `src/indexing/master_index_writes.cpp`; the start from the index of another worktree, `index_from` (`:81`), and that of a commit are `src/indexing/master_index_copy.cpp`. `FileSnapshot` (header `:37`) carries path<->FileID maps plus per-file `PathAttrId` and the precomputed searchable id list. `IndexingPhase` enum at header `:269`.
 - `src/indexing/master_index_search.cpp` - read side over the same snapshots (`search_with_options`, `find_candidate_files`, `searchable_file_ids`); no locks.
 - `src/indexing/pipeline.cpp` / `include/lci/indexing/pipeline.h` - `Pipeline::scan_and_parse` (`:31`): scan, batched pre-load into the content store in scan order for deterministic FileIDs, `BoundedQueue<FileTask>` to workers, `BoundedQueue<ProcessedFile>` back; `Pipeline::integrate` (`:219`). Worker count from `performance.parallel_file_workers` then `max_goroutines`, 0 = auto. Stage timings logged as `lci: index stages:` (`:200`, `:230`).
 - `src/indexing/pipeline_scanner.cpp` / `include/lci/indexing/pipeline_scanner.h` - `FileScanner::scan(apply_budget)` (`:72`): walk, priority sort (ext tiers at `:290`), byte + file budget, `overflow_policy` reduced/reject. `should_process_file` (`:262`) order: binary extension, gitignore, exclude, include, attribute `Capability::Index`, `max_file_size`. `CompiledGlob` literal prefilter (`:206`). `walk_directory` (`:137`) tracks inodes for symlink cycles and avoids `fs::relative`. `derive_generated_excludes` is merged into exclusions at `:63`.
@@ -42,11 +42,11 @@ Entry -> core -> storage, in the order a bulk build runs.
 - `src/indexing/pipeline_progress.cpp` - `ProgressTracker` counters behind `/status`.
 - `src/core/trigram.cpp` / `include/lci/core/trigram.h` - `TrigramIndex` (RCU `mutate_snapshot`, `narrow`, `Narrowing::certifies_absent`, `set_bulk_indexing`), `TrigramBloom::build`, `ShardedTrigramStorage` (256 buckets, `:438`). `src/core/trigram_bucketing.cpp` `bucket_trigrams`.
 - `src/indexing/trigram_merger.cpp` / `include/lci/indexing/trigram_merger.h` - `TrigramMergerPipeline` (default 16 workers). See traps: no production caller.
-- `src/core/file_content_store.cpp` / `include/lci/core/file_content_store.h` - `FileContentStore` RCU snapshot of owned per-file byte vectors, `batch_add_files`, `retain_only`, `enforce_memory_limit` (sized from `performance.max_memory_mb`, `master_index.cpp:72`). `include/lci/core/file_service.h` `FileService::batch_load_from_disk` maps each file transiently (`include/lci/core/mmap.h` `MappedFile`) and copies.
+- `src/core/file_content_store.cpp` / `include/lci/core/file_content_store.h` - `FileContentStore` RCU snapshot of owned per-file byte vectors, `batch_add_files`, `retain_only`, `enforce_memory_limit` (sized from `performance.max_memory_mb`, `master_index.cpp:41`). `include/lci/core/file_service.h` `FileService::batch_load_from_disk` maps each file transiently (`include/lci/core/mmap.h` `MappedFile`) and copies.
 - `src/core/reference_tracker.cpp` / `include/lci/core/reference_tracker.h` - `ReferenceTracker` (symbols, `StoredRef` pinned to 32 bytes at `:219`); a reference finds its target in `src/core/reference_resolver.cpp`. `src/core/postings.cpp` / `include/lci/core/postings.h` - `PostingsIndex` (`:51`). `include/lci/core/symbol_store.h` `SymbolLocationIndex` (`:165`).
 - `src/string_pool.cpp` / `include/lci/string_pool.h` - `StringPool`, `FileStringPool` interning. See traps.
 - `src/indexing/watcher.cpp` / `include/lci/indexing/watcher.h` - `FileWatcher` (efsw adapter, exclude/gitignore filtering before dispatch), `WatchPipeline::on_event` (`:284`, efsw thread, queue only), `apply_path` (`:326`), `on_rebuild` (`:352`, timer thread, the only writer). `src/indexing/debounced_rebuilder.cpp` `DebouncedRebuilder` (per-FileID debounce, `kPathBatchId` batch for removes/new paths). `src/indexing/deleted_file_tracker.cpp` `DeletedFileTracker` (CAS snapshots).
-- `src/server/server.cpp:223-262` - watch pipeline registry (`start_watch_pipeline`, `stop_watch_pipeline`); `:1049` `reaper_loop` with the RSS self-cap (`read_own_rss_mb` `:105`, `malloc_trim` then loud exit).
+- `src/server/server.cpp:114-143` - watch pipeline registry (`start_watch_pipeline`, `stop_watch_pipeline`); `src/server/reaper.cpp:94` `reaper_loop` with the RSS self-cap (`read_own_rss_mb` `:32`, `malloc_trim` then loud exit).
 - `src/cli/memprofile.cpp` - memory attribution tool; `src/cli/commands.cpp:816` `run_list`.
 - Tests: `tests/pipeline_test.cpp` (FileScannerTest, FileScannerBudgetTest, GeneratedArtifactsTest, GitignoreParserTest, BinaryDetectorTest, FileProcessorTest, MaxParseFileSize, PipelineTest), `tests/master_index_test.cpp` (MasterIndexTest incl. `UpdateDuringBulkWindowSurvivesExactlyOnce` `:635`, `ReindexKeepsPriorSnapshotReadableUntilPublish`, `CancelledReindexReturnsFalseAndKeepsPriorGeneration`, `ThrowDuringReindexUnwindsIndexingStateAndAllowsRetry`), `tests/integrator_test.cpp`, `tests/index_performance_test.cpp`, `tests/gitignore_test.cpp` (GitignoreGitParity runs real `git check-ignore`), `tests/path_classifier_test.cpp`, `tests/file_content_store_test.cpp`, `tests/watcher_test.cpp` (`WiredPipelineIndexesNewFunctionWithoutReindex`), `tests/trigram_test.cpp`, `tests/config_test.cpp` (DefaultExcludeContract), `tests/integration/pipeline_integration_test.cpp` (`RespectGitignore`, `ReIndexingProducesSameResults`), `tests/soak/index_size_smoke_test.cpp`, `tests/soak/soak_memory_test.cpp`.
 - Goldens: `tests/integration/goldens/http/reindex.json`, `status.json`, `stats.json`; `tests/integration/goldens/mcp/index_stats/basic.json`; `tests/integration/goldens/cli/status/`.
@@ -76,14 +76,14 @@ All in `.lci.kdl`; struct fields in `include/lci/config.h`. No `LCI_*` environme
 
 ## Invariants and traps
 
-- Bulk window opens before any sub-index is touched; readers keep the old generation until `publish_snapshot`. Clearing before the window published four empty snapshots and made the live server answer "not found" for the whole reindex (`src/indexing/master_index.cpp:190-204`; `docs/reviews/2026-09-03-review.md` S1).
-- Lock order is `bulk_mu_ -> snapshot_mu_` everywhere. Incremental writers take `bulk_mu_` first and wait out the whole bulk run; a liveness check instead of the lock was a TOCTOU (`.claude/rules/karpathy-principles.md` rule 3, `master_index.h:81-87`).
+- Bulk window opens before any sub-index is touched; readers keep the old generation until `publish_snapshot`. Clearing before the window published four empty snapshots and made the live server answer "not found" for the whole reindex (`src/indexing/master_index.cpp:286-303`; `docs/reviews/2026-09-03-review.md` S1).
+- Lock order is `bulk_mu_ -> snapshot_mu_` everywhere. Incremental writers take `bulk_mu_` first and wait out the whole bulk run; a liveness check instead of the lock was a TOCTOU (`.claude/rules/karpathy-principles.md` rule 3, `master_index.h:103-108`).
 - `clear()` on any RCU store publishes an empty generation immediately. Never call `MasterIndex::clear()` before `index_directory` on a live server; `handle_reindex` used to and no longer does (`server_endpoints.cpp:393`).
-- Cancellation is failure: `request_stop` discards the buffered parse and returns false, the prior generation survives. A thrown exception unwinds `is_indexing_` via the guard (`master_index.cpp:179-187`).
+- Cancellation is failure: `request_stop` discards the buffered parse and returns false, the prior generation survives. A thrown exception unwinds `is_indexing_` via the guard (`master_index.cpp:239-253`).
 - The efsw callback thread must never write to the index; every event goes through `DebouncedRebuilder`'s timer thread (`watcher.h:109-125`, karpathy rule 3 corollary).
-- FileIDs are path-stable across a reindex; the content store is pruned with `retain_only` only after publish so a stale id never aliases another file (`master_index.cpp:198-203`, `:319-330`).
+- FileIDs are path-stable across a reindex; the content store is pruned with `retain_only` only after publish so a stale id never aliases another file (`master_index.cpp:299-302`, `:471-474`).
 - FileID assignment is deterministic because the producer pre-loads in scan order (priority desc, path asc). Do not let workers call `load_file_from_disk` first (`pipeline.cpp:38-50`; karpathy rule 4).
-- Content is COPIED out of a transient mmap at index time (`file_content_store.h:26-43`, `file_service.h:32-44`). The comment at `src/server/server.cpp:97-101` still says the store retains mmaps; that premise is false since `a9bf1ac` and the RssAnon cap now counts content bytes (`docs/reviews/2026-09-03-review.md:141-146`, filed `01M1PE7698726F1P9QQMTQ5FT1`).
+- Content is COPIED out of a transient mmap at index time (`file_content_store.h:26-43`, `file_service.h:32-44`). The RssAnon cap counts these bytes (`read_own_rss_mb` in `src/server/reaper.cpp`; `docs/reviews/2026-09-03-review.md:141-146`, filed `01M1PE7698726F1P9QQMTQ5FT1`).
 - Per-occurrence trigram bucketing and `TrigramMergerPipeline` have no production caller: `FileIntegrator::enable_merger_pipeline` is called only from headers/tests, and the processor comment records the removal (`pipeline_processor.cpp:301-320`). The live prefilter is the per-file `TrigramBloom`.
 - Findings from the 2026-09-08 mapping (fixed or filed): see docs/reviews/2026-09-08-skill-mapping-findings.md.
 - `StringPool` / `FileStringPool` (`src/string_pool.cpp`) have no users under `src/` other than their own TU; only `tests/error_string_pool_test.cpp` exercises them.
@@ -115,7 +115,7 @@ build/release/src/lci debug info -r .
 build/release/src/lci debug memprofile --ratio 10 --floor-mb 5 --top 20 -r <corpus>
 
 # Trigger reindex over the unix socket (path must be inside the root).
-# Socket is <tmpdir>/lci-<uid>-<roothash>.sock (src/server/server.cpp:187-192); `lci servers` lists root -> socket.
+# Socket is <tmpdir>/lci-<uid>-<roothash>.sock (src/server/socket_paths.cpp:157); `lci servers` lists root -> socket.
 build/release/src/lci servers
 curl --unix-socket /tmp/lci-$(id -u)-<roothash>.sock -X POST http://lci/reindex -d '{}'
 
