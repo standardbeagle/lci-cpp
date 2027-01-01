@@ -71,7 +71,7 @@ The options that say how much an answer holds have other words elsewhere:
 |------|--------|-----------------------------|
 | `list_symbols`, `inspect_symbol`, `browse_file`, `show`, `dict`, `elements` of `search` | `levels` | the table above |
 | `search` | `output` | `count`, `files`, `line` (default), `ctx`, `ctx:N`, `full`; `graph` is another form |
-| `search` | `include` | adds to strong matches: `object_ids`, `breadcrumbs`, `refs`, `signature`. `safety` and `deps` are accepted and add nothing: only designed |
+| `search` | `include` | adds to strong matches: `object_ids`, `breadcrumbs`, `refs`, `signature` |
 | `get_context` | `mode` | `quick`, none (default), `full`; `relationships`, `semantic`, `usage`, `variables` pick one part |
 | `get_context` | `include_sections` | `relationships`, `variables`, `semantic`, `structure`, `usage`, `ai` |
 | `context` (load) | `format` | `outline`, `signatures`, `full` (default) |
@@ -151,7 +151,7 @@ metadata.
 | `max` | integer | 15 | Max results, clamped [1, 100]. |
 | `output` | string | `line` | `line` (1 ctx line), `ctx` (5), `ctx:N`, `full` (10), `files`, `count`, `graph` (compact Graphify-style nodes). |
 | `flags` | string | (empty) | Comma list: `cs` case-sensitive, `wb` word-boundary, `nt` no-tests, `nc` no-comments, `iv` invert, `rx` regex. |
-| `include` | string | (empty) | Add-ons for strong matches (score ≥ 0.5): `breadcrumbs`, `refs`, `object_ids`/`ids`, `signature`. `safety` and `deps` are accepted and add nothing. Unknown token → error. |
+| `include` | string | (empty) | Add-ons for strong matches (score ≥ 0.5): `breadcrumbs`, `refs`, `object_ids`/`ids`, `signature`. Unknown token → error. |
 | `symbol_types` | string | (empty) | Comma list filter, e.g. `function,class`. |
 | `max_per_file` | integer | 0 | Cap matches per file (0 = no cap). |
 | `semantic` | boolean | true | Split-term and synonym fan-out when `patterns` is empty. Split terms match case-insensitively so `export dialog` finds `ExportDialog`. |

@@ -57,7 +57,7 @@
         },
         "include": {
             "type": "string",
-            "description": "Comma-separated include add-ons. Allowed: 'object_ids', 'breadcrumbs', 'refs', 'safety', 'deps'. Other values fail-fast listing the allowed set."
+            "description": "Comma-separated include add-ons. Allowed: 'object_ids', 'breadcrumbs', 'refs', 'signature'. Other values fail-fast listing the allowed set."
         },
         "levels": {
             "type": "string",

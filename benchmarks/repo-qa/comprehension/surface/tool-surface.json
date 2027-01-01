@@ -700,7 +700,7 @@
             "type": "string"
           },
           "include": {
-            "description": "Result add-ons, comma-separated. ONLY: object_ids, breadcrumbs, refs, safety, deps. NOT a file filter (use 'filter').",
+            "description": "Result add-ons, comma-separated. ONLY: object_ids, breadcrumbs, refs, signature. NOT a file filter (use 'filter').",
             "type": "string"
           },
           "languages": {

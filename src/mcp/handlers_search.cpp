@@ -545,8 +545,6 @@ ToolResult handle_search(const nlohmann::json& params,
     // each strong match (normalizedScore >= 0.5) with optional sections:
     //   refs        -> references {incoming_count, outgoing_count}
     //   breadcrumbs -> the enclosing scope chain
-    //   safety/deps -> accepted but never populated in compact results
-    //                  (server.go CompactSearchResult leaves them empty)
     // object_ids/ids are always emitted. Genuinely-unknown tokens fail-fast
     // (Karpathy #6; stricter than Go's silent shouldInclude=false).
     bool include_breadcrumbs = false;
@@ -565,12 +563,10 @@ ToolResult handle_search(const nlohmann::json& params,
                 include_signature = true;
                 continue;
             }
-            if (tok == "safety" || tok == "deps") continue;  // accepted, unfilled
             return make_error_response(
                 "search",
                 "include='" + tok + "' is not a recognized search add-on. "
-                "Allowed: object_ids, breadcrumbs, refs, signature, safety, "
-                "deps.");
+                "Allowed: object_ids, breadcrumbs, refs, signature.");
         }
     }
 
