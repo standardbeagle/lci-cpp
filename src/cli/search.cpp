@@ -143,6 +143,28 @@ bool asks_for_elements(const SearchCommandOptions& o,
            o.max_count_per_file == 0;
 }
 
+/// Says on stderr which option may find what this search did not. Matching
+/// is literal and heeds case, like grep, which an empty answer does not show.
+void note_on_empty_answer(const SearchCommandOptions& o,
+                          const std::vector<std::string>& patterns) {
+    const auto any = [&](auto test) {
+        return std::any_of(patterns.begin(), patterns.end(), test);
+    };
+    if (!o.use_regex && any([](const std::string& p) {
+            return looks_like_regex(p);
+        })) {
+        std::cerr << "Note: the pattern was taken as literal text; -E reads "
+                     "it as a regex.\n";
+    }
+    if (!o.case_insensitive && any([](const std::string& p) {
+            return std::any_of(p.begin(), p.end(), [](unsigned char c) {
+                return std::isalpha(c) != 0;
+            });
+        })) {
+        std::cerr << "Note: upper and lower case were told apart; -i ignores "
+                     "case.\n";
+    }
+}
 
 }  // namespace
 
@@ -699,6 +721,15 @@ int run_search(const GlobalFlags& flags, const SearchCommandOptions& options) {
         auto raw = j.value("results", nlohmann::json::array());
         j["results"] = apply_path_filters(std::move(raw), exclude_pattern,
                                           include_pattern);
+    }
+
+    if (!json_output && !invert_match &&
+        j.value("results", nlohmann::json::array()).empty() &&
+        j.value("elements", nlohmann::json::array()).empty()) {
+        // A full scan searches for the regex itself and fills no patterns.
+        note_on_empty_answer(options, regex_full_scan
+                                          ? std::vector{effective_pattern}
+                                          : all_patterns);
     }
 
     // -- Object IDs (--no-ids) ----------------------------------------------

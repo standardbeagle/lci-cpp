@@ -4600,6 +4600,46 @@ TEST_F(SearchFlagEffectTest, UnknownRankByNamesTheValuesThatWork) {
     }
 }
 
+TEST_F(SearchFlagEffectTest, AnEmptyAnswerNamesTheOptionThatMayHelp) {
+    const auto run = [&](std::vector<std::string> args, bool with_stderr) {
+        args.insert(args.begin(), "search");
+        args.insert(args.end(), {"-r", root.string()});
+        std::string out;
+        if (with_stderr) {
+            EXPECT_EQ(run_cli_merged(lci_bin, args, out), 0) << out;
+        } else {
+            args.insert(args.begin(), lci_bin.string());
+            EXPECT_TRUE(subprocess::run_capture(args, "", out)) << out;
+        }
+        return out;
+    };
+    const auto names = [](const std::string& out, const char* option) {
+        return out.find(option) != std::string::npos;
+    };
+    const std::string regex = "; -E reads", fold = "; -i ignores";
+
+    auto out = run({"token\\w+"}, true);
+    EXPECT_TRUE(names(out, regex.c_str())) << out;
+    out = run({"TOKEN"}, true);
+    EXPECT_TRUE(names(out, fold.c_str())) << out;
+    EXPECT_FALSE(names(out, regex.c_str())) << out;
+
+    // Nothing to advise: the option is given, or there are results.
+    out = run({"absent", "-i"}, true);
+    EXPECT_FALSE(names(out, "Note:")) << out;
+    out = run({"TOKEN\\w+", "-E"}, true);
+    EXPECT_FALSE(names(out, regex.c_str())) << out;
+    EXPECT_TRUE(names(out, fold.c_str())) << out;
+    out = run({"token"}, true);
+    EXPECT_FALSE(names(out, "Note:")) << out;
+
+    // The answer itself stays as it was.
+    out = run({"TOKEN\\w+"}, false);
+    EXPECT_FALSE(names(out, "Note:")) << out;
+    out = run({"TOKEN\\w+", "--json"}, true);
+    EXPECT_FALSE(names(out, "Note:")) << out;
+}
+
 // An option that lci does not have is refused by name, before anything runs.
 TEST_F(SearchFlagEffectTest, RemovedOptionsAreRefusedByName) {
     for (const auto& command : std::vector<std::vector<std::string>>{

@@ -84,13 +84,14 @@ The options that say how much an answer holds have other words elsewhere:
 |----------|---------|----------|------------|
 | Search by one word | `lci search` | `search` | The command finds the text as it is written. MCP also tries synonyms, unless `semantic` is false. |
 | Search by several words | `lci search` | `search` | Both name the functions and types meant (`elements`). For the lines, the command wants the whole text; MCP also takes lines with one of the words. |
-| Case | `lci search` | `search` | The command heeds it unless `-i`; MCP ignores it unless `flags=cs`. |
-| Regex | `lci search -E` | `search` with `flags=rx` | MCP also tries a pattern that looks like one. |
+| Case | `lci search` | `search` | The command heeds it unless `-i`, and names `-i` when it finds nothing; MCP ignores it unless `flags=cs`. Meant so. |
+| Regex | `lci search -E` | `search` with `flags=rx` | MCP also tries a pattern that looks like one. The command takes it as literal text, and names `-E` when it finds nothing. Meant so. |
 | Check a name | `lci name-check NAME` | `dict` with `name` | None in the answer; the command exits with 1 on a finding. |
 | Faults in a change | `lci git-analyze` | `git_analysis` | None: both look at staged changes unless given a scope. |
-| What a change affects | none | `code_insight`, `analysis=impact` | Starts from all uncommitted changes. |
+| What a change affects | none | `code_insight`, `analysis=impact` | Only through MCP, on purpose. Starts from all uncommitted changes. |
 | Changed functions, code at a commit | `lci changed`, `--at` | none | |
-| Side effects, labels, the report on the project | none | `side_effects`, `semantic_annotations`, `code_insight` | |
+| Functions by label | none | `semantic_annotations` | Only through MCP, on purpose. |
+| Side effects, the report on the project | none | `side_effects`, `code_insight` | |
 | Files by path | `lci list` (all of them) | `find_files` | |
 
 ## Tool index
