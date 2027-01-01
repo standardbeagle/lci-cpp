@@ -303,9 +303,13 @@ class MasterIndex {
     /// also exercises the unwind path a throwing scanner takes.
     void set_post_parse_hook(std::function<void()> hook);
 
-    /// The same for the two steps around it: the scan, which other threads can
-    /// already stop, and the commit, when the new generation is half written.
-    enum class BuildStep { Scanning, Committing };
+    /// The same for the steps around it: the scan, which other threads can
+    /// already stop; the commit, when the new generation is half written; and,
+    /// only when a build breaks off while it writes, the moment after the index
+    /// is marked incomplete and before the half-written generation is published.
+    /// A hook must not throw at Marked: the build is unwinding already, and a
+    /// second exception ends the process.
+    enum class BuildStep { Scanning, Committing, Marked };
     void set_build_step_hook(std::function<void(BuildStep)> hook);
 
     /// File-snapshot publishes since construction. A bulk reindex must
