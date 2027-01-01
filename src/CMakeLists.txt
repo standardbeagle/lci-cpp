@@ -94,6 +94,7 @@ add_library(lci_lib STATIC
     core/context_lookup_usage.cpp
     core/context_lookup_ai.cpp
     server/server.cpp
+    server/socket_paths.cpp
     server/server_endpoints.cpp
     server/commit_indexes.cpp
     server/server_endpoints_symbols.cpp
