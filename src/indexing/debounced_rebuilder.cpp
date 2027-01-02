@@ -1,6 +1,7 @@
 #include <lci/indexing/debounced_rebuilder.h>
 
 #include <algorithm>
+#include <utility>
 
 namespace lci {
 
@@ -45,6 +46,11 @@ int DebouncedRebuilder::pending_count() const {
 void DebouncedRebuilder::set_debounce(std::chrono::milliseconds ms) {
     std::lock_guard lock(mu_);
     debounce_ = ms;
+}
+
+void DebouncedRebuilder::set_flush_step_hook(
+    std::function<void(FlushStep)> hook) {
+    flush_step_hook_ = std::move(hook);
 }
 
 void DebouncedRebuilder::shutdown() {
@@ -120,7 +126,9 @@ void DebouncedRebuilder::flush_pending() {
     // Waits for a running callback without mu_, then gathers: whatever was
     // scheduled during that callback is in this batch.
     std::unique_lock dispatch(dispatch_mu_);
+    if (flush_step_hook_) flush_step_hook_(FlushStep::BetweenLocks);
     std::unique_lock lock(mu_);
+    if (flush_step_hook_) flush_step_hook_(FlushStep::Gathering);
     files.assign(pending_.begin(), pending_.end());
     std::sort(files.begin(), files.end());
     pending_.clear();
