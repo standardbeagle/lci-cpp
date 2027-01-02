@@ -253,6 +253,7 @@ endif()
 if(NOT WIN32)
     add_executable(lci_model_driver
         model_driver/main.cpp
+        model_driver/failed_build.cpp
         model_driver/flush_during_rewatch.cpp
         model_driver/half_written_index.cpp
     )

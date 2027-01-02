@@ -22,7 +22,6 @@ tier "unit" {
 
 // Application models that no driver runs against lci yet. The list may only get shorter: a driver
 // (a statewalk "run" node, as in the scenarios tier) takes its model off it. Beside each, its Worktrack task.
-known-undriven "models/races/failed-build-race.kdl" // 01mb3z9mzfqzb7qwftzact86wa
 known-undriven "models/races/late-engine-race.kdl" // 01mb3z9pky4zwd4cnehdk8w587
 known-undriven "models/races/lost-events-race.kdl" // 01mb3z9qddfw061wss1jqbb7a7
 known-undriven "models/races/shutdown-wait-race.kdl" // 01mb3z9k9atqk17186ae0444cv
@@ -117,4 +116,7 @@ tier "scenarios" {
 
   statewalk "gen" "models/races/flush-during-rewatch-race.kdl" "--out" "{reports}/gen/flush-during-rewatch-race"
   statewalk "run" "models/races/flush-during-rewatch-race.kdl" "{reports}/gen/flush-during-rewatch-race" "--driver" "build/release/tests/lci_model_driver" "--deadline" "180"
+
+  statewalk "gen" "models/races/failed-build-race.kdl" "--out" "{reports}/gen/failed-build-race"
+  statewalk "run" "models/races/failed-build-race.kdl" "{reports}/gen/failed-build-race" "--driver" "build/release/tests/lci_model_driver" "--deadline" "180"
 }
