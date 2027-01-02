@@ -4,16 +4,12 @@
 // The two generations differ in one file, old.go or new.go, each with a function of its own; same.go is in both. The
 // index keeps its file list and its symbols apart, so a half-written generation shows as the two disagreeing.
 
-#include <chrono>
 #include <filesystem>
-#include <fstream>
-#include <functional>
 #include <memory>
 #include <optional>
 #include <stdexcept>
 #include <string>
 #include <string_view>
-#include <thread>
 #include <utility>
 
 #include <nlohmann/json.hpp>
@@ -25,6 +21,7 @@
 
 #include "model.h"
 #include "parking.h"
+#include "staging.h"
 #include "test_socket.h"
 #include "unique_temp.h"
 
@@ -34,27 +31,8 @@ namespace {
 using test::Parking;
 using BuildStep = MasterIndex::BuildStep;
 
-constexpr std::chrono::seconds kLimit{30};
 constexpr const char* kWriting = "writing";
 constexpr const char* kMarked = "marked";
-
-void write_file(const std::filesystem::path& path, const std::string& text) {
-    std::ofstream out(path);
-    out << text;
-    out.close();
-    if (!out) throw std::runtime_error("cannot write " + path.string());
-}
-
-void wait_until(const std::function<bool()>& condition, const char* what) {
-    const auto deadline = std::chrono::steady_clock::now() + kLimit;
-    while (!condition()) {
-        if (std::chrono::steady_clock::now() > deadline) {
-            throw std::runtime_error(std::string("timed out waiting for ") +
-                                     what);
-        }
-        std::this_thread::sleep_for(std::chrono::milliseconds(2));
-    }
-}
 
 /// A server on a root of its own, with its /reindex held half way. Gone with everything it made.
 class HeldReindex {

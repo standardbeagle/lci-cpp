@@ -20,7 +20,7 @@ index's consistency under a file watcher and concurrent queries is a hand-writte
 | `statewalk/freshness-watched.kdl` | the same with watch mode on, where the index must follow the disk |
 | `statewalk/worktree-lifecycle.kdl` | two worktrees of one repository in one server process: added, edited, checked out, removed, stopped and killed |
 | `statewalk/*.md` | the state page of each model above: its states and moves as a diagram, written by `state_pages.py` |
-| `races/failed-build-race.kdl` | a failing build that a /reindex replaces; application model, not driven yet; its variant in `unprotected/` must break |
+| `races/failed-build-race.kdl` | a failing build that a /reindex replaces; driven, in the driver's own process; its variant in `unprotected/` must break |
 | `races/half-written-index-race.kdl` | a build that breaks off while it writes, against a query; driven, in the driver's own process; its variant in `unprotected/` must break |
 | `races/late-engine-race.kdl` | an owner that publishes another engine while a /reindex ends; application model, not driven yet; its variant in `unprotected/` must break |
 | `races/lost-events-race.kdl` | a rescan after lost events (or an edited .gitignore) against a change made meanwhile; application model, not driven yet; its variant in `unprotected/` must break |
@@ -50,9 +50,9 @@ Every model says on its `model` line what it is about:
   `races/unprotected/`, which must break. The hand-written TLA+ modules count as concepts too, since nothing can drive them.
 
 A new application model without a driver fails the `models` tier. The four in `statewalk/` and
-`races/shutdown-right-root.kdl` are driven by `driver/lci_driver.py`, and `races/half-written-index-race.kdl` and
-`races/flush-during-rewatch-race.kdl` by `tests/model_driver/`, all in the `scenarios` tier; the other five in `races/`
-are on the list, each with its Worktrack task.
+`races/shutdown-right-root.kdl` are driven by `driver/lci_driver.py`, and `races/half-written-index-race.kdl`,
+`races/flush-during-rewatch-race.kdl` and `races/failed-build-race.kdl` by `tests/model_driver/`, all in the `scenarios`
+tier; the other four in `races/` are on the list, each with its Worktrack task.
 
 ## State spaces
 
@@ -67,7 +67,7 @@ can follow each other, and the way to each state that refuses something; the ref
 | `freshness-unwatched` | 5 | 88 | 317 | driven, every move and pair |
 | `freshness-watched` | 2 | 34 | 80 | driven, every move and pair |
 | `worktree-lifecycle` | 6 | 216 | 795 | driven, every move and pair |
-| `failed-build-race` | 6 | 9 | 20 | the design only; no driver yet |
+| `failed-build-race` | 6 | 9 | 20 | driven, every move and pair of one machine |
 | `half-written-index-race` | 8 | 8 | 13 | driven, every move and pair of one machine; no scenario asks once the index is marked, so the driver sends a search of its own whenever it reads the index |
 | `late-engine-race` | 11 | 38 | 132 | the design only; no driver yet |
 | `lost-events-race` | 9 | 15 | 40 | the design only; no driver yet |
@@ -228,7 +228,8 @@ see them, so `lci_model_driver` (`tests/model_driver/`, built with the tests, no
 `IndexServer`, or the part of it that the race is in, itself. It is the exception to the public contract, for those models only.
 
 - It holds a thread at a named point with `tests/helpers/parking.h`, always with a time limit. The points are lci's own
-  hooks, `MasterIndex::set_build_step_hook` and `DebouncedRebuilder::set_flush_step_hook`; they sit on the build or the flush, never on a read.
+  hooks, `MasterIndex::set_build_step_hook`, `IndexServer::set_build_swap_hook` and `DebouncedRebuilder::set_flush_step_hook`;
+  they sit on the build or the flush, never on a read.
 - It reads a state from what lci shows (what the index holds, what a search is answered, how far a thread came), never from
   the action asked for.
 - A further model is one more file there with its bindings and one line in the table of `main.cpp`.
@@ -278,6 +279,29 @@ and do not hang the run: the driver leaves them behind and goes on with the next
 | `wait-for-the-callback` | a third thread calls `force_rebuild` |
 | `take-the-queue` | the flush, held at `FlushStep::BetweenLocks`, goes on to `FlushStep::Gathering` |
 | `gather` | it goes on and ends |
+
+### A failing build that a /reindex replaces (`races/failed-build-race.kdl`)
+
+The startup build of a real `IndexServer` throws and is held before it reports. `/reindex` is posted on a thread of its
+own, because it is answered only once the old build has ended and the new one has started.
+
+| instance | state | how it is told apart |
+|---|---|---|
+| old | Failing | its thread is held at `BuildSwapStep::ReportingFailure` |
+| old | Over | its reason is in `/status`, or the server has joined its thread (`BuildSwapStep::StartingBuild` was reached) |
+| new | NotAsked | nobody has asked the startup build to stop (`MasterIndex::stop_requested`) |
+| new | Announced | somebody has, and no second build scans |
+| new | Running | a second build is held at `BuildStep::Scanning` |
+| e | None, OfOld | `/status` has no `error`, or one with the startup build's reason; with any other, the driver reports `OfAnother` |
+
+| action | performed by |
+|---|---|
+| `report` | the held startup build goes on and ends |
+| `announce-clean`, `announce-wipe` | `POST /reindex`, until the startup build is asked to stop |
+| `start-clean`, `start-after-failure` | the `/reindex`, held at `BuildSwapStep::StartingBuild`, goes on until the new build scans and the request is answered |
+
+While the new build is only announced, the model allows the old failure in `/status`, and a client that asks in that
+moment does read it: the promise starts with the new build.
 
 ## The TLA+ module
 
