@@ -31,6 +31,7 @@ class Model {
     virtual std::string observe(const std::string& instance) = 0;
 };
 
+std::unique_ptr<Model> make_flush_during_rewatch();
 std::unique_ptr<Model> make_half_written_index();
 
 }  // namespace lci::model_driver

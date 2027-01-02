@@ -24,7 +24,7 @@ index's consistency under a file watcher and concurrent queries is a hand-writte
 | `races/half-written-index-race.kdl` | a build that breaks off while it writes, against a query; driven, in the driver's own process; its variant in `unprotected/` must break |
 | `races/late-engine-race.kdl` | an owner that publishes another engine while a /reindex ends; application model, not driven yet; its variant in `unprotected/` must break |
 | `races/lost-events-race.kdl` | a rescan after lost events (or an edited .gitignore) against a change made meanwhile; application model, not driven yet; its variant in `unprotected/` must break |
-| `races/flush-during-rewatch-race.kdl` | a forced flush that waits for a running rebuild, while that rebuild sets the watch up anew; application model, not driven yet; its variant in `unprotected/` must break |
+| `races/flush-during-rewatch-race.kdl` | a forced flush that waits for a running rebuild, while that rebuild sets the watch up anew; driven, in the driver's own process; its variant in `unprotected/` must break |
 | `races/shutdown-wait-race.kdl` | `lci shutdown` against a server that stops answering before it has torn down; application model, not driven yet; its variant in `unprotected/` must break |
 | `races/shutdown-right-root.kdl` | `lci shutdown` when the server of another root sits on the address of this one; driven; its variant in `unprotected/` must break |
 | `races/worktree-copy-race.kdl` | an index that starts as a copy of another worktree's, against saves and a sibling that stops halfway; application model, not driven yet; its variant in `unprotected/` must break |
@@ -50,8 +50,9 @@ Every model says on its `model` line what it is about:
   `races/unprotected/`, which must break. The hand-written TLA+ modules count as concepts too, since nothing can drive them.
 
 A new application model without a driver fails the `models` tier. The four in `statewalk/` and
-`races/shutdown-right-root.kdl` are driven by `driver/lci_driver.py`, and `races/half-written-index-race.kdl` by
-`tests/model_driver/`, all in the `scenarios` tier; the other six in `races/` are on the list, each with its Worktrack task.
+`races/shutdown-right-root.kdl` are driven by `driver/lci_driver.py`, and `races/half-written-index-race.kdl` and
+`races/flush-during-rewatch-race.kdl` by `tests/model_driver/`, all in the `scenarios` tier; the other five in `races/`
+are on the list, each with its Worktrack task.
 
 ## State spaces
 
@@ -70,7 +71,7 @@ can follow each other, and the way to each state that refuses something; the ref
 | `half-written-index-race` | 8 | 8 | 13 | driven, every move and pair of one machine; no scenario asks once the index is marked, so the driver sends a search of its own whenever it reads the index |
 | `late-engine-race` | 11 | 38 | 132 | the design only; no driver yet |
 | `lost-events-race` | 9 | 15 | 40 | the design only; no driver yet |
-| `flush-during-rewatch-race` | 12 | 19 | 59 | the design only; no driver yet |
+| `flush-during-rewatch-race` | 12 | 19 | 59 | driven, every move and pair of one machine |
 | `shutdown-wait-race` | 8 | 13 | 37 | the design only; no driver yet |
 | `shutdown-right-root` | 10 | 12 | 20 | driven, every move and pair of one machine |
 | `worktree-copy-race` | 22 | 51 | 190 | the design only; no driver yet |
@@ -223,12 +224,13 @@ with another runtime directory and its registry entry copied. The servers and th
 ## In the driver's own process
 
 The states of most race models are moments between two steps of one thread. Nothing outside the process can hold or
-see them, so `lci_model_driver` (`tests/model_driver/`, built with the tests, not on Windows) links lci and runs a real
-`IndexServer` itself. It is the exception to the public contract, for those models only.
+see them, so `lci_model_driver` (`tests/model_driver/`, built with the tests, not on Windows) links lci and runs the real
+`IndexServer`, or the part of it that the race is in, itself. It is the exception to the public contract, for those models only.
 
 - It holds a thread at a named point with `tests/helpers/parking.h`, always with a time limit. The points are lci's own
-  hooks, such as `MasterIndex::set_build_step_hook`; they sit on the build, never on a read.
-- It reads a state from what the index holds and what a search is answered, never from the action asked for.
+  hooks, `MasterIndex::set_build_step_hook` and `DebouncedRebuilder::set_flush_step_hook`; they sit on the build or the flush, never on a read.
+- It reads a state from what lci shows (what the index holds, what a search is answered, how far a thread came), never from
+  the action asked for.
 - A further model is one more file there with its bindings and one line in the table of `main.cpp`.
 
 ### A build that breaks off while it writes (`races/half-written-index-race.kdl`)
@@ -252,6 +254,30 @@ the model does not have.
 | `mark` | the held `/reindex` throws; it is held again once the index is marked (`BuildStep::Marked`) |
 | `publish-mix` | it goes on, closes its window and reports the failure |
 | `ask` | `POST /search` |
+
+### A forced flush while the rebuild sets the watch up anew (`races/flush-during-rewatch-race.kdl`)
+
+A real `DebouncedRebuilder` runs here without a server. Its callback, on its timer thread, stands for the rebuild and joins
+the watch thread; no file watcher takes part. Every wait has a limit, so threads that wait in a circle fail the scenario
+and do not hang the run: the driver leaves them behind and goes on with the next one.
+
+| instance | state | how it is told apart |
+|---|---|---|
+| c | Running, Rewatching, Over | the callback was entered, has gone to join the watch thread, or is past its last step |
+| w | Reporting, Ended | the watch thread has not called `schedule_rebuild`, or is back from it; in between, the driver reports `StuckAtTheQueue` |
+| q | Free, Held | another thread's `pending_count()` is answered within a second, or not |
+| f | Asked | nobody has called `force_rebuild` |
+| f | Waiting | it was called and has not reached `FlushStep::Gathering`; with a lock while the rebuild runs, the driver reports `HoldsALockWhileItWaits` |
+| f | Gathering | the flush is held at `FlushStep::Gathering` |
+| f | Done | `force_rebuild` is back and its batch was the watch thread's event; with another batch, the driver reports `DoneWithoutTheEvent` |
+
+| action | performed by |
+|---|---|
+| `set-the-watch-up-anew`, `finish` | the held callback goes on to the join; it is held again after it, and ends |
+| `queue-the-event` | the held watch thread calls `schedule_rebuild` and ends |
+| `wait-for-the-callback` | a third thread calls `force_rebuild` |
+| `take-the-queue` | the flush, held at `FlushStep::BetweenLocks`, goes on to `FlushStep::Gathering` |
+| `gather` | it goes on and ends |
 
 ## The TLA+ module
 

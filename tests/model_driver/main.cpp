@@ -21,6 +21,8 @@ using lci::model_driver::Model;
 using nlohmann::json;
 
 const std::map<std::string, std::function<std::unique_ptr<Model>()>> kModels = {
+    {"flush-during-rewatch-race",
+     lci::model_driver::make_flush_during_rewatch},
     {"half-written-index-race", lci::model_driver::make_half_written_index},
 };
 

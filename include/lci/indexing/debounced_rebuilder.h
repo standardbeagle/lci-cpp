@@ -50,6 +50,13 @@ class DebouncedRebuilder {
     /// Updates the debounce delay.
     void set_debounce(std::chrono::milliseconds ms);
 
+    /// Test instrumentation: called on the flushing thread at two steps of
+    /// flush_pending, so a test can hold it there. BetweenLocks: it has its
+    /// first lock and not yet the second. Gathering: it has both and has not
+    /// taken the batch. Set it before any thread flushes; none by default.
+    enum class FlushStep { BetweenLocks, Gathering };
+    void set_flush_step_hook(std::function<void(FlushStep)> hook);
+
     /// Shuts down the rebuilder, cancelling any pending timer.
     void shutdown();
 
@@ -58,6 +65,7 @@ class DebouncedRebuilder {
     void flush_pending();
 
     RebuildCallback callback_;
+    std::function<void(FlushStep)> flush_step_hook_;
     std::chrono::milliseconds debounce_;
     std::chrono::milliseconds max_wait_;
 
