@@ -2,6 +2,7 @@
 
 #include <lci/config.h>
 #include <lci/core/reference_tracker.h>
+#include <lci/idcodec.h>
 #include <lci/indexing/master_index.h>
 #include <lci/mcp/handlers_explore.h>
 #include <lci/mcp/handlers_index.h>
@@ -117,6 +118,57 @@ TEST_F(ExploreIndexTestFixture, ListSymbolsDefaultsToAllKinds) {
     ASSERT_FALSE(result.is_error) << result.text;
     auto j = nlohmann::json::parse(result.text);
     EXPECT_GT(j["total"].get<int>(), 0);
+}
+
+// Minified code puts many functions of one name on one line, so name, file and
+// line are all equal. Every sort key must still give one order: by column.
+// 40 per file, because std::sort keeps equal elements in place in short ranges
+// (16 in libstdc++) and a smaller case would pass without the tiebreak.
+TEST_F(ExploreIndexTestFixture, ListSymbolsOrdersSameNameOnOneLineByColumn) {
+    constexpr int kFiles = 4;
+    constexpr int kPerFile = 40;
+    std::string line;
+    for (int i = 0; i < kPerFile; ++i) line += "function $(){} ";
+    for (int f = 0; f < kFiles; ++f) {
+        write_file("min" + std::to_string(f) + ".js", line + "\n");
+    }
+
+    std::vector<std::pair<std::string, int>> expected;
+    for (int f = 0; f < kFiles; ++f) {
+        for (int i = 0; i < kPerFile; ++i) {
+            expected.emplace_back("min" + std::to_string(f) + ".js", i);
+        }
+    }
+
+    for (int run = 0; run < 5; ++run) {
+        Config config;
+        config.project.root = tmp_dir_.string();
+        MasterIndex indexer(config);
+        indexer.index_directory(tmp_dir_.string());
+        auto snap = indexer.ref_tracker().pin();
+
+        for (const char* sort :
+             {"name", "complexity", "refs", "params", "line"}) {
+            SCOPED_TRACE(std::string(sort) + ", index " + std::to_string(run));
+            auto result = handle_list_symbols(
+                {{"file", "*.js"}, {"sort", sort}, {"max", 500}}, indexer);
+            ASSERT_FALSE(result.is_error) << result.text;
+            const auto answer = nlohmann::json::parse(result.text);
+
+            // The row has no column, so read it through the object id.
+            std::vector<std::pair<std::string, int>> got;
+            for (const auto& row : answer["symbols"]) {
+                const auto id =
+                    decode_symbol_id(row["object_id"].get<std::string>());
+                ASSERT_TRUE(id.has_value());
+                const auto sym = snap->get_enhanced_symbol(*id);
+                ASSERT_TRUE(sym);
+                got.emplace_back(row["file"].get<std::string>(),
+                                 sym->symbol.column / 15);
+            }
+            EXPECT_EQ(got, expected);
+        }
+    }
 }
 
 // Full pagination-edge coverage (shared semantics in lci/pagination.h).
