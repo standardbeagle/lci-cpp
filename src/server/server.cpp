@@ -515,6 +515,9 @@ bool IndexServer::start() {
             if (!indexed) {
                 // No engine: one over the empty index answered every query
                 // with "no matches", which reads as an answer.
+                if (build_swap_hook_) {
+                    build_swap_hook_(BuildSwapStep::ReportingFailure);
+                }
                 set_index_error(std::move(error));
                 return;
             }
@@ -850,6 +853,7 @@ void IndexServer::swap_indexing_thread(std::function<void()> body) {
         indexing_thread_.join();
     }
     if (!body || !running_.load(std::memory_order_acquire)) return;
+    if (build_swap_hook_) build_swap_hook_(BuildSwapStep::StartingBuild);
     if (indexer_ != nullptr) indexer_->forget_stop();
     // The prior run may have reported its failure after the caller said that a
     // build runs: that is not the new one's.

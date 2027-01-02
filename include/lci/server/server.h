@@ -409,6 +409,17 @@ class IndexServer {
     void set_reaper_timing_for_test(std::chrono::milliseconds tick,
                                     std::chrono::milliseconds idle_timeout);
 
+    /// Test hook: called at two steps of one index build giving way to the
+    /// next, so a test can hold it there. ReportingFailure: on the startup
+    /// build's thread, once it has failed and has seen that nobody stopped it,
+    /// before its reason is in /status. StartingBuild: on the thread that asks
+    /// for a build (start() too), once the prior build's thread has ended and
+    /// before what it reported is wiped. Call before start(); none by default.
+    enum class BuildSwapStep { ReportingFailure, StartingBuild };
+    void set_build_swap_hook(std::function<void(BuildSwapStep)> hook) {
+        build_swap_hook_ = std::move(hook);
+    }
+
     /// Publishes (or clears, with nullptr) an externally-built SearchEngine
     /// on a server constructed with an externally-managed index. Until an
     /// engine is published the server answers 503 "still indexing"; /status
@@ -696,6 +707,7 @@ class IndexServer {
     bool few_idle_workers_{false};
     std::function<std::string(const std::string&)> worktree_adder_;
     std::function<std::shared_ptr<MasterIndex>()> sibling_index_;
+    std::function<void(BuildSwapStep)> build_swap_hook_;
     // Set once teardown has finished; the watchdog of a forced /shutdown can
     // outlive this server.
     std::shared_ptr<std::atomic<bool>> torn_down_ =
